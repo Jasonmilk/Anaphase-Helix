@@ -11,9 +11,28 @@ use anaphase::reflex::ReflexArc;
 use anaphase::run_cycle::AgentLoop;
 use anaphase::trace::{ReasoningTrace, Redaction};
 
+/// Test double: reports the routed model so the body trace has a physical fact
+/// to record (ADR-0036). With no reported model the row is deliberately absent,
+/// so a fixture that reports nothing would assert on an empty file.
+struct ModelReportingAdapter;
+
+#[async_trait::async_trait]
+impl ReasoningAdapter for ModelReportingAdapter {
+    async fn reason(&self, _prompt: &str, _mode: &str, _trace_id: &str) -> Result<String, String> {
+        Ok("test answer".to_string())
+    }
+
+    fn last_meta(&self) -> UpstreamMeta {
+        UpstreamMeta {
+            model: Some("test-model".to_string()),
+            usage: None,
+        }
+    }
+}
+
 async fn build_agent() -> AgentLoop {
     let memory: Arc<dyn MemoryAdapter> = Arc::new(NoopMemoryAdapter);
-    let reason: Arc<dyn ReasoningAdapter> = Arc::new(NoopReasoningAdapter);
+    let reason: Arc<dyn ReasoningAdapter> = Arc::new(ModelReportingAdapter);
     let tool: Arc<dyn ToolAdapter> = Arc::new(NoopToolAdapter);
     let safety: Arc<dyn SafetyAdapter> = Arc::new(NoopSafetyAdapter);
     let ui: Arc<dyn UiAdapter> = Arc::new(NoopUiAdapter);

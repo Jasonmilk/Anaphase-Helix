@@ -337,16 +337,22 @@ impl AgentLoop {
                     }
                     // Body trace (ProveTrack join): record the round trip
                     // post-redaction/post-truncation. The trace id is the
-                    // derived job id — the same key the pipeline events
-                    // and the Tuck audit chain carry, so Cellrix joins
-                    // body + chain by it. Timestamp from the injected
-                    // clock (deterministic replay). Record failure is
-                    // non-fatal: the cognitive loop must not die on a
-                    // trace write.
+                    // derived job id, which the pipeline events also carry.
+                    // The Tuck audit chain is NOT a join source here: its
+                    // gateway forwards `x-tuck-trace`, but AuditEntry has no
+                    // trace_id/period_id field (UNMEASURABLE until ruled on).
+                    // Timestamp from the injected clock (deterministic replay).
+                    // Record failure is non-fatal: the cognitive loop must not
+                    // die on a trace write.
                     if let Some(trace) = self.trace.as_ref() {
                         let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());
-                        let model = self.run_config.reasoning_mode.clone();
-                        let _ = trace.record(&ts, &trace_id, &model, &effective_prompt, &output);
+                        // ADR-0036: the physical model is a separate fact and
+                        // lives in the adapter. When the upstream reported no
+                        // model, no row is written (an absent fact stays
+                        // absent instead of becoming a placeholder).
+                        if let Some(model) = self.reason.last_model() {
+                            let _ = trace.record(&ts, &trace_id, &model, &effective_prompt, &output);
+                        }
                     }
                     // Session event: the Reasoning attempt (redacted on
                     // write). The full prompt/response body stays in the
