@@ -233,6 +233,13 @@ impl SessionEventStream {
     }
 
     /// Path the stream writes to (for status/diagnostics).
+    /// This period's allocated identity. The stream is the only thing that
+    /// knows it for certain (file name and `parent` target share this value),
+    /// so callers that must report it read it here instead of re-deriving it.
+    pub fn period_id(&self) -> &str {
+        &self.period_id
+    }
+
     pub fn path(&self) -> &PathBuf {
         &self.path
     }

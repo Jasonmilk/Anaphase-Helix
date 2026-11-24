@@ -622,7 +622,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // physical model that served it (ADR-0036). One name
                         // for the channel and the pending placeholder, so the
                         // two can never drift apart.
-                        type TurnDone = (Result<String, String>, Option<String>);
+                        type TurnDone = (Result<String, String>, Option<String>, Option<String>);
                         let (done_tx, done_rx) = tokio::sync::mpsc::unbounded_channel::<TurnDone>();
                         let msg2 = msg.clone();
                         tokio::spawn(async move {
@@ -635,8 +635,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             // the same fact the event stream records for
                             // history replay.
                             let model = agent.reason.last_meta().model.clone();
+                            // S303: the terminal line names the period it just
+                            // created. Without it a client can only echo the job id
+                            // back, and a job id with several periods resolves to
+                            // Ambiguous => every later message becomes a new root.
+                            // Read from the loop's own context, not re-derived: the
+                            // allocated id is the parent target every client needs.
+                            let period_id = agent.context.period_id.clone().filter(|id| {
+                                anaphase::session_events::is_period_id(id)
+                            });
                             *shared.lock().unwrap() = Some(agent.capture());
-                            let _ = done_tx.send((reply, model));
+                            let _ = done_tx.send((reply, model, period_id));
                         });
                         // Deterministic event ordering (2026-09-08): the cycle
                         // may complete while deltas are still buffered in the
@@ -683,16 +692,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 // client sets it as the next resume_from, so
                                 // consecutive messages stay one conversation.
                                 let (line, next) = match pending {
-                                    (Ok(reply), model) => (format!(
+                                    (Ok(reply), model, period_id) => (format!(
                                         "data: {}\n\n",
                                         serde_json::json!({
                                             "done": true,
                                             "reply": reply,
                                             "job_id": job_id,
+                                            "period_id": period_id,
                                             "model": model,
                                         })
                                     ), None),
-                                    (Err(e), _) => (format!("data: {}\n\n", serde_json::json!({"error": e})), None),
+                                    (Err(e), _, _) => (format!("data: {}\n\n", serde_json::json!({"error": e})), None),
                                 };
                                 Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, next, job_id)))
                             },
