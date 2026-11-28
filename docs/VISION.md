@@ -60,7 +60,7 @@ Helix-Mind 是灵魂，Anaphase-Helix 是身体。
 | **Anaphase-Helix** | 执行躯体/过程编排中枢（身体） | 本仓库 |
 | **Helix-Tentacle** | 战术武器库（手脚）/执行编排 (tt_job) | 工具执行、无状态动作 |
 | **Tuck** | 物理合规闸门（免疫系统） | 凭证隔离、安全审计、硬拦截（强制） |
-| **Helix-Callosum** | 神经桥接器（胼胝体） | 上下文压缩、KV 缓存复用 |
+| **Helix-Callosum** | 神经桥接器（胼胝体）—— **已归档（2026-09-06，`DEPRECATE.md` 见仓库）** | 不参与当前拓扑（旧状态已撤，留痕见同批提交） |
 | **Cellrix** | 语义投影终端（眼睛/皮肤） | 渲染、交互、可视化 |
 
 **生态对齐版本**：Helix-Mind v4.1（最新，优先对齐）｜ Anaphase-Helix v1.0（rs）｜ CI-144 v2.0 Draft（独立演进）
@@ -84,9 +84,9 @@ Helix-Mind 是灵魂，Anaphase-Helix 是身体。
 | Anaphase-Helix | https://github.com/Jasonmilk/Anaphase-Helix/tree/rs | Rust，活跃开发（本仓库） |
 | Cellrix | https://github.com/Jasonmilk/Cellrix | Rust，活跃开发 |
 | Helix-Tentacle | https://github.com/Jasonmilk/Helix-Tentacle | Rust，活跃开发 |
-| Helix-Callosum | https://github.com/Jasonmilk/Helix-Callosum | Rust，待实现 |
+| Helix-Callosum | https://github.com/Jasonmilk/Helix-Callosum | **已归档（2026-09-06）**，不参与当前拓扑 |
 | Tuck | https://github.com/Jasonmilk/Tuck/tree/Tuck-beta | Python beta，规划 Rust 重构 |
-| FlowModus | https://github.com/Jasonmilk/FlowModus | 半成品，规划 Rust 重构 |
+| FlowModus | https://github.com/Jasonmilk/FlowModus | **rs 重构已收口**（异源锚 `FlowModus:086021d` 2026-09-06 «close out refactor — clippy clean»，与 `ECOSYSTEM.md:82`「rs 收口 ✅」同指）；旧状态已撤（留痕见同批提交） |
 | CI-144 协议家族 | https://github.com/CommonIntents | 协议栈（INTENT-7/BIND-19/CAPABILITY-13） |
 
 ---
