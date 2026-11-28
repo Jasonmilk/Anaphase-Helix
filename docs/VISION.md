@@ -85,7 +85,7 @@ Helix-Mind 是灵魂，Anaphase-Helix 是身体。
 | Cellrix | https://github.com/Jasonmilk/Cellrix | Rust，活跃开发 |
 | Helix-Tentacle | https://github.com/Jasonmilk/Helix-Tentacle | Rust，活跃开发 |
 | Helix-Callosum | https://github.com/Jasonmilk/Helix-Callosum | **已归档（2026-09-06）**，不参与当前拓扑 |
-| Tuck | https://github.com/Jasonmilk/Tuck/tree/Tuck-beta | Python beta，规划 Rust 重构 |
+| Tuck | https://github.com/Jasonmilk/Tuck | **rs 已落地（Rust）**——异源锚 `Tuck:c090add` 2026-08-29 «Tuck Rust 重构 + 思想重新对齐为免疫系统»（HEAD `4fc87f2`）；Python 版仅作历史参考 |
 | FlowModus | https://github.com/Jasonmilk/FlowModus | **rs 重构已收口**（异源锚 `FlowModus:086021d` 2026-09-06 «close out refactor — clippy clean»，与 `ECOSYSTEM.md:82`「rs 收口 ✅」同指）；旧状态已撤（留痕见同批提交） |
 | CI-144 协议家族 | https://github.com/CommonIntents | 协议栈（INTENT-7/BIND-19/CAPABILITY-13） |
 
