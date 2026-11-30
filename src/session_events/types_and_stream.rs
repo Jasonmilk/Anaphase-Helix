@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::trace::Redaction;
-use super::identity::{is_period_id, PeriodRef};
 use super::naming::{freeze_name, period_name, rename_period};
 
 

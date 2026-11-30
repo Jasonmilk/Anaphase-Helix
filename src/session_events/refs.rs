@@ -65,11 +65,6 @@ pub struct RefLogEntry {
 }
 
 
-fn now_rfc3339() -> String {
-    super::types_and_stream::now_ts()
-}
-
-
 /// Read a ref's history, oldest first. An unreadable line is SKIPPED rather than fatal: a log with one
 /// torn line still answers "what was here before", which is the question it exists to answer.
 /// The ref's history — DERIVED from the period streams, never a second book (Cellrix:ADR-0048 §321).

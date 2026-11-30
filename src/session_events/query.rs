@@ -10,7 +10,6 @@ use std::io;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::identity::{is_period_id, resolve_one};
 use super::naming::period_name;

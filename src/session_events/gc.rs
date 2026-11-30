@@ -269,7 +269,6 @@ pub struct GcOutcome {
 pub fn collect_garbage(dir: &std::path::Path, now: u64, grace_secs: u64) -> std::io::Result<GcOutcome> {
     let _writer = super::refs::WriterLock::acquire(dir)?; /* P15: one critical section for check + act */
     let mut objects: Vec<Object> = Vec::new();
-    let mut vacancies: Vec<Vacancy> = Vec::new();
     let entries = std::fs::read_dir(dir)?;
     for entry in entries {
         let entry = entry?;

@@ -9,10 +9,8 @@ use std::fs;
 use std::io::{self, Write};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::query::{list_periods, read_period};
-use super::types_and_stream::EventType;
 
 
 // ---- Crystallization (ADR-0029) ----

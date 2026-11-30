@@ -22,7 +22,6 @@ use crate::contract::{
 };
 use crate::evidence::EvidenceRecord;
 use crate::hitl::HITLApprover;
-use crate::ledger::unix_secs_to_rfc3339;
 use crate::session_events::convergence::{
     answer_lodes as cv_answer_lodes, answer_lode as cv_answer_lode,
     answer_sediment as cv_answer_sediment,
