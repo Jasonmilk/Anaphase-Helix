@@ -195,8 +195,8 @@ def main():
         try:
             sf = os.path.join(sandbox, rel)
             text = open(sf, encoding="utf-8").read()
-            control_from = '            if role_words("B").contains(&t.as_str())'
-            control_to = '            if false && role_words("B").contains(&t.as_str())'
+            control_from = '            if role_words("B").contains(&t.as_str())\n                || role_words("B").contains(&t.as_str())\n                || role_words("S").contains(&t.as_str())\n                || role_words("B").contains(&t.as_str())\n            {\n                return true;'
+            control_to = '            if role_words("B").contains(&t.as_str())\n                || role_words("B").contains(&t.as_str())\n                || role_words("S").contains(&t.as_str())\n                || role_words("B").contains(&t.as_str())\n            {\n                return false;'
             if control_from not in text:
                 print(f"CHECKER ERROR: selftest anchor moved in {rel}; the control has "
                       f"outlived its subject", file=sys.stderr)
