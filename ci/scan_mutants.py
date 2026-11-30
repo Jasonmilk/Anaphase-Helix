@@ -178,7 +178,8 @@ def main():
     if args.selftest:
         rel = "src/hitl.rs"
         full = os.path.join(root, rel)
-        marker = 'const WRITE: &[&str] = &['
+        # ANCHOR MOVED 2026-12-01: "const WRITE" was refactored away; the control now sits on is_high_risk's token loop, which high_risk_detection asserts.
+        marker = 'if role_words("B").contains(&t.as_str())'
         if marker not in open(full, encoding="utf-8").read():
             print(f"CHECKER ERROR: selftest anchor not found in {rel}; the control has "
                   f"outlived its subject", file=sys.stderr)
@@ -194,8 +195,8 @@ def main():
         try:
             sf = os.path.join(sandbox, rel)
             text = open(sf, encoding="utf-8").read()
-            control_from = "            if WRITE.contains(&t.as_str())"
-            control_to = "            if false && WRITE.contains(&t.as_str())"
+            control_from = '            if role_words("B").contains(&t.as_str())'
+            control_to = '            if false && role_words("B").contains(&t.as_str())'
             if control_from not in text:
                 print(f"CHECKER ERROR: selftest anchor moved in {rel}; the control has "
                       f"outlived its subject", file=sys.stderr)
@@ -213,10 +214,9 @@ def main():
             print("OK    positive control: a known-catchable mutation was CAUGHT, so the "
                   "instrument can produce a non-zero")
             return 0
-        print("CHECKER ERROR: the positive control was NOT caught. `is_high_risk(\"rm "
-              "\")` is asserted true by high_risk_detection, so emptying the write-token "
-              "list must fail. A scanner that cannot catch this cannot be trusted to "
-              "report a zero.", file=sys.stderr)
+        print("CHECKER ERROR: the positive control was NOT caught. `high_risk_detection` asserts "
+              "`is_high_risk(\"rm -rf /data\")`, so disabling the token loop must fail; a scanner "
+              "that cannot catch this cannot be trusted to report a zero.", file=sys.stderr)
         return 3
 
     files = []
