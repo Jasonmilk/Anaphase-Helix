@@ -1060,10 +1060,15 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         // the documented repo layout, overridable for any working dir.
         let codex_path = std::env::var("HELIX_CODEX")
             .unwrap_or_else(|_| "knowledge_base/fixture-codex.json".to_string());
-        let pipeline_config =
-            anaphase::pipeline::PipelineConfig::from_codex(&codex_path)
-                .map_err(|e| eprintln!("Warning: failed to load fixture-codex: {e}")) // warn + continue
-                .ok();
+        let codex_result = anaphase::pipeline::PipelineConfig::from_codex(&codex_path);
+        if let Err(e) = &codex_result {
+            eprintln!("Warning: failed to load fixture-codex: {e}"); // warn + continue
+        }
+        let codex_why = match &codex_result {
+            Ok(_) => "no tentacle endpoint configured".to_string(),
+            Err(e) => format!("codex contract missing or invalid ({codex_path}): {e}"),
+        };
+        let pipeline_config = codex_result.ok();
         // O-2/O-3 (ADR-0019/0020/0021): the event ring is mode-agnostic — it is
         // created once (cap from the codex contract, DNA principle 11: no literal
         // fallback — a missing contract means no ring, fail-closed, never a
@@ -1124,6 +1129,14 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
                 agent = agent.with_pipeline(pipeline);
                 eprintln!("Pipeline wired to Tentacle endpoint (deterministic execution channel active)");
             }
+        }
+        // ② 未装配时写明是哪一种"没有"：codex 缺失 ≠ 没配 endpoint。
+        if !agent.binding.is_bound() {
+            let ep = config.anaphase.tentacle_endpoint.clone().unwrap_or_default();
+            let why = if codex_why.starts_with("codex contract") { codex_why.clone() }
+                else if ep.is_empty() { "no tentacle endpoint configured".to_string() }
+                else { format!("tentacle endpoint {ep} produced no pipeline") };
+            agent = agent.with_binding_state(anaphase::pipeline::BindingState::Unbound { why });
         }
         // ADR-0021: inject the shared ring regardless of pipeline assembly —
         // every cycle records begin/state/end (+ tool) events, Drive included.

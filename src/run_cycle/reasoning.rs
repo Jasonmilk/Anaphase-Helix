@@ -435,17 +435,17 @@ impl AgentLoop {
                                     // 这段原来**一个字都不说** ⇒ job 不组装 ⇒ 执行点收不到 ⇒
                                     // tool/call 恒 0，而日志里既没有 refusal 也没有警告。
                                     // 与 C-053「读到空=伪证」同族：不是判据错，是对象没了没人出声。
+                                    let why = self.binding.refusal()
+                                        .unwrap_or_else(|| "execution pipeline unbound".to_string());
                                     warn!(
-                                        "[Reasoning] {} tool call(s) parsed but pipeline UNBOUND \
-                                         (tentacle_endpoint missing) ⇒ job NOT assembled; \
-                                         these calls will not be executed and no tool/call event \
-                                         will be emitted (fail-closed, but named)",
-                                        sig.calls.len()
+                                        "[Reasoning] {} tool call(s) parsed but {} ⇒ job NOT assembled; \
+                                         they will not run (fail-closed, but named)",
+                                        sig.calls.len(), why
                                     );
                                     eprintln!(
-                                        "⛔ tool calls parsed (n={}) but execution pipeline is unbound \
-                                         (no tentacle_endpoint) ⇒ not executed, no tool/call event",
-                                        sig.calls.len()
+                                        "⛔ tool calls parsed (n={}) but {} ⇒ not executed, no tool/call event",
+                                        sig.calls.len(),
+                                        why
                                     );
                                 }
                                 Ok(TransitionCondition::NeedsTool)

@@ -461,8 +461,12 @@ pub enum PipelineBinding {
 /// 执行点才有可能在**没绑**的时候说清楚它是哪一态 —— 这正是本轮翻转要用的东西。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingState {
-    /// 没有配执行通道 —— 出厂态。
-    Unbound,
+    /// 没有绑定执行通道，**并写明是哪一种"没有"**。
+    ///
+    /// 为什么带原因：此前只有 `Unbound` 一个名字，于是"没配 endpoint"和"codex 契约缺失"
+    /// 在拒绝文案里被压成同一句「no tentacle endpoint configured」——两处不同原因说成一句，
+    /// 读者无法据此判断该修哪里（与 I7「没有装门必须明说」同源）。
+    Unbound { why: String },
     /// 配了但连不上 —— 环境故障。
     Unreachable { endpoint: String, reason: String },
     /// 已绑定。
@@ -473,7 +477,7 @@ impl BindingState {
     /// 机器可读的态名（与 `PipelineBinding::state` 同一套词汇）。
     pub fn state(&self) -> &'static str {
         match self {
-            BindingState::Unbound => "unbound",
+            BindingState::Unbound { .. } => "unbound",
             BindingState::Unreachable { .. } => "unreachable",
             BindingState::Bound => "bound",
         }
@@ -490,11 +494,10 @@ impl BindingState {
     pub fn refusal(&self) -> Option<String> {
         match self {
             BindingState::Bound => None,
-            BindingState::Unbound => Some(
-                "execution pipeline unbound: no tentacle endpoint configured \
+            BindingState::Unbound { why } => Some(format!(
+                "execution pipeline unbound: {why} \
                  (this build runs read-only: think/record/report keep working, tool calls do not)"
-                    .to_string(),
-            ),
+            )),
             BindingState::Unreachable { endpoint, reason } => Some(format!(
                 "execution pipeline unreachable: tentacle at {endpoint}: {reason} \
                  (this build runs read-only: think/record/report keep working, tool calls do not)"
@@ -507,7 +510,9 @@ impl PipelineBinding {
     /// 取出可搬运的状态（供 `AgentLoop` 之类只关心“绑没绑”的消费方使用）。
     pub fn state_of(&self) -> BindingState {
         match self {
-            PipelineBinding::Unbound => BindingState::Unbound,
+            PipelineBinding::Unbound => BindingState::Unbound {
+                why: "no tentacle endpoint configured".to_string(),
+            },
             PipelineBinding::Unreachable { endpoint, reason } => BindingState::Unreachable {
                 endpoint: endpoint.clone(),
                 reason: reason.clone(),

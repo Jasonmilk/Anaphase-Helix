@@ -520,7 +520,9 @@ impl AgentLoop {
             tool_command: None,
             run_config: RunCycleConfig::default(),
             pipeline: None,
-            binding: crate::pipeline::BindingState::Unbound,
+            binding: crate::pipeline::BindingState::Unbound {
+                why: "no pipeline assembled yet".to_string(),
+            },
             mode: Mode::Partner,
             episode: None,
             events: None,
