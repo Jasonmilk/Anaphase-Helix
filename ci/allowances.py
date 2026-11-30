@@ -315,30 +315,11 @@ def load_fix_windows(path, base_ncloc, pits):
             )
         out[target] = (cap, k_id)
 
-    for raw in open(path, encoding="utf-8"):
-        line = raw.strip()
-        if line.startswith("["):
-            flush()
-            if line == "[[fix_window]]":
-                in_fix = True
-            target = k_id = due = reason = None
-            cap = 0
-            continue
-        if "=" not in line or line.startswith("#"):
-            continue
-        if not in_fix:
-            continue
-        if line.startswith("target"):
-            target = line.partition("=")[2].strip().strip('"')
-        elif line.startswith("cap"):
-            cap = int(line.partition("=")[2].strip())
-        elif line.startswith("k_id"):
-            k_id = line.partition("=")[2].strip().strip('"')
-        elif line.startswith("due"):
-            due = line.partition("=")[2].strip().strip('"')
-        elif line.startswith("reason"):
-            reason = line.partition("=")[2].strip().strip('"')
-    flush()
+    for block in iter_blocks(path, "fix_window"):
+        target, k_id, due = block.get("target"), block.get("k_id"), block.get("due")
+        cap = int(block["cap"]) if block.get("cap") else 0
+        in_fix = True
+        flush()
     return out
 
 
@@ -375,23 +356,10 @@ def load_split_windows(path, today):
         if when >= today and allow:
             out[target] = allow
 
-    for raw in open(path, encoding="utf-8"):
-        line = raw.strip()
-        if line == "[[split_window]]":
-            flush()
-            target = reason = due = None
-            allow = 0
-        elif line.startswith("["):
-            flush()
-            target = reason = due = None
-            allow = 0
-        elif line.startswith("target"):
-            target = line.partition("=")[2].strip().strip('"')
-        elif line.startswith("allowance"):
-            allow = int(line.partition("=")[2].strip())
-        elif line.startswith("due"):
-            due = line.partition("=")[2].strip().strip('"')
-    flush()
+    for block in iter_blocks(path, "split_window"):
+        target, due = block.get("target"), block.get("due")
+        allow = int(block["allowance"]) if block.get("allowance") else 0
+        flush()
     return out
 
 
@@ -421,38 +389,12 @@ def load_waivers(path, check, today):
             raise WaiverError(f"waiver for {target!r} has an unparseable due date: {due!r}")
         (active if when >= today else expired).add(target)
 
-    for raw in open(path, encoding="utf-8"):
-        line = raw.strip()
-        if line.startswith("["):
-            if line == "[[waiver]]":
-                flush()
-                check_field = target = due = owner = None
-                in_other_table = False
-            else:
-                # Any other table ends the waiver section. Without this, a
-                # `[[ratchet]]` block appended below is parsed as part of the
-                # waiver above it, and every waiver after it silently stops
-                # matching — the same "keys that match nothing" defect this
-                # checker was already caught by once.
-                flush()
-                check_field = target = due = owner = None
-                in_other_table = True
-            continue
-        if "=" not in line or line.startswith("#"):
-            continue
-        if in_other_table and not line.startswith("["):
-            continue
-        key, _, value = line.partition("=")
-        value = value.strip().strip('"')
-        key = key.strip()
-        if key == "check":
-            check_field = value
-        elif key == "target":
-            target = value
-        elif key == "due":
-            due = value
-        elif key == "owner":
-            owner = value
+    for block in iter_blocks(path, "waiver"):
+        check_field = block.get("check")
+        target = block.get("target")
+        due = block.get("due")
+        owner = block.get("owner")
+        flush()
     flush()
     return active, sorted(expired)
 
