@@ -50,34 +50,51 @@ FIX_CAP_RATIO = 0.10
 FIX_CAP_FLOOR = 36
 
 
-def load_data_only_causes(path):
-    """`{target: (cause, due)}` — why a hot DATA-ONLY file is still DATA-ONLY.
+def iter_blocks(path, section):
+    """Yield each block of `section` as a dict of stripped key/value strings.
 
-    The churn criterion must not be passable by silence, and it must not be passable
-    by deleting the marker either: `config.rs` genuinely has 7 branches, so calling it
-    ordinary source would be the wrong correction. What it demands is a STATEMENT —
-    that someone looked at why the file changes and wrote it down.
+    One scanner for every `[[section]]`/`[section]` table in this file: the six loaders
+    used to carry their own copy of this loop, and a copy drifts. Two properties are
+    preserved verbatim because a loader's refusal depends on them: a line that starts a
+    DIFFERENT table ends the section (otherwise the next table's keys are read as this
+    one's, and entries silently stop matching), and a block is yielded even when the file
+    ends without another header.
     """
     if not os.path.exists(path):
-        return {}
-    out, cur, in_sec = {}, None, False
+        return
+    want_bare, want_double = "[%s]" % section, "[[%s]]" % section
+    cur, inside = None, False
 
-    def flush():
-        if cur and cur.get("target") and cur.get("cause"):
-            out[cur["target"]] = (cur["cause"], cur.get("due"))
+    def take():
+        return cur if cur and inside else None
 
     for raw in open(path, encoding="utf-8"):
         line = raw.strip()
         if line.startswith("["):
-            flush()
-            in_sec = line == "[[data_only_churn]]"
-            cur = {} if in_sec else None
+            if take() is not None:
+                yield take()
+            inside = line in (want_bare, want_double)
+            cur = {}
             continue
-        if not in_sec or "=" not in line or line.startswith("#"):
+        if not inside or "=" not in line or line.startswith("#"):
             continue
         k, _, v = line.partition("=")
         cur[k.strip()] = v.strip().strip('"')
-    flush()
+    if take() is not None:
+        yield take()
+
+
+def load_data_only_causes(path):
+    """`{target: (cause, due)}` — why a hot DATA-ONLY file is still DATA-ONLY.
+
+    Block-scanning is shared (`iter_blocks`); what stays local is the REQUIREMENT: an
+    entry needs both a target and a stated cause, because the criterion must not be
+    passable by silence.
+    """
+    out = {}
+    for cur in iter_blocks(path, "data_only_churn"):
+        if cur.get("target") and cur.get("cause"):
+            out[cur["target"]] = (cur["cause"], cur.get("due"))
     return out
 
 
@@ -107,39 +124,13 @@ def measure_churn(root, commits=200):
 def load_tooling(path):
     """The tooling tier: `{path_prefix: (budget, adr)}`.
 
-    A CLASSIFICATION rather than an exemption. An exemption says "this file may break
-    the rule" and carries a due date, because it is a debt. A classification says
-    "this is a different kind of file and the rule was never about it" and carries no
-    date, because nothing is owed.
-
-    The 300-line budget approximates "how much a reader must hold in their head" for a
-    Rust module. A checker is not that shape: it carries several allowance classes, a
-    ratchet, a seed gate and a counter, and its size tracks the number of rules it
-    enforces. Judging it by the module limit produces a file permanently over budget
-    and kept alive by a waiver that keeps coming due — a rule generating paperwork
-    rather than a bound doing work. See ADR-0042 D9.
+    A CLASSIFICATION rather than an exemption: it carries no due date because nothing
+    is owed. Block-scanning is shared; the classification rule stays here.
     """
-    if not os.path.exists(path):
-        return {}
-    out, cur = {}, None
-
-    def flush():
-        if cur and cur.get("target") and cur.get("budget"):
+    out = {}
+    for cur in iter_blocks(path, "tooling"):
+        if cur.get("target") and cur.get("budget"):
             out[cur["target"]] = (int(cur["budget"]), cur.get("adr") or cur.get("reason") or "?")
-
-    in_tool = False
-    for raw in open(path, encoding="utf-8"):
-        line = raw.strip()
-        if line.startswith("["):
-            flush()
-            in_tool = line == "[tooling]"
-            cur = {} if in_tool else None
-            continue
-        if not in_tool or "=" not in line or line.startswith("#"):
-            continue
-        k, _, v = line.partition("=")
-        cur[k.strip()] = v.strip().strip('"')
-    flush()
     return out
 
 
@@ -216,19 +207,9 @@ def load_seeds(path, today=None, counter_version=None):
             )
         out[cur["target"]] = (int(cur["ncloc"]), cur.get("grandfathered"), cur.get("counter"), cur.get("k_id") or cur.get("adr"))
 
-    in_seed = False
-    for raw in open(path, encoding="utf-8"):
-        line = raw.strip()
-        if line.startswith("["):
-            flush()
-            cur = {} if line == "[[seed]]" else None
-            in_seed = line == "[[seed]]"
-            continue
-        if not in_seed or "=" not in line or line.startswith("#"):
-            continue
-        k, _, v = line.partition("=")
-        cur[k.strip()] = v.strip().strip('"')
-    flush()
+    for block in iter_blocks(path, "seed"):
+        cur = block
+        flush()
     return out
 
 
