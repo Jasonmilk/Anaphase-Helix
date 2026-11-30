@@ -267,7 +267,7 @@ pub struct NoopReasoningAdapter;
 
 #[async_trait]
 impl ReasoningAdapter for NoopReasoningAdapter {
-    async fn reason(&self, _prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
+    async fn reason(&self, _prompt: &str, _mode_label: &str, _trace_id: &str) -> Result<String, String> {
         Ok("No reasoning available".to_string())
     }
 }

@@ -135,7 +135,7 @@ impl ReasoningAdapter for HttpReasoningAdapter {
         self.last_meta.lock().unwrap().clone()
     }
 
-    async fn reason(&self, prompt: &str, _model: &str, trace_id: &str) -> Result<String, String> {
+    async fn reason(&self, prompt: &str, _mode_label: &str, trace_id: &str) -> Result<String, String> {
         self.begin_round_trip();
         let resp = self.post_chat(prompt, trace_id, false).await?;
         let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -149,7 +149,7 @@ impl ReasoningAdapter for HttpReasoningAdapter {
     async fn reason_stream(
         &self,
         prompt: &str,
-        _model: &str,
+        _mode_label: &str,
         trace_id: &str,
         deltas: tokio::sync::mpsc::UnboundedSender<crate::adapters::StreamDelta>,
         thinking: &std::sync::Mutex<String>,
