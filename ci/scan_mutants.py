@@ -66,7 +66,6 @@ OPERATORS = [
 ]
 
 BUILD_ERROR_RE = re.compile(r"^error\[E\d+\]|^error: could not compile", re.M)
-RESULT_RE = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)", re.M)
 
 
 class ScanError(Exception):
