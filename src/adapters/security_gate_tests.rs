@@ -15,6 +15,7 @@ fn check() -> GateCheck {
     GateCheck {
         job_id: "job-1".to_string(),
         index: 0,
+        scope: "anaphase".to_string(),
         tool: "danger_tool".to_string(),
         args_json: r#"{"target":"/tmp"}"#.to_string(),
         identity_labels: BTreeMap::new(),

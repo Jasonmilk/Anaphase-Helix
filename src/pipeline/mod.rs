@@ -38,6 +38,9 @@ pub struct PipelineConfig {
     /// Event-ring capacity (stage events, ADR-0019). Loaded from the codex
     /// contract — conservative in-memory budget, not a literal.
     pub events_cap: usize,
+    /// 送给安全门的调用方 scope（2026-12-03）。缺省 = 本 crate 名（一个可核的事实，
+    /// 不是猜的部署名）；配置可覆盖。**空串 ⇒ 不声明**，门按 `default_action` 判。
+    pub caller_scope: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -46,6 +49,9 @@ struct Codex {
     retry_policy: RetryPolicy,
     #[serde(default = "default_events_cap")]
     events_cap: usize,
+    /// 可选：覆盖送给安全门的 scope（缺省 = crate 名）。
+    #[serde(default)]
+    caller_scope: Option<String>,
 }
 
 fn default_events_cap() -> usize {
@@ -63,6 +69,9 @@ impl PipelineConfig {
             rules: codex.rules,
             retry_policy: codex.retry_policy,
             events_cap: codex.events_cap,
+            /* 缺省取 crate 名（"anaphase"）：这是**可核的事实**，不是猜的部署名；
+             * 部署方可用 codex 的 `caller_scope` 覆盖（见 `Codex`）。 */
+            caller_scope: codex.caller_scope.unwrap_or_else(|| env!("CARGO_PKG_NAME").to_string()),
         })
     }
 }
@@ -189,6 +198,7 @@ impl Pipeline {
                             index: i as u32,
                             tool: call.tool.clone(),
                             args_json: params.clone(),
+                            scope: self.config.caller_scope.clone(),
                             identity_labels: identity_labels.clone(),
                         })
                         .await;

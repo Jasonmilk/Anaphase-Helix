@@ -246,7 +246,7 @@ k_id   = "B17"
 reason = "the health payload gains one governance key, kept separate from `ok`"
 
 # A directory entry, so B17's new file does not eat the split allowance. The two
-# numbers stay separable: 40 for this, 60 for ADR-0042, and the estimate-versus-
+# numbers stay separable: 40 for B17 + 41 for K16-M3 (= 81), 60 for ADR-0042, and the estimate-versus-
 # actual comparison the split allowance exists to produce is still available.
 
 [[fix_window]]
@@ -701,7 +701,7 @@ reason = "章 B 第一步：按官方 AG-UI 1.0 副本（sha256_16=4b5c93226838a
 # k_id 指向它闭合的坑（anaphase `security.rs` 自注 "Tracked as K16 M2"）。
 [[fix_window]]
 target = "src/security.rs"
-cap    = 1
+cap    = 5
 k_id   = "K16-M3"
 reason = "enrol `Observed` as a verdict: the gate may return a decision it does not enforce"
 

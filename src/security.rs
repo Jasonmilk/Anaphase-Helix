@@ -67,6 +67,10 @@ use std::fmt;
 pub struct GateCheck {
     pub job_id: String,
     pub index: u32,
+    /// 调用方 scope（准入表的匹配维度，2026-12-03）。空串 = 不声明 ⇒ 门按自己的
+    /// `default_action` 判（**严格**，不静默放行）。取值见 `PipelineConfig::caller_scope`。
+    #[serde(default)]
+    pub scope: String,
     pub tool: String,
     pub args_json: String,
     /// Caller-identity labels forwarded for audit (ADR-0004). Full facts —
@@ -163,6 +167,7 @@ mod tests {
             index: 0,
             tool: "numbers".to_string(),
             args_json: "{}".to_string(),
+            scope: String::new(),
             identity_labels: std::collections::BTreeMap::new(),
         };
         assert_eq!(gate.check(&check).await, GateVerdict::Pass);
