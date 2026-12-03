@@ -717,3 +717,10 @@ target = "src/ci144/"
 cap    = 12
 k_id   = "K16-M4"
 reason = "the same twelve lines counted at directory level"
+
+# K16-M5（2026-12-04）：加入键关系的离线回归保护（3 个测试，30 行）。
+[[fix_window]]
+target = "src/session_events/identity.rs"
+cap    = 30
+k_id   = "K16-M5"
+reason = "offline criteria for the period-id/job-id prefix relation the audit chain depends on"

@@ -163,6 +163,11 @@ recorded = "2026-12-03"
 summary  = "The confirmation button had to be declared by the agent, not built by the UI (owner ruling Q6): a semantic snapshot now carries one ActionButton with `confirm: true` and a `reason_scope`, and the display layer renders it, dispatches three states, and writes through the single write entry point. Twelve lines in the CI-144 snapshot module."
 
 [[pit]]
+id       = "K16-M5"
+recorded = "2026-12-04"
+summary  = "The join-key relation had no automated criterion: the period id must start with the job id, because Tuck records the period id as trace_id while the body trace and the ledger key on the job id. Nothing checked it, so a format change would have detached the audit chain from the body trace without either side erroring. Three offline tests now pin the prefix, the two-runs-two-periods property, and the refusal of a malformed job id."
+
+[[pit]]
 id       = "K25-LEDGER-SNAPSHOT"
 recorded = "2026-10-09"
 summary  = "Outcome snapshot (outcome.ledger = pipeline ledger records) added ~3 NOCL to src/ledger/, pushing it past its ratchet. The snapshot is what makes the completion point observable; the growth is the feature, not drift."

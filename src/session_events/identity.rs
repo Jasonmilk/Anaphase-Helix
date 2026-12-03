@@ -287,3 +287,46 @@ fn period_job_id(path: &std::path::Path) -> io::Result<Option<String>> {
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod join_key_tests {
+    /*! 加入键的三段关系（2026-12-04，M3 段①的**离线回归保护**）。
+     *
+     * 本会话手工验过：Anaphase 送给 Tuck 的 `x-tuck-trace` 值 = period id，
+     * 而 period id 以 job id 为前缀（`run-<digest>-p<tail>`）。那条关系此前**没有任何自动化判据**，
+     * 一旦 `try_allocate_period_id` 的格式改动，Tuck 账本里的 trace 就会与 body trace 脱钩，
+     * 而两边都不会报错。这里把它钉住；**不需要起服务**。
+     */
+    use super::{allocate_period_id, try_allocate_period_id};
+
+    #[test]
+    fn a_period_id_starts_with_its_job_id() {
+        let job = "run-8bba24c5ee368a4a";
+        let period = allocate_period_id(job, 1_796_000_000);
+        assert!(
+            period.starts_with(job),
+            "period id 必须以 job id 为前缀（Tuck 账本靠这个关系与 body trace 对齐）：period={period}"
+        );
+        // 前缀之后是分配的尾部：`-p<epoch:010x><counter:06x>`
+        let tail = &period[job.len()..];
+        assert!(tail.starts_with("-p"), "尾部分配段必须以 `-p` 开头：{tail}");
+        assert_eq!(tail.len(), 1 + 1 + 10 + 6, "尾部形态突变 ⇒ 关系可能断：{tail}");
+    }
+
+    #[test]
+    fn two_runs_of_the_same_input_share_the_job_id_but_not_the_period_id() {
+        let job = "run-8bba24c5ee368a4a";
+        let a = allocate_period_id(job, 1_796_000_000);
+        let b = allocate_period_id(job, 1_796_000_000);
+        assert_ne!(a, b, "同输入两次必须是两个 period（ADR-0041：身份不与输入同构）");
+        assert!(a.starts_with(job) && b.starts_with(job), "两者都仍以同一个 job id 为前缀");
+    }
+
+    #[test]
+    fn a_malformed_job_id_is_refused_rather_than_repaired() {
+        // 反样本：不是 `run-<hex>` 的输入必须被拒，而不是"按看起来对的部分"拼一个 id
+        assert!(try_allocate_period_id("run-nothex", 1).is_err());
+        assert!(try_allocate_period_id("job-1234", 1).is_err());
+        assert!(try_allocate_period_id("", 1).is_err());
+    }
+}
