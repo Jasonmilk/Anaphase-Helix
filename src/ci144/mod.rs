@@ -346,7 +346,12 @@ pub fn project_snapshot(
         .into_iter()
         .chain(ecosystem_nodes)
         .collect(),
-        active_focus: Some(state_str.to_string()),
+        /* 2026-12-03（件丁·格 A）：`active_focus` 是 **hash 域内的事实字段**
+         * （`Cellrix/docs/hash-domain.md:12`），值域必须是**节点 id**，不是状态串 ——
+         * 把状态串写进来，等于把一个域塞两种东西，而消费侧（焦点链）永远匹配不上。
+         * 状态信息已由 `status: mode_str` 与 Status 节点承载 ⇒ 这里改为**推荐焦点节点 id**
+         * （"推荐"不是"强制"：人可 Tab 走开，Enter 仍须人按）。 */
+        active_focus: Some("confirm-action".to_string()),
         layout_overrides: None,
         pfp: None,
         sap: None,
