@@ -153,6 +153,11 @@ recorded = "2026-10-09"
 summary  = "The door on `do` was never installed on the production path: `with_security_gate` is called only from tests, `PipelineConfig` defaults the field to None, and main.rs never called the setter — so every tool call executed ungated. Measured and written into `src/security.rs` on 2026-09-20, before this fix."
 
 [[pit]]
+id       = "K16-M3"
+recorded = "2026-12-03"
+summary  = "The door answered `gate=installed` but its verdict was a constant: the response and the ledger both said `pass` while the admission table said `Deny`, and the consumer had no field telling it whether a decision was enforced or only recorded. Closed by carrying `effect` and `observe_only` on the wire and by enrolling `Observed` as a verdict, so an observing gate records without blocking and a tightened one blocks."
+
+[[pit]]
 id       = "K25-LEDGER-SNAPSHOT"
 recorded = "2026-10-09"
 summary  = "Outcome snapshot (outcome.ledger = pipeline ledger records) added ~3 NOCL to src/ledger/, pushing it past its ratchet. The snapshot is what makes the completion point observable; the growth is the feature, not drift."

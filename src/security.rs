@@ -83,6 +83,9 @@ pub enum GateVerdict {
     Reject(String),
     /// Block execution; escalate to the HITL gate. Carries the reason.
     HitlRequired(String),
+    /// Observed: the gate returned a verdict, but it is in observe mode —
+    /// the decision is **recorded, not enforced** (ADR-0005 H-6). Proceeds.
+    Observed(String),
     /// Emergency pass. Proceeds on the same execution path as Pass.
     ///
     /// **This line used to say "(audited)". That was a self-certification with no check
@@ -97,7 +100,7 @@ pub enum GateVerdict {
 impl GateVerdict {
     /// Whether the call may proceed.
     pub fn permits(&self) -> bool {
-        matches!(self, Self::Pass | Self::HardOverride)
+        matches!(self, Self::Pass | Self::HardOverride | Self::Observed(_))
     }
 }
 

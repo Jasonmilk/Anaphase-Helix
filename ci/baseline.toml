@@ -251,8 +251,8 @@ reason = "the health payload gains one governance key, kept separate from `ok`"
 
 [[fix_window]]
 target = "src/"
-cap    = 40
-k_id   = "B17"
+cap    = 81
+k_id   = "B17,K16-M3"
 reason = "src/governance.rs (56 NCLOC) plus the payload key and startup line, measured at +40 for the directory. New files seed at birth individually but still count in the directory total, so without this they would be paid for out of the split window"
 
 # Two module declarations. The test module is declared here rather than inside
@@ -614,10 +614,11 @@ reason  = "M1 refs three-tier, new/heavily changed this session; first-sign per 
 #   （目录条目 = **直接子项之和**；逐层相加与实测一致，故上表可核对。）
 # ─────────────────────────────────────────────────────────────────────────────
 
+# 2026-12-03：本 target 两条 fix window 合并为一条（checker 拒同键两条）。
 [[fix_window]]
 target = "src/adapters/security_gate.rs"
-cap    = 8
-k_id   = "K16-M2"
+cap    = 20
+k_id   = "K16-M2,K16-M3"
 reason = "the decision path's URL had to be DERIVED from an existing deployment fact (tuck_endpoint, whose own comment already calls it the audit leg + fail-closed gate) instead of gaining a config field: AnaphaseConfig has no Default and 6+ bare literals in tests/, so one new field breaks them all at once. gate_url is 8 lines of production code; its three tests live in security_gate_tests.rs, which the budget excludes as a test path."
 
 [[fix_window]]
@@ -694,3 +695,14 @@ target = "src/agui.rs"
 cap    = 24
 k_id   = "C-083"
 reason = "章 B 第一步：按官方 AG-UI 1.0 副本（sha256_16=4b5c93226838a0e7）去掉非官方键 runId/threadId/metadata、补 TOOL_CALL_RESULT.messageId、新增 UNCOVERED 具名清单；agui.rs 仍为纯函数薄投影（无状态/无写入/认不出返回空）。读数：官方副本校验 tool 轮 1/8→8/8、rail 轮 1/5→5/5；自家 D1/D2 因旧快照仍红 12 条（连带未裁）。"
+
+# K16 M2 · 门契约增补（2026-12-03）：`observe_only` / `effect` 两个字段 + 观察态不拦。
+# 归第三类（fix window）而非 waiver：这不是"先欠着以后还"，是接上一条既有契约缺的字段；
+# k_id 指向它闭合的坑（anaphase `security.rs` 自注 "Tracked as K16 M2"）。
+[[fix_window]]
+target = "src/security.rs"
+cap    = 1
+k_id   = "K16-M3"
+reason = "enrol `Observed` as a verdict: the gate may return a decision it does not enforce"
+
+

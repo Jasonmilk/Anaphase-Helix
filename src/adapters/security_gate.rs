@@ -58,6 +58,14 @@ struct GateResponse {
     decision: String,
     #[serde(default)]
     reason: String,
+    /// 准入表的原始判定（`Allow` / `Deny`）。缺省空 ⇒ 老门没有这个字段。
+    #[serde(default)]
+    effect: String,
+    /// 观察态标记（2026-12-03 契约增补）。**缺省 false**：老门没说"我在观察"时，
+    /// 它的 `reject` 依然要拦 —— 缺省不得把一条拦阻判定静默降级成"只记录"。
+    /// 观察是门**显式声明**的（`observe_only: true`）。
+    #[serde(default)]
+    observe_only: bool,
 }
 
 /// A gate that could not be consulted has **not** approved anything.
@@ -85,7 +93,11 @@ fn verdict_for(status: u16, body: &str) -> GateVerdict {
         return GateVerdict::HitlRequired(format!("security gate returned HTTP {status}"));
     }
     match serde_json::from_str::<GateResponse>(body) {
-        Ok(r) => match r.decision.as_str() {
+        /* 观察态：判定照记、不拦（ADR-0005 H-6）——门会照实说 `reject`，是否真拦看这个字段。
+         * 缺省 `false`：老门没说"我在观察"时，它的拦阻判定不得被静默降级。 */
+        Ok(r) if r.observe_only => GateVerdict::Observed(format!("{}|{}|{}", r.decision, r.effect, r.reason)),
+        Ok(r) => {
+            match r.decision.as_str() {
             "pass" => GateVerdict::Pass,
             "reject" => GateVerdict::Reject(r.reason),
             "hitl_required" => GateVerdict::HitlRequired(r.reason),
@@ -96,7 +108,8 @@ fn verdict_for(status: u16, body: &str) -> GateVerdict {
             other => GateVerdict::HitlRequired(format!(
                 "security gate returned an unknown decision {other:?}"
             )),
-        },
+            }
+        }
         Err(e) => GateVerdict::HitlRequired(format!("security gate response is not parseable: {e}")),
     }
 }
@@ -198,3 +211,7 @@ impl SecurityGate for HttpSecurityGate {
 #[cfg(test)]
 #[path = "security_gate_tests.rs"]
 mod security_gate_tests;
+
+#[cfg(test)]
+#[path = "security_gate_observe_tests.rs"]
+mod observe_contract_tests;
