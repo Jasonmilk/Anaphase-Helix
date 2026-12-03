@@ -319,6 +319,21 @@ pub fn project_snapshot(
                 slot_binding: None,
                 focused: false,
             },
+            /* Q6（2026-12-03，owner 裁决「确认门归事实层、展示层只渲染」）：agent 在快照里
+             * **声明**一个带确认语义的按钮；Cellrix 只读渲染 + 回传三态，不自建确认机制。
+             * 字段：`confirm: true`（语义）+ `reason_scope`（这次确认覆盖什么）。 */
+            SemanticNode {
+                id: "confirm-action".to_string(),
+                node_type: NodeType::ActionButton,
+                label: "Confirm pending action".to_string(),
+                content: serde_json::json!({
+                    "action_id": "confirm_intent",
+                    "confirm": true,
+                    "reason_scope": "high_risk_write",
+                }),
+                slot_binding: None,
+                focused: false,
+            },
             SemanticNode {
                 id: "status-action".to_string(),
                 node_type: NodeType::ActionButton,
