@@ -2,6 +2,7 @@
 > **对齐链（2026-10-25 拆分：方向与方法不是一个轴）**：
 > · **方向（长成什么）** → 生态仓 `helixECO/center/SESSION-DAG-IS-THE-CENTER.md`（中心命题；**生态合拢的方向锚**）
 > · **方法/血统（怎么长）** → `phyt-DNA`（提供闸门 · 三态 · 账本 · 电表；**不提供方向**）
+> **跨仓细则指针（append-only 追加，2026-12-05）**：Mind 侧的**时间戳/卡片/DAG 细读**在 `../helix-mind/docs/VISION-DETAILS.md`；其中与**本仓**相关的两格：物理时钟归 Anaphase（`proto:188` 逐字）、**turn 级时间戳在 Anaphase 侧 tape/events.jsonl**（Mind 仓内未见独立字段）。本仓不复制该文件正文。
 > （本文件 = **本项目自己的方向读数**。原"生态方法论之根在 phyt-DNA 的 VISION.md"一句已撤回：phyt-DNA 的 VISION 是它自己的种子，不是生态的方向锚。）
 
 > © 2026 Jason Milk · Apache 2.0
