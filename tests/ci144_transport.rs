@@ -84,6 +84,14 @@ fn tag_of(event: &AgentEvent) -> &'static str {
         AgentEvent::Snapshot(_) => "Snapshot",
         AgentEvent::Heartbeat { .. } => "Heartbeat",
         AgentEvent::StreamError(_) => "StreamError",
+        // v2 追加变体（本测试只做 tag 名映射，不需要各自语义）
+        AgentEvent::RunStarted { .. } => "RunStarted",
+        AgentEvent::TextMessageStart { .. } => "TextMessageStart",
+        AgentEvent::TextMessageContent { .. } => "TextMessageContent",
+        AgentEvent::TextMessageEnd { .. } => "TextMessageEnd",
+        AgentEvent::ToolCallStart { .. } => "ToolCallStart",
+        AgentEvent::ToolCallEnd { .. } => "ToolCallEnd",
+        AgentEvent::RunFinished { .. } => "RunFinished",
     }
 }
 

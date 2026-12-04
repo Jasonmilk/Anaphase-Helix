@@ -32,6 +32,14 @@ pub enum AgentEvent {
     Heartbeat { epoch: u64 },
     /// An error that caused the event stream to terminate.
     StreamError(String),
+    // v2 追加（与 Cellrix 上游逐字段含顺序一致；K18 守）
+    RunStarted { thread_id: String, run_id: String },
+    TextMessageStart { message_id: String, role: String },
+    TextMessageContent { message_id: String, delta: String },
+    TextMessageEnd { message_id: String },
+    ToolCallStart { call_id: String, tool: String },
+    ToolCallEnd { call_id: String, ok: bool },
+    RunFinished { thread_id: String, run_id: String },
 }
 
 /// Agent capability declaration (CAP protocol manifest endpoint).

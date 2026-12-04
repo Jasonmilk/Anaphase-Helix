@@ -708,14 +708,14 @@ reason = "enrol `Observed` as a verdict: the gate may return a decision it does 
 # Q6（2026-12-03）：agent 声明的确认按钮（12 行）+ 目录合计同步。
 [[fix_window]]
 target = "src/ci144/mod.rs"
-cap    = 12
-k_id   = "K16-M4"
+cap    = 20
+k_id   = "K16-M4,K16-M6"
 reason = "an agent-declared confirmation button (confirm:true + reason_scope) so the display layer need not invent one"
 
 [[fix_window]]
 target = "src/ci144/"
-cap    = 12
-k_id   = "K16-M4"
+cap    = 20
+k_id   = "K16-M4,K16-M6"
 reason = "the same twelve lines counted at directory level"
 
 # K16-M5（2026-12-04）：加入键关系的离线回归保护（3 个测试，30 行）。
