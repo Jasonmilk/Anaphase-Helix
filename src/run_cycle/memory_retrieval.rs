@@ -80,10 +80,12 @@ impl AgentLoop {
                         })
                         .collect();
                     info!(
-                        "[MemoryRetrieval] {} memory node(s): {:?}",
-                        self.context.memory_nodes.len(),
-                        preview
+                        "[MemoryRetrieval] {}",
+                        memory_status_line(self.context.memory_configured, self.context.memory_nodes.len(), None)
                     );
+                    if !preview.is_empty() {
+                        info!("[MemoryRetrieval] preview: {:?}", preview);
+                    }
                     if !self.context.structured {
                         let job_id = crate::contract::derive_job_id(&self.context.user_input);
                         match self.memory.craft(&self.context.user_input, &job_id).await {
@@ -105,9 +107,27 @@ impl AgentLoop {
                     }
                 }
                 Err(e) => {
-                    warn!("Memory retrieval failed: {}", e);
+                    warn!(
+                        "[MemoryRetrieval] {}",
+                        memory_status_line(self.context.memory_configured, 0, Some(&e.to_string()))
+                    );
                     Ok(TransitionCondition::Success)
                 }
             }
     }
 }
+
+/// 记忆检索的**状态行**：只有两种形态，**"没配"不许装成"查到 0 条"**。
+///
+/// `unreachable(...)` 与 `reachable(nodes=0)` 是两件不同的事：
+/// 前者说"没有记忆源"，后者说"有源、但它这次没给东西"。混成一个 `0` 是伪证。
+pub fn memory_status_line(configured: bool, nodes: usize, error: Option<&str>) -> String {
+    match (configured, error) {
+        (false, _) => "unreachable(not-configured)".to_string(),
+        (true, Some(e)) => format!("unreachable(error={e})"),
+        (true, None) => format!("reachable(nodes={nodes})"),
+    }
+}
+
+#[cfg(test)]
+mod memory_status_tests;

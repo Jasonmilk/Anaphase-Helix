@@ -331,6 +331,11 @@ pub struct AgentContext {
     /// when the config said nothing, so the event payload can carry an ABSENCE instead of a default posing as
     /// a choice. `#[derive(Default)]` gives `None`, which is exactly "undeclared".
     pub declared_mode: Option<Mode>,
+    /// 记忆源**是否被声明过**（`mind_endpoint` 非空即为 true）。
+    /// 为什么需要它：`NoopMemoryAdapter` 与"配了但对端返回空"都让 `memory_nodes.len() == 0`，
+    /// 于是日志里 `0 memory node(s)` 与"查到 0 条"**同形** —— 读到 0 的人无法分辨"没配"和"没有"。
+    /// 有了这一位，日志可以写 `unreachable(not-configured)` 而不是一个会骗人的 0。
+    pub memory_configured: bool,
     /// Why the reflex gate last blocked, if it did (B22). `None` means it did not.
     ///
     /// This exists so a block is observable WITHOUT the panel. Before it, a blocked

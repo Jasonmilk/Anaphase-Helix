@@ -724,3 +724,10 @@ target = "src/session_events/identity.rs"
 cap    = 30
 k_id   = "K16-M5"
 reason = "offline criteria for the period-id/job-id prefix relation the audit chain depends on"
+
+# K16-M7（2026-12-05）：记忆检索状态行三态分列（没配 / 可达空 / 可达有）。坑先登记（a834f48）后修复。
+[[fix_window]]
+target = "src/run_cycle/memory_retrieval.rs"
+cap    = 20
+k_id   = "K16-M7"
+reason = "the retrieval line must say whether the memory source was declared at all; without it a count of zero and an absent source are the same output, which is the failure the pit names"

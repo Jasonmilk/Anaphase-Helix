@@ -939,7 +939,14 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         }
 
         // 记忆适配器：DNA 铁律 6 fail-open 降级（空→Noop；连接失败→warn+Noop；成功→GrpcMindAdapter）
-        let memory: Arc<dyn MemoryAdapter> = resolve_memory_adapter(&config.anaphase).await;
+        /* 声明过 vs 没声明：两者都可能是"0 条"，但**不是同一件事**（见 `AgentContext::memory_configured`）。 */
+    let memory_configured = config
+        .anaphase
+        .mind_endpoint
+        .as_deref()
+        .map(|ep| !ep.trim().is_empty())
+        .unwrap_or(false);
+    let memory: Arc<dyn MemoryAdapter> = resolve_memory_adapter(&config.anaphase).await;
 
         // Priority 1: Use HTTP LLM reasoning adapter first
         let reason: Arc<dyn ReasoningAdapter> = if let Some(endpoint) = &config.anaphase.reasoning_endpoint {
@@ -980,6 +987,7 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         agent.context.ecosystem = anaphase::gloves::probe_ecosystem(&config.anaphase).await;
         // candidate E (ADR-0005): run_cycle constants come from the config source
         // (DNA principle 11 / ADR-0002), overridable via config.toml.
+        agent.context.memory_configured = memory_configured;
         agent.run_config = config.anaphase.run_cycle.clone();
         // O-5 (ADR-0023): cognitive-injection budget from config (protocol
         // default 800 lives in config.rs, not here).
