@@ -646,8 +646,8 @@ reason = "ADR-0053 attachment 1: the conversation grouping (`Conversation` + `gr
 
 [[fix_window]]
 target = "src/session_events/"
-cap    = 30
-k_id   = "K15-A-ROUTE-GROUPING"
+cap    = 60
+k_id   = "K15-A-ROUTE-GROUPING,K16-M8"
 reason = "The same attachment-1 change: the directory total follows the file (2216 -> 2246). One allowance per target — this is the directory's."
 
 # The CI-144 profile gate (ci/check_ci144_profile.py) shipped in 69667ab without
@@ -731,3 +731,9 @@ target = "src/run_cycle/memory_retrieval.rs"
 cap    = 20
 k_id   = "K16-M7"
 reason = "the retrieval line must say whether the memory source was declared at all; without it a count of zero and an absent source are the same output, which is the failure the pit names"
+
+[[fix_window]]
+target = "src/session_events/convergence.rs"
+cap    = 5
+k_id   = "K16-M8"
+reason = "the period summary gains a skipped counter; the fixture that builds one gains the field with it"

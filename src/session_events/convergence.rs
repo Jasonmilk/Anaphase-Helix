@@ -744,6 +744,7 @@ mod slice_tests {
             first_ts: first.to_string(),
             last_ts: first.to_string(),
             count: 1,
+            skipped: 0,
             preview: String::new(),
             reply: String::new(),
             parent: parent.map(|s| s.to_string()),

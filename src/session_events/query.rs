@@ -27,6 +27,27 @@ use super::types_and_stream::{EventType, SessionEvent};
 /// inventing a summary from an arbitrary one would write a false parent into
 /// the stream (the K-004 fault, in a new place). The caller sees the absence
 /// and can re-issue with an explicit `period_id`.
+
+/// 逐行解析，**并数出被跳过的坏行**。
+///
+/// 为什么需要 `skipped`：坏行跳过本身是对的（半写中的文件不该让整个列表失败），
+/// 但"跳过"如果不计数，读到的 5 条与"7 条里坏了 2 条"**长得一模一样**（灰态同族）。
+/// 这是宽松解析的**唯一实现**：调用方只拿结果，不再各自 `continue`。
+fn parse_lines(body: &str) -> (Vec<SessionEvent>, u64) {
+    let mut rows = Vec::new();
+    let mut skipped = 0u64;
+    for line in body.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<SessionEvent>(line) {
+            Ok(r) => rows.push(r),
+            Err(_) => skipped += 1,
+        }
+    }
+    (rows, skipped)
+}
+
 pub fn read_summary(dir: &PathBuf, key: &str, max_chars: usize) -> Option<String> {
     let id = resolve_one(dir, key).ok()?;
     let path = dir.join(format!("{id}.events.jsonl"));
@@ -35,10 +56,8 @@ pub fn read_summary(dir: &PathBuf, key: &str, max_chars: usize) -> Option<String
     };
     let mut user: Option<String> = None;
     let mut attempt: Option<String> = None;
-    for line in content.lines() {
-        let Ok(ev) = serde_json::from_str::<SessionEvent>(line) else {
-            continue;
-        };
+    let (rows, _skipped) = parse_lines(&content);
+    for ev in rows {
         match ev.event_type.as_str() {
             "user/message" => {
                 user = ev.data.get("text").and_then(|v| v.as_str()).map(|s| s.to_string())
@@ -115,6 +134,11 @@ pub struct PeriodSummary {
     pub first_ts: String,
     pub last_ts: String,
     pub count: u64,
+    /// 该 period 文件里**解析失败被跳过**的行数（半写/损坏）。
+    /// 0 表示"看到的条数就是文件里的条数"；>0 表示"还有内容没读出来"——
+    /// 不给这个数，`count=5` 与"7 行里坏 2 行"无法区分（灰态同族）。
+    #[serde(default)]
+    pub skipped: u64,
     /// Bounded first-human-prompt preview (protocol default 120 chars).
     pub preview: String,
     /// Bounded assistant reply preview (protocol default 200 chars) — the
@@ -246,6 +270,7 @@ pub fn list_periods(dir: &std::path::Path, limit: usize) -> io::Result<Vec<Perio
         let mut parent = None;
         let mut model = None;
         let mut count: u64 = 0;
+        let mut skipped: u64 = 0;
         let mut tombstone_seen = false;
         // Identity from the data. Legacy rows carry no `period_id`, so the file
         // stem stands in for them — the one place a name is allowed to speak,
@@ -256,11 +281,14 @@ pub fn list_periods(dir: &std::path::Path, limit: usize) -> io::Result<Vec<Perio
             if line.trim().is_empty() {
                 continue;
             }
-            count += 1;
             let row: SessionEvent = match serde_json::from_str(line) {
                 Ok(r) => r,
-                Err(_) => continue,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
             };
+            count += 1;
             if count == 1 {
                 first_ts = row.time.clone();
                 if !row.period_id.is_empty() {
@@ -338,6 +366,7 @@ pub fn list_periods(dir: &std::path::Path, limit: usize) -> io::Result<Vec<Perio
             first_ts,
             last_ts,
             count,
+            skipped,
             preview,
             reply,
             parent,

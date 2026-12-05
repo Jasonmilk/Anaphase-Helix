@@ -537,6 +537,7 @@ fn k15_attachment3_chain_coverage_is_observed_not_forced() {
             first_ts: format!("2026-10-01T00:00:{:02}Z", pid.len() % 60),
             last_ts: format!("2026-10-01T00:01:{:02}Z", pid.len() % 60),
             count: 1,
+            skipped: 0,
             preview: String::new(),
             reply: String::new(),
             parent: parent.map(|s| s.to_string()),
@@ -590,6 +591,7 @@ fn k15_a_route_groups_periods_by_conversation() {
             first_ts: first.to_string(),
             last_ts: last.to_string(),
             count: 1,
+            skipped: 0,
             preview: String::new(),
             reply: String::new(),
             parent: parent.map(|s| s.to_string()),
@@ -634,4 +636,29 @@ fn k15_a_route_groups_periods_by_conversation() {
         row("t1", Some("outside"), None, "2026-09-01T00:00:00Z", "2026-09-01T00:00:10Z"),
     ]);
     assert_eq!(groups, again, "纯函数：相同输入 ⇒ 相同输出");
+}
+
+/// **坏行必须被数出来，且不能算进条数**（2026-12-05）。
+///
+/// 现场：`count += 1` 曾在解析**之前**执行 ⇒ 一条损坏的行既让 `count` 变大、又不出内容，
+/// 于是"5 条"和"7 行里坏 2 行"在读数上完全相同（与本季「0 与不可达同形」同族）。
+#[test]
+fn a_torn_row_is_counted_as_skipped_not_as_content() {
+    let dir = std::env::temp_dir().join("cellrix-torn-row");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid = "run-torn-p0000000000000001";
+    let path = dir.join(format!("{pid}.events.jsonl"));
+    let mut body = String::new();
+    body.push_str("{\"type\":\"turn/start\",\"period_id\":\"run-torn\",\"job_id\":\"run-torn\",\"seq\":0,\"time\":\"2026-12-05T00:00:00Z\",\"data\":{}}\n");
+    body.push_str("{\"type\":\"user/message\"  // ← 故意截断\n");
+    body.push_str("{\"type\":\"turn/end\",\"period_id\":\"run-torn\",\"job_id\":\"run-torn\",\"seq\":2,\"time\":\"2026-12-05T00:00:05Z\",\"data\":{}}\n");
+    std::fs::write(&path, body).unwrap();
+
+    let rows = super::list_periods(&dir, 10).expect("读列表");
+    let me = rows.iter().find(|r| r.period_id.contains("run-torn")).expect("应含该 period");
+    assert_eq!(me.count, 2, "3 行里坏 1 行 ⇒ 内容只有 2 条（不能把坏行算进去）");
+    assert_eq!(me.skipped, 1, "坏行必须被数出来（否则'5 条'与'7 行里坏 2 行'同形）");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
