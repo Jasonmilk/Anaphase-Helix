@@ -40,7 +40,7 @@ pub fn make_manifest() -> CapabilityManifest {
             preferred_panels: vec!["cockpit".to_string()],
             grid: Some({
                 use super::{GridDefinition, GridSlot, SlotConstraint::*}; let s = |id: &str, c: super::SlotConstraint| GridSlot { id: id.into(), constraint: c, columns: vec![] };
-                GridDefinition { rows: vec![ GridSlot { id: "middle".into(), constraint: Percentage(100.0), columns: vec![s("sidebar", Percentage(25.0)), s("conversation", Percentage(75.0))] }, s("trajectory", FixedLines(6)), s("chat", FixedLines(6)), s("status", FixedLines(1)), ] }
+                GridDefinition { rows: vec![ GridSlot { id: "middle".into(), constraint: Percentage(100.0), columns: vec![s("sidebar", Percentage(25.0)), s("conversation", Percentage(75.0))] }, s("trajectory", FixedLines(6)), s("chat", FixedLines(6)), ] }
             }),
         }),
     }

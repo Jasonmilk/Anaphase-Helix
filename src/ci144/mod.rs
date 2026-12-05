@@ -382,6 +382,6 @@ mod five_region_tests {
         let ids: Vec<String> = g.rows.iter().flat_map(|r| {
             std::iter::once(r.id.clone()).chain(r.columns.iter().map(|c| c.id.clone()))
         }).filter(|id| id != "middle").collect();
-        assert_eq!(ids, vec!["sidebar", "conversation", "trajectory", "chat", "status"]);
+        assert_eq!(ids, vec!["sidebar", "conversation", "trajectory", "chat"]);
     }
 }
