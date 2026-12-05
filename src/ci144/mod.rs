@@ -89,6 +89,9 @@ pub struct GridDefinition {
 pub struct GridSlot {
     pub id: String,
     pub constraint: SlotConstraint,
+    // v1.1（2026-12-06）：横向再分；空 = 纯竖向（旧数据一字不改）
+    #[serde(default)]
+    pub columns: Vec<GridSlot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

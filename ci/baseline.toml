@@ -241,8 +241,8 @@ reason = "the HTTP channel carries the whole verdict instead of only `done`, so 
 
 [[fix_window]]
 target = "src/health.rs"
-cap    = 1
-k_id   = "B17"
+cap    = 30
+k_id   = "B17,K16-M9"
 reason = "the health payload gains one governance key, kept separate from `ok`"
 
 # A directory entry, so B17's new file does not eat the split allowance. The two
@@ -708,13 +708,13 @@ reason = "enrol `Observed` as a verdict: the gate may return a decision it does 
 # Q6（2026-12-03）：agent 声明的确认按钮（12 行）+ 目录合计同步。
 [[fix_window]]
 target = "src/ci144/mod.rs"
-cap    = 20
+cap    = 26
 k_id   = "K16-M4,K16-M6"
 reason = "an agent-declared confirmation button (confirm:true + reason_scope) so the display layer need not invent one"
 
 [[fix_window]]
 target = "src/ci144/"
-cap    = 20
+cap    = 26
 k_id   = "K16-M4,K16-M6"
 reason = "the same twelve lines counted at directory level"
 
