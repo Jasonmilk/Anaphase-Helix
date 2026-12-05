@@ -708,13 +708,13 @@ reason = "enrol `Observed` as a verdict: the gate may return a decision it does 
 # Q6（2026-12-03）：agent 声明的确认按钮（12 行）+ 目录合计同步。
 [[fix_window]]
 target = "src/ci144/mod.rs"
-cap    = 26
+cap    = 36
 k_id   = "K16-M4,K16-M6"
 reason = "an agent-declared confirmation button (confirm:true + reason_scope) so the display layer need not invent one"
 
 [[fix_window]]
 target = "src/ci144/"
-cap    = 26
+cap    = 36
 k_id   = "K16-M4,K16-M6"
 reason = "the same twelve lines counted at directory level"
 
@@ -737,3 +737,9 @@ target = "src/session_events/convergence.rs"
 cap    = 5
 k_id   = "K16-M8"
 reason = "the period summary gains a skipped counter; the fixture that builds one gains the field with it"
+
+[[fix_window]]
+target = "src/ci144/server.rs"
+cap    = 12
+k_id   = "K16-M6"
+reason = "the producer declares the same five-region grid the contract now carries; without a producer the capability is unexercised"

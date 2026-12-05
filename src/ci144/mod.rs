@@ -267,7 +267,7 @@ pub fn project_snapshot(
             node_type: NodeType::Metrics,
             label: g.name.clone(),
             content: serde_json::json!({ "status": format!("{:?}", g.status), "tier": format!("{:?}", g.tier) }),
-            slot_binding: None,
+            slot_binding: Some("trajectory".into()),
             focused: false,
         })
         .collect();
@@ -289,7 +289,7 @@ pub fn project_snapshot(
                 content: serde_json::json!(
                     "Perception -> PreAssessment -> MemoryRetrieval -> Reasoning -> ReflexCheck -> Execution -> Reflection"
                 ),
-                slot_binding: None,
+                slot_binding: Some("sidebar".into()),
                 focused: false,
             },
             SemanticNode {
@@ -302,7 +302,7 @@ pub fn project_snapshot(
                     "episode_step": episode_step,
                     "ledger_entries": ledger_len,
                 }),
-                slot_binding: None,
+                slot_binding: Some("conversation".into()),
                 focused: false,
             },
             SemanticNode {
@@ -313,7 +313,7 @@ pub fn project_snapshot(
                     "up": ecosystem_up,
                     "total": ecosystem_total,
                 }),
-                slot_binding: None,
+                slot_binding: Some("chat".into()),
                 focused: false,
             },
             SemanticNode {
@@ -327,7 +327,7 @@ pub fn project_snapshot(
                     "needs_input": true,
                     "placeholder": "message to Helix...",
                 }),
-                slot_binding: None,
+                slot_binding: Some("chat".into()),
                 focused: false,
             },
             /* Q6（2026-12-03，owner 裁决「确认门归事实层、展示层只渲染」）：agent 在快照里
@@ -342,7 +342,7 @@ pub fn project_snapshot(
                     "confirm": true,
                     "reason_scope": "high_risk_write",
                 }),
-                slot_binding: None,
+                slot_binding: Some("chat".into()),
                 focused: false,
             },
             SemanticNode {
@@ -350,7 +350,7 @@ pub fn project_snapshot(
                 node_type: NodeType::ActionButton,
                 label: "Status".to_string(),
                 content: serde_json::json!({ "action_id": "status" }),
-                slot_binding: None,
+                slot_binding: Some("chat".into()),
                 focused: false,
             },
         ]
@@ -371,3 +371,17 @@ pub fn project_snapshot(
 
 /// The default snapshot push cadence (configurable via config, ADR-0017 D3).
 pub const SNAPSHOT_PUSH_INTERVAL: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+mod five_region_tests {
+    /// agent 声明的五区必须真的传出去：断了它界面退回三带启发式，而没有判据会响。
+    #[test]
+    fn the_manifest_declares_five_regions() {
+        let m = super::server::make_manifest();
+        let g = m.layout_hints.as_ref().and_then(|h| h.grid.as_ref()).expect("必须声明 grid");
+        let ids: Vec<String> = g.rows.iter().flat_map(|r| {
+            std::iter::once(r.id.clone()).chain(r.columns.iter().map(|c| c.id.clone()))
+        }).filter(|id| id != "middle").collect();
+        assert_eq!(ids, vec!["sidebar", "conversation", "trajectory", "chat", "status"]);
+    }
+}

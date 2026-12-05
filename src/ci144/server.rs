@@ -35,9 +35,13 @@ pub fn make_manifest() -> CapabilityManifest {
                 parameters: serde_json::json!({ "message": { "type": "string" } }),
             },
         ],
+        /* **五区布局由 agent 声明**（2026-12-06）：中行横分 侧栏/主区，其下 证轨/聊天/状态。 */
         layout_hints: Some(LayoutHints {
             preferred_panels: vec!["cockpit".to_string()],
-            grid: None,
+            grid: Some({
+                use super::{GridDefinition, GridSlot, SlotConstraint::*}; let s = |id: &str, c: super::SlotConstraint| GridSlot { id: id.into(), constraint: c, columns: vec![] };
+                GridDefinition { rows: vec![ GridSlot { id: "middle".into(), constraint: Percentage(100.0), columns: vec![s("sidebar", Percentage(25.0)), s("conversation", Percentage(75.0))] }, s("trajectory", FixedLines(6)), s("chat", FixedLines(6)), s("status", FixedLines(1)), ] }
+            }),
         }),
     }
 }
