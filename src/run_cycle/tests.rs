@@ -360,9 +360,9 @@ use std::sync::Arc;
         let long = "x".repeat(400);
         let folded = fold_memory_nodes(&[mn(&long)], 200);
         assert!(folded.contains("[folded"), "fold marker must appear");
-        // the budget slice itself is exactly `budget` chars of node content
-        let body: Vec<char> = folded.chars().collect();
-        assert_eq!(body[..200].iter().filter(|c| **c == 'x').count(), 200);
+        // 2026-12-06 政策：**总数** ≤ 预算（含标记），不是"内容切满 200 再加标记"
+        assert!(folded.chars().count() <= 200, "折叠后必须 ≤ 预算，实得 {}", folded.chars().count());
+        assert!(folded.starts_with('x'), "单条过大也要给出前缀，不能一条都没有");
     }
 
     #[tokio::test]

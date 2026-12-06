@@ -259,24 +259,22 @@ pub fn fold_memory_nodes(nodes: &[MemoryNode], budget: usize) -> String {
     const SEP: &str = "\n---\n";
     const FOLD_MARKER: &str = "\n...[folded: more memory available on demand]";
     let mut acc = String::new();
-    let mut first = true;
     for n in nodes {
-        if !first {
-            acc.push_str(SEP);
-        }
-        first = false;
-        // P10: L3 notes are "User said: …\nCycle completed. p_death: …". The
-        // bookkeeping tail is provenance, not experience — inject only the
-        // experience line so the LLM reads the memory, not the ledger.
+        // P10: inject only the experience line (bookkeeping tail is provenance).
         let experience = n.content.split("\nCycle").next().unwrap_or(&n.content);
+        let add = if acc.is_empty() { experience.chars().count() } else { SEP.chars().count() + experience.chars().count() };
+        /* **按预算装包**（2026-12-06 实测：旧实现先全量拼接、再截断 ⇒ 845/800，最后一条被腰斩）。
+         * 装不下就**整条不装**并计数，剩下的用折叠标记说明 —— 宁可少一条，不扔半句。 */
+        if acc.chars().count() + add > budget {
+            if acc.is_empty() { acc = experience.chars().take(budget).collect(); }
+            let room = budget.saturating_sub(FOLD_MARKER.chars().count());
+            if acc.chars().count() > room { acc = acc.chars().take(room).collect(); }
+            return format!("{acc}{FOLD_MARKER}");
+        }
+        if !acc.is_empty() { acc.push_str(SEP); }
         acc.push_str(experience);
     }
-    if acc.chars().count() <= budget {
-        return acc;
-    }
-    let mut out: String = acc.chars().take(budget).collect();
-    out.push_str(FOLD_MARKER);
-    out
+    acc
 }
 
 /// ADR-0043 T5b: the parent set for anything this cycle writes — the memories it
