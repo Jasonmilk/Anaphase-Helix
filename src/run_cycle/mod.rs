@@ -251,7 +251,8 @@ pub struct AgentLoop {
 /// `budget` chars with an explicit fold marker — the LLM request carries a
 /// fixed-size cognitive slice regardless of how many rounds have passed
 /// (25-round context grows ~zero). Budget 0 -> empty (no injection).
-fn fold_memory_nodes(nodes: &[MemoryNode], budget: usize) -> String {
+
+pub fn fold_memory_nodes(nodes: &[MemoryNode], budget: usize) -> String {
     if budget == 0 || nodes.is_empty() {
         return String::new();
     }
@@ -268,6 +269,9 @@ fn fold_memory_nodes(nodes: &[MemoryNode], budget: usize) -> String {
         // bookkeeping tail is provenance, not experience — inject only the
         // experience line so the LLM reads the memory, not the ledger.
         let experience = n.content.split("\nCycle").next().unwrap_or(&n.content);
+        /* **带上时间**（Mind 的 `created_at`）：没有它模型答得了"内容"、答不了"何时"。
+         * 实测：用户追问"什么时候知道的、要精确到秒"，回复是"我没有秒级时间戳"。 */
+        if let Some(t) = &n.when { acc.push_str(&format!("[{t}] ")); }
         acc.push_str(experience);
     }
     if acc.chars().count() <= budget {
