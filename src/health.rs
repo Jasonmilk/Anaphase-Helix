@@ -33,9 +33,11 @@ pub fn endpoint_authority(endpoint: &str) -> &str {
 /// `host:port` from an endpoint that may carry a scheme or a path
 /// (`grpc://127.0.0.1:60054` -> `127.0.0.1:60054`).
 pub fn endpoint_addr(endpoint: &str) -> Result<SocketAddr, String> {
-    endpoint_authority(endpoint)
-        .parse()
-        .map_err(|_| format!("bad endpoint: {endpoint}"))
+    let auth = endpoint_authority(endpoint);
+    let default = if endpoint.trim().starts_with("https://") { 443 } else { 80 };
+    let (host, port) = auth.rsplit_once(':').map_or((auth, default), |(h, p)| (h, p.parse().unwrap_or(default)));
+    use std::net::ToSocketAddrs;
+    (host, port).to_socket_addrs().ok().and_then(|mut it| it.next()).ok_or_else(|| format!("bad endpoint: {endpoint}"))
 }
 
 
@@ -163,6 +165,7 @@ pub fn gate_ok(cfg: &AnaphaseConfig) -> Result<(), String> {
         None => Ok(()),
     }
 }
+
 
 #[cfg(test)]
 mod tests {
