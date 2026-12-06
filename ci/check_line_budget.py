@@ -662,8 +662,10 @@ def run(root, budget, branch_budget, max_line, check, line_mode='warn', ratchet=
         # directory because a split creates directories as it goes; a fix names
         # the directory it grew, and spreading its cap would hand the same slack
         # to directories the fix never touched.
+        # 目录上限 = 基线 + max(split 窗口, 其下各文件 fix 窗口之和) + 目录自己的 fix（2026-12-06 owner 批准）
         fix_allow = fix_windows.get(dk, (0, None))[0]
-        limit = ratchet_base[dk] + allow + fix_allow
+        inner_fix = sum(amt for fkey, (amt, _) in fix_windows.items() if fkey.startswith(dk))
+        limit = ratchet_base[dk] + max(allow, inner_fix) + fix_allow
         if v > limit:
             dir_grown.append((k, ratchet_base[dk], v, split_windows.get(dk, 0), fix_allow))
     # 阈值不参与阻塞（S.7）：只剩增长类事实（ratchet / 未签名 seed / 超签）与 marker 维度。
