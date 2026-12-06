@@ -81,7 +81,7 @@ impl AgentLoop {
                         .collect();
                     info!(
                         "[MemoryRetrieval] {}",
-                        memory_status_line(self.context.memory_configured, self.context.memory_nodes.len(), None)
+                        if self.context.memory_configured { memory_status_line_with_time(&self.context.memory_nodes, None) } else { memory_status_line(false, 0, None) }
                     );
                     if !preview.is_empty() {
                         info!("[MemoryRetrieval] preview: {:?}", preview);
@@ -126,6 +126,15 @@ pub fn memory_status_line(configured: bool, nodes: usize, error: Option<&str>) -
         (false, _) => "unreachable(not-configured)".to_string(),
         (true, Some(e)) => format!("unreachable(error={e})"),
         (true, None) => format!("reachable(nodes={nodes})"),
+    }
+}
+
+/// 带"最近一条"的时刻：检索**一次**带回全部时间戳（wire 上已有）⇒ 取最新，不逐条往返。
+/// 时间只**显示**在这里，**不进 prompt**（`VISION-DETAILS §4.2 ③` 硬禁止）。
+pub fn memory_status_line_with_time(n: &[crate::adapters::MemoryNode], e: Option<&str>) -> String {
+    match e {
+        Some(e) => format!("unreachable(error={e})"),
+        None => format!("reachable(nodes={}, newest={})", n.len(), n.iter().filter_map(|x| x.when.as_deref()).max().unwrap_or("-")),
     }
 }
 

@@ -9,6 +9,7 @@ use anaphase::adapters::MemoryNode;
 
 fn node(text: &str) -> MemoryNode {
     MemoryNode {
+        when: None,
         content: text.to_string(),
         id: "n-1".into(),
         tier: "L3".into(),

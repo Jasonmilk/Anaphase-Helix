@@ -330,6 +330,7 @@ use std::sync::Arc;
 
     fn mn(text: &str) -> MemoryNode {
         MemoryNode {
+            when: None,
             content: text.to_string(),
             id: "n-test".to_string(),
             tier: "L3".to_string(),
@@ -451,6 +452,7 @@ mod remember_parents_tests {
 
     fn mem_node(id: &str) -> MemoryNode {
         MemoryNode {
+            when: None,
             content: format!("content-{id}"),
             id: id.to_string(),
             tier: "L3".into(),
