@@ -627,7 +627,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let msg2 = msg.clone();
                         tokio::spawn(async move {
                             let res = agent.run_cycle(&msg2).await;
-                            let reply = res.map(|_| agent.context.reasoning_output.clone());
+                            let reply = res.map(|_| anaphase::contract::answer_text(&agent.context.reasoning_output));
                             // ADR-0036: the physical model that served this
                             // period, read from the upstream response (never
                             // from config). It rides the terminal line so the

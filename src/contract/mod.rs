@@ -142,6 +142,12 @@ pub fn contains_tool_request(text: &str) -> bool {
     false
 }
 
+pub fn answer_text(raw: &str) -> String {
+    let t = raw.trim();
+    let plan = serde_json::from_str::<serde_json::Value>(t).map_or(t.starts_with('{') && t.contains("\"calls\""), |v| v.get("tool").is_some() || v.get("calls").is_some());
+    if plan { "（本轮只产出计划、没有回答；换个问法或再问一次）".into() } else { raw.into() }
+}
+
 /// A JSON value that names a tool to call: a single call object
 /// (`{"tool": "...", ...}`) or a plan (`{"calls": [...]}` with at least one call).
 /// Results and prose are neither — `{"ok":true,"result":"..."}` must stay an
@@ -369,12 +375,7 @@ fn parse_tool_fence(response: &str) -> Option<ReasoningSignal> {
 /// Single source for all deterministic id prefixes (DNA principle 11:
 /// derivation is a contract-level source, no UUID anywhere).
 pub fn fnv64(input: &str) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a offset basis
-    for b in input.as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3); // FNV-1a prime
-    }
-    hash
+    input.as_bytes().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 /// Deterministic job-id derivation for run_cycle envelope assembly
@@ -747,3 +748,4 @@ mod tests {
     }
 
 }
+
