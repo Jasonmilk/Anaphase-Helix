@@ -107,8 +107,15 @@ pub struct Pipeline {
     /// Stage event ring (ADR-0019): append-only process record. Shared with
     /// the HTTP projection so consumers can pull incrementally (`after(seq)`).
     pub events: std::sync::Arc<std::sync::Mutex<crate::events::EventRing>>,
-    /// 本轮检索索引 `(id, when)`：**只给内置工具** `memory_when`，不进 prompt。
+    /// 本轮检索索引 `(id, when)`：只给内置工具 `memory_when`，不进 prompt。
     pub memory_index: Vec<(String, Option<String>)>,
+}
+
+/// 内置工具 `memory_when` 的答案（纯函数）：有时间给真时间，没有写 null，不编。
+pub fn memory_when_answer(index: &[(String, Option<String>)], args: &serde_json::Value) -> serde_json::Value {
+    let asked = args.get("ids").and_then(|v| v.as_array());
+    let rows: Vec<serde_json::Value> = index.iter().filter(|(id, _)| asked.map_or(true, |a| a.iter().any(|x| x.as_str() == Some(id.as_str())))).map(|(id, when)| serde_json::json!({ "id": id, "when": when })).collect();
+    serde_json::json!({ "nodes": rows, "available_ids": index.iter().take(20).map(|(id, _)| id.as_str()).collect::<Vec<_>>() })
 }
 
 impl Pipeline {
@@ -130,7 +137,7 @@ impl Pipeline {
             events: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::events::EventRing::new(events_cap),
             )),
-            memory_index: Vec::new(),
+            memory_index: Vec::new(),  // 由 run_cycle 在执行前填入（id → when）
         }
     }
 
@@ -186,12 +193,16 @@ impl Pipeline {
         identity_labels: &std::collections::BTreeMap<String, String>,
     ) -> Result<Vec<EvidenceRecord>, String> {
         let mut records = Vec::with_capacity(job.calls.len());
-        self.emit_event(&job.job_id, 3, "begin", &format!("calls={}", job.calls.len()));
+        self.emit_event(&job.job_id, 3, "begin", &format!("calls={}", job.calls.len()));  // 一阶段一行
         for (i, call) in job.calls.iter().enumerate() {
             let (params, trace_id) = (serde_json::to_string(&call.args).map_err(|e| format!("serialize args: {e}"))?, format!("{}#{i}", job.job_id));
 
             // I7 (§13.3): "no gate installed" must not look like a gate that passed.
             self.emit_event(&job.job_id, 3, "gate", &self.gate_presence());
+            if call.tool == "memory_when" {
+                records.push(EvidenceRecord::new(&job.job_id, i as u32, "memory_when", crate::contract::Expect::Ok, true, &memory_when_answer(&self.memory_index, &serde_json::json!(call.args)).to_string(), 0));
+                continue;
+            }
 
             // Security gate before execution (ADR-0008 D'-2). Reject/HITL
             // block the call and write a `blocked` ledger record — the
@@ -257,8 +268,7 @@ impl Pipeline {
             }
 
             let started = std::time::Instant::now();
-            let labels: std::collections::HashMap<String, String> =
-                identity_labels.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let labels: std::collections::HashMap<String, String> = identity_labels.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             let resp = self
                 .tentacle
                 .execute_tool_with_labels(
