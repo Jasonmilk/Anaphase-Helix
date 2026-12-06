@@ -622,7 +622,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // physical model that served it (ADR-0036). One name
                         // for the channel and the pending placeholder, so the
                         // two can never drift apart.
-                        type TurnDone = (Result<String, String>, Option<String>, Option<String>);
+                        type TurnDone = (Result<String, String>, Option<String>, Option<String>, String);
                         let (done_tx, done_rx) = tokio::sync::mpsc::unbounded_channel::<TurnDone>();
                         let msg2 = msg.clone();
                         tokio::spawn(async move {
@@ -645,7 +645,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 anaphase::session_events::is_period_id(id)
                             });
                             *shared.lock().unwrap() = Some(agent.capture());
-                            let _ = done_tx.send((reply, model, period_id));
+                            /* 记忆摘要随收尾帧回给客户端（**只条数+最新时刻**，不带节点正文）：
+                             * 让"记忆在不在、最近一条什么时候"在界面上可见，而不进 prompt。 */
+                            let _ = done_tx.send((reply, model, period_id, serde_json::json!({"nodes": agent.context.memory_nodes.len(), "newest": agent.context.memory_nodes.iter().filter_map(|x| x.when.clone()).max()}).to_string()));
                         });
                         // Deterministic event ordering (2026-09-08): the cycle
                         // may complete while deltas are still buffered in the
@@ -692,7 +694,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 // client sets it as the next resume_from, so
                                 // consecutive messages stay one conversation.
                                 let (line, next) = match pending {
-                                    (Ok(reply), model, period_id) => (format!(
+                                    (Ok(reply), model, period_id, mem) => (format!(
                                         "data: {}\n\n",
                                         serde_json::json!({
                                             "done": true,
@@ -700,9 +702,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                             "job_id": job_id,
                                             "period_id": period_id,
                                             "model": model,
+                                            "memory": mem,
                                         })
                                     ), None),
-                                    (Err(e), _, _) => (format!("data: {}\n\n", serde_json::json!({"error": e})), None),
+                                    (Err(e), _, _, _) => (format!("data: {}\n\n", serde_json::json!({"error": e})), None),
                                 };
                                 Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, next, job_id)))
                             },
