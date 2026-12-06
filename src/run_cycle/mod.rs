@@ -1333,7 +1333,7 @@ impl AgentLoop {
             warn!("[Execution] Structured path without wired pipeline");
             return Ok(TransitionCondition::Failure);
         };
-        match { pipeline.memory_index = self.context.memory_nodes.iter().map(|n| (n.id.clone(), n.when.clone())).collect(); pipeline.execute_calls(&job, &labels).await } {
+        match { pipeline.memory_index = self.context.memory_nodes.iter().map(|n| (n.id.clone(), n.when.clone(), n.content.chars().take(40).collect::<String>())).collect(); pipeline.execute_calls(&job, &labels).await } {
             Ok(records) => {
                 // Session events: one tool/call + tool/result pair per
                 // executed call (redacted on write). The evidence rows carry

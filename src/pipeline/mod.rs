@@ -108,14 +108,16 @@ pub struct Pipeline {
     /// the HTTP projection so consumers can pull incrementally (`after(seq)`).
     pub events: std::sync::Arc<std::sync::Mutex<crate::events::EventRing>>,
     /// 本轮检索索引 `(id, when)`：只给内置工具 `memory_when`，不进 prompt。
-    pub memory_index: Vec<(String, Option<String>)>,
+    pub memory_index: Vec<(String, Option<String>, String)>,
 }
 
 /// 内置工具 `memory_when` 的答案（纯函数）：有时间给真时间，没有写 null，不编。
-pub fn memory_when_answer(index: &[(String, Option<String>)], args: &serde_json::Value) -> serde_json::Value {
+pub fn memory_when_answer(index: &[(String, Option<String>, String)], args: &serde_json::Value) -> serde_json::Value {
     let asked = args.get("ids").and_then(|v| v.as_array());
-    let rows: Vec<serde_json::Value> = index.iter().filter(|(id, _)| asked.map_or(true, |a| a.iter().any(|x| x.as_str() == Some(id.as_str())))).map(|(id, when)| serde_json::json!({ "id": id, "when": when })).collect();
-    serde_json::json!({ "nodes": rows, "available_ids": index.iter().take(20).map(|(id, _)| id.as_str()).collect::<Vec<_>>() })
+    let row = |(id, when, snip): &(String, Option<String>, String)| serde_json::json!({ "id": id, "when": when, "snippet": snip });
+    let mut rows: Vec<serde_json::Value> = index.iter().filter(|(id, _, _)| asked.map_or(true, |a| a.iter().any(|x| x.as_str() == Some(id.as_str())))).map(row).collect();
+    if rows.is_empty() && asked.is_some() { rows = index.iter().take(20).map(row).collect(); }
+    serde_json::json!({ "nodes": rows, "available_ids": index.iter().take(20).map(|(id, _, _)| id.as_str()).collect::<Vec<_>>() })
 }
 
 impl Pipeline {
@@ -142,7 +144,7 @@ impl Pipeline {
     }
 
     /// 把本轮记忆索引交给内置工具（`memory_when`）。**只存索引**，不存正文。
-    pub fn with_memory_index(mut self, index: Vec<(String, Option<String>)>) -> Self {
+    pub fn with_memory_index(mut self, index: Vec<(String, Option<String>, String)>) -> Self {
         self.memory_index = index;
         self
     }
@@ -261,11 +263,6 @@ impl Pipeline {
                 return Err(format!("blocked by security gate: {reason}"));
             }
 
-            if call.tool == "memory_when" {
-                let rows: Vec<_> = self.memory_index.iter().filter(|(id, _)| call.args.get("ids").and_then(|v| v.as_array()).map_or(true, |a| a.iter().any(|x| x.as_str() == Some(id.as_str())))).map(|(id, w)| serde_json::json!({"id": id, "when": w})).collect();
-                records.push(EvidenceRecord::new(&job.job_id, i as u32, "memory_when", crate::contract::Expect::Ok, true, &serde_json::json!({"nodes": rows, "available_ids": self.memory_index.iter().take(20).map(|(id, _)| id.as_str()).collect::<Vec<_>>()}).to_string(), 0));
-                continue;
-            }
 
             let started = std::time::Instant::now();
             let labels: std::collections::HashMap<String, String> = identity_labels.iter().map(|(k, v)| (k.clone(), v.clone())).collect();

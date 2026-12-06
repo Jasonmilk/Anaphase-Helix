@@ -6,7 +6,7 @@ use serde_json::json;
 
 #[test]
 fn times_come_from_the_index_and_missing_ones_stay_null() {
-    let index = vec![("a".to_string(), Some("2026-12-06T03:00:00+00:00".to_string())), ("b".to_string(), None)];
+    let index = vec![("a".to_string(), Some("2026-12-06T03:00:00+00:00".to_string()), "数字 77".to_string()), ("b".to_string(), None, "x".to_string())];
     let all = memory_when_answer(&index, &json!({}));
     assert_eq!(all["nodes"][0]["when"], json!("2026-12-06T03:00:00+00:00"), "真时间必须原样返回");
     assert_eq!(all["nodes"][1]["when"], serde_json::Value::Null, "没有时间必须 null");
