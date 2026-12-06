@@ -430,37 +430,20 @@ impl AgentLoop {
     /// SA-Core choice detail for the ProveTrack cockpit (helix-mind:ADR-0033): which layers
     /// were picked and the top-activation nodes — provenance only (id/tier/activation/
     /// phase), never node content. Empty when no memory was retrieved.
-    fn memory_choice_detail(&self) -> Option<serde_json::Value> {
-        if self.context.memory_nodes.is_empty() {
-            return None;
-        }
+    /// 判据专用：把 choice 计算暴露成纯函数（产品路径仍只有 `memory_choice_detail`）。
+    pub fn choice_detail(nodes: &[MemoryNode]) -> serde_json::Value {
         let mut tiers: std::collections::BTreeMap<String, usize> = Default::default();
-        for n in &self.context.memory_nodes {
-            *tiers.entry(n.tier.clone()).or_insert(0) += 1;
-        }
-        let mut top: Vec<serde_json::Value> = self
-            .context
-            .memory_nodes
-            .iter()
-            .filter(|n| !n.recessive)
-            .map(|n| {
-                serde_json::json!({
-                    "id": n.id,
-                    "tier": n.tier,
-                    "activation": (n.activation * 100.0).round() / 100.0,
-                    "phase": n.phase,
-                })
-            })
-            .collect();
-        top.sort_by(|a, b| {
-            b["activation"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .partial_cmp(&a["activation"].as_f64().unwrap_or(0.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        for n in nodes { *tiers.entry(n.tier.clone()).or_insert(0) += 1; }
+        let mut top: Vec<serde_json::Value> = nodes.iter().filter(|n| !n.recessive).map(|n| serde_json::json!({"id": n.id, "tier": n.tier, "activation": (n.activation * 100.0).round() / 100.0, "phase": n.phase})).collect();
+        let lvl = |t: &str| t.trim_start_matches('L').parse::<u8>().unwrap_or(9);
+        top.sort_by(|a, b| { let (aa, ba) = (a["activation"].as_f64().unwrap_or(0.0), b["activation"].as_f64().unwrap_or(0.0)); ba.partial_cmp(&aa).unwrap_or(std::cmp::Ordering::Equal).then_with(|| lvl(a["tier"].as_str().unwrap_or("")).cmp(&lvl(b["tier"].as_str().unwrap_or("")))).then_with(|| a["id"].as_str().unwrap_or("").cmp(b["id"].as_str().unwrap_or(""))) });
         top.truncate(3);
-        Some(serde_json::json!({ "tiers": tiers, "top": top }))
+        serde_json::json!({ "tiers": tiers, "top": top })
+    }
+
+    fn memory_choice_detail(&self) -> Option<serde_json::Value> {
+        if self.context.memory_nodes.is_empty() { return None; }
+        Some(Self::choice_detail(&self.context.memory_nodes))
     }
 
     /// Create a new cognitive loop engine with Noop adapters as default

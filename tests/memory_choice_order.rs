@@ -1,0 +1,27 @@
+//! **并列可预测**（2026-12-06 实测：top1−top3 差距最小 0.0 ⇒ 谁进榜等于任意）。
+//!
+//! 判据：同一批节点、同样激活 ⇒ **两次排序结果逐字相同**；激活不同 ⇒ 激活高的在前。
+//! 反样本：去掉 tie-break（只按激活不稳排序）⇒ 第一条断言在并列样本上红。
+
+use anaphase::adapters::MemoryNode;
+use anaphase::run_cycle::AgentLoop;
+
+fn n(id: &str, tier: &str, a: f64) -> MemoryNode {
+    MemoryNode { content: String::new(), when: None, id: id.into(), tier: tier.into(), activation: a, phase: "liquid".into(), recessive: false }
+}
+
+#[test]
+fn equal_activations_produce_a_stable_order() {
+    // id 序与层级序**故意相反**（z 在 L1、a 在 L3）：这才分得清是哪条规则在起作用
+    let nodes = vec![n("a", "L3", 0.5), n("z", "L1", 0.5), n("m", "L1", 0.5)];
+    let one = AgentLoop::choice_detail(&nodes).to_string();
+    let two = AgentLoop::choice_detail(&nodes).to_string();
+    assert_eq!(one, two, "同输入两次必须同一榜（并列也要有确定的先后）");
+    let top = AgentLoop::choice_detail(&nodes)["top"].clone();
+    let ids: Vec<&str> = top.as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["m", "z", "a"], "并列时先层级（L1 前于 L3），同层再 id 字典序");
+
+    let hi = vec![n("z", "L9", 0.9), n("y", "L1", 0.1)];
+    let ids2: Vec<String> = AgentLoop::choice_detail(&hi)["top"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids2[0], "z", "激活高的必须先出现");
+}
