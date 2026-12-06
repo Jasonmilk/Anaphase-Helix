@@ -20,9 +20,6 @@ pub struct MemoryNode {
     pub content: String,
     /// Deterministic node id in Mind (for provenance display).
     pub id: String,
-    /// **这条记忆是什么时候发生的**（Mind 的 `created_at`，ISO-8601）。
-    /// 没有它，模型只能答"内容"、答不了"何时" —— 实测：用户问"什么时候知道的"，回复是"我没有秒级时间戳"。
-    pub when: Option<String>,
     /// Layer label: "L0"|"L1"|"L2"|"L3" (Mind's own serialization).
     pub tier: String,
     /// Heat score (relevance) reported by retrieval.
