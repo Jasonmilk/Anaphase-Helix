@@ -107,6 +107,8 @@ pub struct Pipeline {
     /// Stage event ring (ADR-0019): append-only process record. Shared with
     /// the HTTP projection so consumers can pull incrementally (`after(seq)`).
     pub events: std::sync::Arc<std::sync::Mutex<crate::events::EventRing>>,
+    /// 本轮检索索引 `(id, when)`：**只给内置工具** `memory_when`，不进 prompt。
+    pub memory_index: Vec<(String, Option<String>)>,
 }
 
 impl Pipeline {
@@ -128,7 +130,14 @@ impl Pipeline {
             events: std::sync::Arc::new(std::sync::Mutex::new(
                 crate::events::EventRing::new(events_cap),
             )),
+            memory_index: Vec::new(),
         }
+    }
+
+    /// 把本轮记忆索引交给内置工具（`memory_when`）。**只存索引**，不存正文。
+    pub fn with_memory_index(mut self, index: Vec<(String, Option<String>)>) -> Self {
+        self.memory_index = index;
+        self
     }
 
     /// Inject a security gate (ADR-0008). `None` restores legacy behavior.
@@ -179,13 +188,10 @@ impl Pipeline {
         let mut records = Vec::with_capacity(job.calls.len());
         self.emit_event(&job.job_id, 3, "begin", &format!("calls={}", job.calls.len()));
         for (i, call) in job.calls.iter().enumerate() {
-            let params = serde_json::to_string(&call.args)
-                .map_err(|e| format!("serialize args: {e}"))?;
-            let trace_id = format!("{}#{i}", job.job_id);
+            let (params, trace_id) = (serde_json::to_string(&call.args).map_err(|e| format!("serialize args: {e}"))?, format!("{}#{i}", job.job_id));
 
             // I7 (§13.3): "no gate installed" must not look like a gate that passed.
-            let presence = self.gate_presence();
-            self.emit_event(&job.job_id, 3, "gate", &presence);
+            self.emit_event(&job.job_id, 3, "gate", &self.gate_presence());
 
             // Security gate before execution (ADR-0008 D'-2). Reject/HITL
             // block the call and write a `blocked` ledger record — the
@@ -244,6 +250,12 @@ impl Pipeline {
                 return Err(format!("blocked by security gate: {reason}"));
             }
 
+            if call.tool == "memory_when" {
+                let rows: Vec<_> = self.memory_index.iter().filter(|(id, _)| call.args.get("ids").and_then(|v| v.as_array()).map_or(true, |a| a.iter().any(|x| x.as_str() == Some(id.as_str())))).map(|(id, w)| serde_json::json!({"id": id, "when": w})).collect();
+                records.push(EvidenceRecord::new(&job.job_id, i as u32, "memory_when", crate::contract::Expect::Ok, true, &serde_json::json!({"nodes": rows, "available_ids": self.memory_index.iter().take(20).map(|(id, _)| id.as_str()).collect::<Vec<_>>()}).to_string(), 0));
+                continue;
+            }
+
             let started = std::time::Instant::now();
             let labels: std::collections::HashMap<String, String> =
                 identity_labels.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -273,7 +285,7 @@ impl Pipeline {
                     ));
                     e
                 })?;
-            let duration_ms = started.elapsed().as_millis() as u64;
+            let duration_ms = started.elapsed().as_millis() as u64; // 真耗时，不估
             // P0-G (2026-09-16): an undeclared `expect` is resolved to `ok`
             // at dispatch — the historical distribution is 30/30 `ok`, and a
             // missing field must never kill the plan. The default is *traced*,

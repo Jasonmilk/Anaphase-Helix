@@ -20,9 +20,7 @@ pub struct MemoryNode {
     pub content: String,
     /// Deterministic node id in Mind (for provenance display).
     pub id: String,
-    /// 节点时间（Mind 的 `created_at`，**已在 wire 上**）。
-    /// **只给"看得见的地方"用**（状态行/证轨），**禁止进 prompt** ——
-    /// `helix-mind/docs/VISION-DETAILS.md §4.2 ③`：强注时间戳＝把可导出元数据塞回窗口，硬禁止。
+    /// 节点时间（wire 上已有）。**不进 prompt**，只由内置工具 `memory_when` 按需返回。
     pub when: Option<String>,
     /// Layer label: "L0"|"L1"|"L2"|"L3" (Mind's own serialization).
     pub tier: String,

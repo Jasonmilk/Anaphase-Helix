@@ -1370,6 +1370,8 @@ vendor. If you do not know something, say so honestly.",
                 .map_err(|e| e.to_string())
             {
                 if let Ok(tools) = adapter.list_tools().await {
+                    /* 内置工具（不走 tentacle）：告诉模型它有这个能力，**只在需要时**用；
+                     * 工具表仍是"一处描述"——它和 tentacle 的清单在同一次拼装里出现。 */
                     if !tools.is_empty() {
                         // Group by source tag (fixture / mcp, schema-declared):
                         // source = trust tier — Helix sees where a tool comes
@@ -1399,9 +1401,9 @@ vendor. If you do not know something, say so honestly.",
                         if !mcp.is_empty() {
                             lines.push(format!("tentacle·mcp: {}", mcp.join(" | ")));
                         }
-                        if !other.is_empty() {
-                            lines.push(format!("tentacle: {}", other.join(" | ")));
-                        }
+                        if !other.is_empty() { lines.push(format!("tentacle: {}", other.join(" | "))); }
+                        // 内置工具与 tentacle 清单**同一次拼装**（一处描述），执行不跳 tentacle。
+                        lines.push("builtin: memory_when(ids:[...]) → 每条记忆的发生时间；**用户问\"什么时候/何时\"时必须先调用它**，不要猜（时间不在你的上下文里）".to_string());
                         parts.push(format!(
                             "[tools available — use them before guessing; 0-token tools first, then few-token, then big LLM]\n{}\n\
 When you need a tool, end your reply with ONLY: {{\"calls\":[{{\"tool\":\"NAME\",\"args\":{{...}},\"expect\":\"ok\"}}]}} — no markdown, no prose.",
