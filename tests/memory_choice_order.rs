@@ -25,3 +25,17 @@ fn equal_activations_produce_a_stable_order() {
     let ids2: Vec<String> = AgentLoop::choice_detail(&hi)["top"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_string()).collect();
     assert_eq!(ids2[0], "z", "激活高的必须先出现");
 }
+
+/// **未知 tier 与四路并列**（YB 的两个开放位）：
+/// ① tier 不是 `L<数字>` ⇒ 兜底成 9（排在已知层级之后），**不 panic**；
+/// ② 并列超过 3 条 ⇒ `truncate(3)` 按 (层级, id) 取前三，**同一批输入结果稳定**。
+#[test]
+fn unknown_tiers_and_more_than_three_ties_are_both_defined() {
+    let odd = vec![n("q", "ancient", 0.5), n("a", "L2", 0.5), n("b", "L0", 0.5), n("c", "L1", 0.5)];
+    let ids: Vec<String> = AgentLoop::choice_detail(&odd)["top"]
+        .as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids, vec!["b", "c", "a"], "L0<L1<L2 在前；未知 tier(q) 兜底排最后且被截掉");
+    let again: Vec<String> = AgentLoop::choice_detail(&odd)["top"]
+        .as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids, again, "四路并列被截到三条后，结果仍须稳定");
+}
