@@ -7,7 +7,8 @@ use anaphase::adapters::MemoryNode;
 use anaphase::run_cycle::fold_memory_nodes;
 
 fn node(id: &str, body: &str) -> MemoryNode {
-    MemoryNode { content: body.into(), when: None, id: id.into(), tier: "L3".into(), activation: 1.0, phase: "liquid".into(), recessive: false }
+    MemoryNode { concentration: "Dissolved".into(),
+        content: body.into(),  when: None, id: id.into(), tier: "L3".into(), activation: 1.0, phase: "liquid".into(), recessive: false }
 }
 
 #[test]

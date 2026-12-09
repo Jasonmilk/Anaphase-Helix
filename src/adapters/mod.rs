@@ -22,6 +22,9 @@ pub struct MemoryNode {
     pub id: String,
     /// 节点时间（wire 上已有）。**不进 prompt**，只由内置工具 `memory_when` 按需返回。
     pub when: Option<String>,
+    /// Mind 的浓度标记（`dissolved`/`colloidal`）：**胶体是液态上的标记，不是独立枚举**
+    /// （`helix-mind-core/src/graph.rs:112-117`）。这里透传只为"看得见"，不进 prompt。
+    pub concentration: String,
     /// Layer label: "L0"|"L1"|"L2"|"L3" (Mind's own serialization).
     pub tier: String,
     /// Heat score (relevance) reported by retrieval.

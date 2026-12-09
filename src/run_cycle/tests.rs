@@ -330,6 +330,7 @@ use std::sync::Arc;
 
     fn mn(text: &str) -> MemoryNode {
         MemoryNode {
+            concentration: "Dissolved".into(),
             when: None,
             content: text.to_string(),
             id: "n-test".to_string(),
@@ -452,6 +453,7 @@ mod remember_parents_tests {
 
     fn mem_node(id: &str) -> MemoryNode {
         MemoryNode {
+            concentration: "Dissolved".into(),
             when: None,
             content: format!("content-{id}"),
             id: id.to_string(),

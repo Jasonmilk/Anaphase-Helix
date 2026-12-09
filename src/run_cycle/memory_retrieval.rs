@@ -134,7 +134,7 @@ pub fn memory_status_line(configured: bool, nodes: usize, error: Option<&str>) -
 pub fn memory_status_line_with_time(n: &[crate::adapters::MemoryNode], e: Option<&str>) -> String {
     match e {
         Some(e) => format!("unreachable(error={e})"),
-        None => format!("reachable(nodes={}, newest={})", n.len(), n.iter().filter_map(|x| x.when.as_deref()).max().unwrap_or("-")),
+        None => format!("reachable(nodes={}, newest={}, colloid={})", n.len(), n.iter().filter_map(|x| x.when.as_deref()).max().unwrap_or("-"), n.iter().filter(|x| x.concentration == "Colloidal").count()),
     }
 }
 

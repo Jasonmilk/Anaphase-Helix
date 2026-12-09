@@ -9,6 +9,7 @@ use anaphase::adapters::MemoryNode;
 
 fn node(id: &str, when: Option<&str>) -> MemoryNode {
     MemoryNode {
+        concentration: "Dissolved".into(),
         content: format!("content-{id}"),
         when: when.map(str::to_string),
         id: id.to_string(),

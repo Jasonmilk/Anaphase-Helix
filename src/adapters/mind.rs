@@ -101,6 +101,7 @@ impl MemoryAdapter for GrpcMindAdapter {
                             let activation =
                                 activations.get(n.id.as_str()).copied().unwrap_or(n.heat);
                             MemoryNode {
+                                concentration: n.concentration.clone(),
                                 when: n.created_at.map(|t| {
                                     chrono::DateTime::<chrono::Utc>::from_timestamp(t.seconds, t.nanos as u32)
                                         .map(|d| d.to_rfc3339())
