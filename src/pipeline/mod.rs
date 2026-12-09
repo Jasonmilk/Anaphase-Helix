@@ -117,7 +117,7 @@ pub fn memory_when_answer(index: &[(String, Option<String>, String)], args: &ser
     let row = |(id, when, snip): &(String, Option<String>, String)| serde_json::json!({ "id": id, "when": when, "snippet": snip });
     let mut rows: Vec<serde_json::Value> = index.iter().filter(|(id, _, _)| asked.map_or(true, |a| a.iter().any(|x| x.as_str() == Some(id.as_str())))).map(row).collect();
     if rows.is_empty() && asked.is_some() { rows = index.iter().take(20).map(row).collect(); }
-    serde_json::json!({ "nodes": rows, "available_ids": index.iter().take(20).map(|(id, _, _)| id.as_str()).collect::<Vec<_>>() })
+    serde_json::json!({ "nodes": rows, "available_ids": index.iter().take(20).map(|(id, _, _)| id.as_str()).collect::<Vec<_>>(), "scope": "this_round_retrieval", "note": "只覆盖本轮检索命中；未命中不等于没记过" })
 }
 
 impl Pipeline {

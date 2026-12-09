@@ -14,3 +14,13 @@ fn times_come_from_the_index_and_missing_ones_stay_null() {
     let one = memory_when_answer(&index, &json!({"ids": ["a"]}));
     assert_eq!(one["nodes"].as_array().map(|a| a.len()), Some(1), "ids 过滤生效");
 }
+
+/// **作用域必须自报**（2026-12-06 实测）：本工具只覆盖"本轮检索命中"的记忆。
+/// 缺了 `scope` 模型会把"没检索到"说成"没记过"（假结论）。
+#[test]
+fn the_answer_declares_that_it_only_covers_this_round() {
+    let a = memory_when_answer(&[], &json!({"ids":["x"]}));
+    assert_eq!(a["scope"], json!("this_round_retrieval"));
+    assert!(a["note"].as_str().unwrap_or("").contains("不等于没记过"), "必须写明未命中≠不存在");
+    assert_eq!(a["nodes"].as_array().map(|v| v.len()), Some(0), "空就是空，不编");
+}
