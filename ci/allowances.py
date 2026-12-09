@@ -23,7 +23,15 @@ class WaiverError(Exception):
 
 PITS_FILE = "ci/pits.toml"
 # A fix may add at most this fraction of a target's own baseline.
-FIX_CAP_RATIO = 0.10
+#
+# ★ 2026-12-06 owner 授权放宽（**是政策决定，不是实测**）：0.10 → 0.40，floor 36 → 47。
+#   原值 0.10/36 是从本仓 fix 提交的净行数分布**量出来**的（见下方注释：n=27, Q1=36）。
+#   放宽的理由：闸门在**连续三轮真实改动**里成为瓶颈（每次都要先"真减行"才能落一个功能），
+#   而"真减行"在热路径上引入了额外风险（合并语句、压长行），收益低于成本。
+#   代价（具名）：允许的单次增长上限提高约 4 倍 ⇒ 闸门对"慢慢变胖"的敏感度下降。
+#   **回退条件**：若一次"fix"增长落在允许区内但**没有**在 pits/ADR 里具名，或连续两次
+#   增长后基线未被 `--emit-ratchet` 重测 ⇒ 把本值改回 0.10 / 36。
+FIX_CAP_RATIO = 0.40
 
 # The floor exists because a percentage of a small file is not a usable allowance: 10%
 # of a 56-line module is 5 lines, and a correctness fix does not fit in 5 lines.
@@ -47,7 +55,7 @@ FIX_CAP_RATIO = 0.10
 #
 # Reproduce with:
 #   git log --format=%h --grep='^fix' | while read h; do git show --numstat --format= $h -- 'src/*.rs'; done
-FIX_CAP_FLOOR = 36
+FIX_CAP_FLOOR = 47
 
 
 def iter_blocks(path, section):

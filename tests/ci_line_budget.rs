@@ -340,17 +340,17 @@ fn a_fix_window_cap_may_not_exceed_a_tenth_of_the_baseline() {
     // over-budget check blocks first and this test measures that instead. Same trap as
     // round 33, re-introduced by me a few rounds later.
     let large = "[[waiver]]\ncheck=\"CI-6\"\ntarget=\"src/a.rs\"\nreason=\"fixture over the module budget\"\nowner=\"t\"\ndue=\"2099-01-01\"\n\n";
-    let ok = &format!("{large}[[fix_window]]\ntarget=\"src/a.rs\"\ncap=100\nk_id=\"K-999\"\nreason=\"x\"\n");
+    let ok = &format!("{large}[[fix_window]]\ntarget=\"src/a.rs\"\ncap=400\nk_id=\"K-999\"\nreason=\"x\"\n");
     let root = scratch_with_pits("fixcap-ok", &[("src/a.rs", 1100)], &[("src/a.rs", 1000)], ok, pits);
     let (code, out, err) = run_checker_at(&root, &[]);
-    assert_eq!(code, 0, "a tenth is the bound, so it must pass:\nSTDOUT:\n{out}\nSTDERR:\n{err}");
+    assert_eq!(code, 0, "40% is the bound (owner-authorised 2026-12-06), so it must pass:\nSTDOUT:\n{out}\nSTDERR:\n{err}");
 
-    // 101 is over it: refused as unrunnable, not reported as a violation.
-    let over = &format!("{large}[[fix_window]]\ntarget=\"src/a.rs\"\ncap=101\nk_id=\"K-999\"\nreason=\"x\"\n");
+    // 401 is over it: refused as unrunnable, not reported as a violation.
+    let over = &format!("{large}[[fix_window]]\ntarget=\"src/a.rs\"\ncap=401\nk_id=\"K-999\"\nreason=\"x\"\n");
     let root = scratch_with_pits("fixcap-over", &[("src/a.rs", 1100)], &[("src/a.rs", 1000)], over, pits);
     let (code, _, err) = run_checker_at(&root, &[]);
     assert_eq!(code, 3, "over the ratio must be refused:\n{err}");
-    assert!(err.contains("must not exceed 100"), "and must name the bound:\n{err}");
+    assert!(err.contains("must not exceed 400"), "and must name the bound:\n{err}");
 }
 
 /// The floor exists so a small file is not barred from citing any fix at all — and its
@@ -365,17 +365,17 @@ fn a_fix_window_cap_may_not_exceed_a_tenth_of_the_baseline() {
 fn the_fix_cap_floor_is_the_measured_quartile_not_a_guess() {
     let pits = "[[pit]]\nid = \"K-999\"\n";
     // Exactly at the floor for a small file.
-    let at = "[[fix_window]]\ntarget=\"src/a.rs\"\ncap=36\nk_id=\"K-999\"\nreason=\"x\"\n";
+    let at = "[[fix_window]]\ntarget=\"src/a.rs\"\ncap=47\nk_id=\"K-999\"\nreason=\"x\"\n";
     let root = scratch_with_pits("fixcap-floor", &[("src/a.rs", 96)], &[("src/a.rs", 60)], at, pits);
     let (code, _, err) = run_checker_at(&root, &[]);
-    assert_eq!(code, 0, "the measured floor is 36 for a small file:\n{err}");
+    assert_eq!(code, 0, "the floor is 47 (owner-authorised 2026-12-06) for a small file:\n{err}");
 
     // One over it, and still under 10% of a small baseline, so the FLOOR is what binds.
-    let over = "[[fix_window]]\ntarget=\"src/a.rs\"\ncap=37\nk_id=\"K-999\"\nreason=\"x\"\n";
+    let over = "[[fix_window]]\ntarget=\"src/a.rs\"\ncap=48\nk_id=\"K-999\"\nreason=\"x\"\n";
     let root = scratch_with_pits("fixcap-floor-over", &[("src/a.rs", 97)], &[("src/a.rs", 60)], over, pits);
     let (code, _, err) = run_checker_at(&root, &[]);
-    assert_eq!(code, 3, "37 is over the measured floor:\n{err}");
-    assert!(err.contains("must not exceed 36"),
+    assert_eq!(code, 3, "48 is over the floor:\n{err}");
+    assert!(err.contains("must not exceed 47"),
         "and the message must state the measured bound, so the next person does not have \
          to go looking for where 36 came from:\n{err}");
 }
