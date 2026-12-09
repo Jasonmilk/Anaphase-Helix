@@ -21,6 +21,10 @@ fn the_summary_carries_tool_outcomes_but_not_their_bodies() {
     assert_eq!(v["tools"][0]["tool"], serde_json::json!("calc"));
     assert_eq!(v["tools"][0]["ok"], serde_json::json!(true));
     assert_eq!(v["tools"][0]["ms"], serde_json::json!(12));
+    assert_eq!(v["tools"][0]["source"], serde_json::json!("tentacle"), "外部工具标 tentacle");
+    let b = memory_summary(&[], &[ev("memory_when", true, 0, "{}")]);
+    let bv: serde_json::Value = serde_json::from_str(&b).unwrap();
+    assert_eq!(bv["tools"][0]["source"], serde_json::json!("builtin"), "内置工具标 builtin");
     assert_eq!(v["colloid"], serde_json::json!(1), "胶体条数要报");
     assert!(!s.contains("SECRET-OUTPUT"), "工具输出正文**不得**进摘要：{s}");
 
