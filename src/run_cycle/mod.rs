@@ -277,6 +277,18 @@ pub fn fold_memory_nodes(nodes: &[MemoryNode], budget: usize) -> String {
     acc
 }
 
+/// 收尾帧的"这轮发生过什么"摘要（**单一构造点**）：记忆条数/最新时刻/胶体数 + 工具结果。
+/// 只含**元信息**（工具名、成败、耗时），不含参数与输出正文。
+pub fn memory_summary(nodes: &[MemoryNode], evidence: &[crate::evidence::EvidenceRecord]) -> String {
+    let tools: Vec<serde_json::Value> = evidence.iter().map(|e| serde_json::json!({"tool": e.tool, "ok": e.ok, "ms": e.duration_ms})).collect();
+    serde_json::json!({
+        "nodes": nodes.len(),
+        "newest": nodes.iter().filter_map(|n| n.when.clone()).max(),
+        "colloid": nodes.iter().filter(|n| n.concentration == "Colloidal").count(),
+        "tools": tools,
+    }).to_string()
+}
+
 /// ADR-0043 T5b: the parent set for anything this cycle writes — the memories it
 /// actually retrieved and reasoned over.
 ///

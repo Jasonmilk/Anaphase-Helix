@@ -647,7 +647,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             *shared.lock().unwrap() = Some(agent.capture());
                             /* 记忆摘要随收尾帧回给客户端（**只条数+最新时刻**，不带节点正文）：
                              * 让"记忆在不在、最近一条什么时候"在界面上可见，而不进 prompt。 */
-                            let _ = done_tx.send((reply, model, period_id, serde_json::json!({"nodes": agent.context.memory_nodes.len(), "newest": agent.context.memory_nodes.iter().filter_map(|x| x.when.clone()).max()}).to_string()));
+                            let _ = done_tx.send((reply, model, period_id, anaphase::run_cycle::memory_summary(&agent.context.memory_nodes, &agent.context.evidence)));
                         });
                         // Deterministic event ordering (2026-09-08): the cycle
                         // may complete while deltas are still buffered in the
