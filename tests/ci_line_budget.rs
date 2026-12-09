@@ -327,6 +327,9 @@ fn scratch_with_pits(name: &str, files: &[(&str, usize)], base: &[(&str, usize)]
 /// `over_budget` path fires first and the ratio rule is never reached, so the
 /// test would pass for the wrong reason.
 // guards: fix-cap-ratio
+/// **本测试硬编码规则的两个数**（400 = 40% × 1000；47 = floor）。
+/// 它们**不能**从 `ci/allowances.py` 里 import（跨语言）⇒ 改规则时这里必须同步改；
+/// 上一轮提交说"测试从常量读取"是**错的**，已在此更正：**改规则 = 改三处**（python 常量 + 两个测试）。
 #[test]
 fn a_fix_window_cap_may_not_exceed_a_tenth_of_the_baseline() {
     let pits = "[[pit]]\nid = \"K-999\"\n";
