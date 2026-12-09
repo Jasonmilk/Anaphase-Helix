@@ -743,3 +743,11 @@ target = "src/ci144/server.rs"
 cap    = 12
 k_id   = "K16-M6"
 reason = "the producer declares the same five-region grid the contract now carries; without a producer the capability is unexercised"
+
+[[seed]]
+target = "src/run_cycle/plan_extract.rs"
+grandfathered = "2026-12-06"
+ncloc  = 43
+counter = 2
+k_id   = "K16-M10"
+reason = "散文+计划不执行的修复面：边界扫描单独成模块（先记坑后修复）"

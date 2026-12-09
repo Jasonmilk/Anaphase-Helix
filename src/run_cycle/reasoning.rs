@@ -369,7 +369,7 @@ impl AgentLoop {
                     /* FEED THE BREAKER WITH WHAT ACTUALLY CAME BACK, not with "it did not error"
                      * （原引 ADR-0048 的 §233–§236 在工作区任何 ADR 里都不存在（Cellrix 索引 232→237 跳号），见 DEBTS d-adr0048-233-236）: a placeholder or an empty answer is a FAILURE. */
                     self.gate.note_output(&output);
-                    let plan = parse_reasoning_output(&output);
+                    let plan = parse_reasoning_output(&output).or_else(|e| super::plan_extract::plan_substring(&output).map_or_else(|| Err(e), |sub| parse_reasoning_output(sub)));
                     let planned = match &plan {
                         Ok(sig) => sig.calls.iter().map(|c| c.tool.as_str()).collect::<Vec<_>>().join(", "),
                         Err(_) => String::new(),

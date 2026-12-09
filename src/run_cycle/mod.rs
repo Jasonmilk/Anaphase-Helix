@@ -1397,6 +1397,7 @@ mod verdict_tests;
 mod reasoning;
 mod reflection;
 mod memory_retrieval;
+pub mod plan_extract;
 pub use memory_retrieval::memory_status_line_with_time;
 mod safety_gate;
 #[cfg(test)]
