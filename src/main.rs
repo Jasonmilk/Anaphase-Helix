@@ -1385,7 +1385,11 @@ vendor. If you do not know something, say so honestly.",
                             } else {
                                 format!("{}({})", name, params.join(","))
                             };
-                            let line = format!("{}: {}", sig, desc);
+                            // **工具名必须不可能被误读**（2026-12-06 实测）：一行写成
+                            // `tentacle·fixture: calc(expression): 描述` 时，模型把**分组标签**
+                            // 当成了工具名 ⇒ 调用 `tentacle·fixture` ⇒ 执行 NotFound。
+                            // 现在每条都以 `tool <名字>(参数)` 开头，分组只作后缀标注。
+                            let line = format!("tool {sig} — {desc}");
                             if tags.iter().any(|t| t == "fixture") {
                                 fixture.push(line);
                             } else if tags.iter().any(|t| t == "mcp") {
@@ -1396,12 +1400,12 @@ vendor. If you do not know something, say so honestly.",
                         }
                         let mut lines: Vec<String> = Vec::new();
                         if !fixture.is_empty() {
-                            lines.push(format!("tentacle·fixture: {}", fixture.join(" | ")));
+                            lines.push(format!("{} [source: tentacle·fixture]", fixture.join(" | ")));
                         }
                         if !mcp.is_empty() {
-                            lines.push(format!("tentacle·mcp: {}", mcp.join(" | ")));
+                            lines.push(format!("{} [source: tentacle·mcp]", mcp.join(" | ")));
                         }
-                        if !other.is_empty() { lines.push(format!("tentacle: {}", other.join(" | "))); }
+                        if !other.is_empty() { lines.push(format!("{} [source: tentacle]", other.join(" | "))); }
                         // 内置工具与 tentacle 清单**同一次拼装**（一处描述），执行不跳 tentacle。
                         lines.push("builtin: memory_when(ids:[...]) → 每条记忆的发生时间；**用户问\"什么时候/何时\"时必须先调用它**，不要猜（时间不在你的上下文里）".to_string());
                         parts.push(format!(
