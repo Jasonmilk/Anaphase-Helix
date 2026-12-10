@@ -299,6 +299,8 @@ pub fn project_snapshot(
                 focused: false,
             },
             band::gated_text("ledger", "账本", &format!("{ledger_len} 条记录"), "ledger_entries"),
+            // 第三位 `when` 使用者：没有回合时这块没有意义（步骤号只对"正在进行的回合"有用）。
+            band::gated_text("episode", "回合", &format!("第 {episode_step} 步"), "episode_step"),
             SemanticNode {
                 id: "status".to_string(),
                 node_type: NodeType::TextPanel,
