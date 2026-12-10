@@ -1069,8 +1069,8 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         // Codex path: env override (12-factor) > repo-relative default
         // (cwd = anaphase-helix). Zero-hardcoding: the default literal is
         // the documented repo layout, overridable for any working dir.
-        let codex_path = std::env::var("HELIX_CODEX")
-            .unwrap_or_else(|_| "knowledge_base/fixture-codex.json".to_string());
+        // K16-M13: 只有 CWD 相对一条路时，换个目录启动 ⇒ 每个工具计划都被 REFUSED。
+        let codex_path = std::env::var("HELIX_CODEX").unwrap_or_else(|_| anaphase::config::default_codex_path());
         let codex_result = anaphase::pipeline::PipelineConfig::from_codex(&codex_path);
         if let Err(e) = &codex_result {
             eprintln!("Warning: failed to load fixture-codex: {e}"); // warn + continue

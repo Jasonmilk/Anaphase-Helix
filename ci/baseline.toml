@@ -759,3 +759,9 @@ ncloc  = 68
 counter = 2
 k_id   = "K16-M12"
 reason = "过程带规模策略独立成模块：削在生产端，展示层只渲染（先记坑后修复）"
+
+[[fix_window]]
+target = "src/config.rs"
+cap    = 8
+k_id   = "K16-M13"
+reason = "codex 契约默认位置从「CWD 相对一条路」改为「CWD → 可执行文件附近」：换个目录启动不再让每个工具计划被 REFUSED（先记坑后修复）"

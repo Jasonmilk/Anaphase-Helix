@@ -258,5 +258,5 @@ fix      = "`ci144/band.rs::collapse_band`：超上限收成一个节点（label
 id       = "K16-M13"
 recorded = "2026-12-09"
 summary  = "工具执行因 codex 契约按 **CWD 相对路径**解析而静默失效：进程换个工作目录启动 ⇒ `knowledge_base/fixture-codex.json` 读不到 ⇒ 每个计划都被 REFUSED，用户看到的是「这轮我只发出了工具请求，没有实际执行」。能力还在、端点还在，但**启动环境**成了隐性依赖（同族于「隐性化 ≠ 删除」：失败被说出来了，原因却只在一行 eprintln 里）"
-status   = "open"
-fix      = "运行侧显式 `HELIX_CODEX=<绝对路径>`；若要根治，把默认值改为**相对可执行文件**或配置项（需 owner 裁：这会改动启动契约）"
+status   = "fixed"
+fix      = "`config::default_codex_path`：显式 env → CWD → 可执行文件附近（两处候选），取第一个存在的；从 /tmp 启动实测 rc=0、REFUSED 0 次、工具真跑（7**9=40353607）"

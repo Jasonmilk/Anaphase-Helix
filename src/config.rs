@@ -669,3 +669,13 @@ impl Default for MindConfig {
         }
     }
 }
+
+/// codex 契约的默认位置（K16-M13）：显式 env 之外，依次试 CWD 与可执行文件附近。
+pub fn default_codex_path() -> String {
+    const REL: &str = "knowledge_base/fixture-codex.json";
+    let near = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf()));
+    let mut c = vec![std::path::PathBuf::from(REL)];
+    if let Some(d) = near { c.push(d.join(REL)); c.push(d.join("../../").join(REL)); }
+    c.iter().find(|p| p.exists()).map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| REL.to_string())
+}
