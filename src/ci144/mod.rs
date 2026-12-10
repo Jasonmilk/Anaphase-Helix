@@ -334,21 +334,10 @@ pub fn project_snapshot(
                 slot_binding: Some("chat".into()),
                 focused: false,
             },
-            /* Q6（2026-12-03，owner 裁决「确认门归事实层、展示层只渲染」）：agent 在快照里
-             * **声明**一个带确认语义的按钮；Cellrix 只读渲染 + 回传三态，不自建确认机制。
-             * 字段：`confirm: true`（语义）+ `reason_scope`（这次确认覆盖什么）。 */
-            SemanticNode {
-                id: "confirm-action".to_string(),
-                node_type: NodeType::ActionButton,
-                label: "Confirm pending action".to_string(),
-                content: serde_json::json!({
-                    "action_id": "confirm_intent",
-                    "confirm": true,
-                    "reason_scope": "high_risk_write",
-                }),
-                slot_binding: Some("chat".into()),
-                focused: false,
-            },
+            /* 2026-12-09：`confirm-action` 已移除 —— 它声明的 `confirm_intent` **没有任何处理者**
+             * （`main.rs` 的 match 只有 send_message / status），按下去必然失败。Q6 的裁决是
+             * "确认门归事实层、展示层只渲染"，但事实层**没有"待确认数"这个事实**，
+             * 于是这个按钮从上线起就是死的。**先删，等事实存在再声明**（代码是负债）。 */
             SemanticNode {
                 id: "status-action".to_string(),
                 node_type: NodeType::ActionButton,
@@ -366,7 +355,7 @@ pub fn project_snapshot(
          * 把状态串写进来，等于把一个域塞两种东西，而消费侧（焦点链）永远匹配不上。
          * 状态信息已由 `status: mode_str` 与 Status 节点承载 ⇒ 这里改为**推荐焦点节点 id**
          * （"推荐"不是"强制"：人可 Tab 走开，Enter 仍须人按）。 */
-        active_focus: Some("confirm-action".to_string()),
+        active_focus: Some("status-action".to_string()),
         layout_overrides: None,
         pfp: None,
         sap: None,
