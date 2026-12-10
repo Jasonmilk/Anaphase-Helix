@@ -92,7 +92,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let shared = shared.clone();
                 move || async move {
                     match shared.lock().unwrap().clone() {
-                        Some(snap) => Json(serde_json::json!({ "status": "Active", "snapshot": snap })),
+                        // 可选字段（不是新端点）：旧消费者忽略未知键，新消费者按需取投影。
+                        Some(snap) => Json(serde_json::json!({ "status": "Active", "snapshot": snap,
+                            "projection": anaphase::ci144::projection_now(&snap),
+                            "manifest": anaphase::ci144::server::make_manifest() })),
                         None => Json(serde_json::json!({ "status": "booting" })),
                     }
                 }

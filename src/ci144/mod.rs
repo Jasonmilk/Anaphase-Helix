@@ -385,3 +385,13 @@ mod five_region_tests {
         assert_eq!(ids, vec!["sidebar", "conversation", "trajectory", "chat"]);
     }
 }
+
+/// 用**当前时刻**投影一份快照（HTTP `/v1/agent/snapshot` 的可选字段用）。
+/// 放在这里是为了让"怎么投影"只有一处（ADR-0048 ONE MAPPING）。
+pub fn projection_now(snap: &crate::run_cycle::AgentSnapshot) -> SemanticSnapshot {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    project_snapshot(snap, now)
+}
