@@ -284,6 +284,8 @@ pub fn project_snapshot(
             "ecosystem_total": ecosystem_total,
             "ledger_entries": ledger_len,
             "episode_step": episode_step,
+            // 派生量（不是新事实）：全绿时 = 0，用于"生态面板只在有降级时出现"。
+            "ecosystem_down": ecosystem_total.saturating_sub(ecosystem_up),
         }),
         semantic_tree: vec![
             SemanticNode {
@@ -316,6 +318,9 @@ pub fn project_snapshot(
                 content: serde_json::json!({
                     "up": ecosystem_up,
                     "total": ecosystem_total,
+                    // 第一个真实使用者（2026-12-09）：生态**全绿时这块是噪音**，
+                    // 交给条件挡下；降级时自动回来。隐藏仍会被计数（`[nodes:hidden N]`）。
+                    "when": { "field": "ecosystem_down", "op": ">", "value": 0 },
                 }),
                 slot_binding: Some("chat".into()),
                 focused: false,
