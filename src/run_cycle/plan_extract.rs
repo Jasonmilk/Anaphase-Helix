@@ -125,3 +125,52 @@ mod strip_plan_tests {
         assert_eq!(sanitize_reply(&mut ok), None, "正常回复不动它");
     }
 }
+
+/// **文字体系检查**（2026-12-09，DS 的第 4 条）：回复里出现**用户自己没用过**的文字体系
+/// 就是缺陷——实测出现过「你最 좋아하는 숫자」这种韩语混入，用户输入是中文。
+///
+/// 这里只**检测并具名**，不改写正文：删掉一个词会改变句子意思，那是需要人裁的编辑，
+/// 不是清洗。判据是纯函数（两向可证伪）。
+pub fn foreign_script(reply: &str, user_input: &str) -> Option<&'static str> {
+    fn has(s: &str, pred: fn(char) -> bool) -> bool {
+        s.chars().any(pred)
+    }
+    fn hangul(c: char) -> bool { ('\u{AC00}'..='\u{D7A3}').contains(&c) || ('\u{1100}'..='\u{11FF}').contains(&c) }
+    fn kana(c: char) -> bool { ('\u{3040}'..='\u{30FF}').contains(&c) }
+    // 只查"用户完全没用过"的体系，用户用过的（哪怕混用）不算越界。
+    for (name, pred) in [("hangul", hangul as fn(char) -> bool), ("kana", kana as fn(char) -> bool)] {
+        if has(reply, pred) && !has(user_input, pred) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// 发布点的**唯一入口**：三件事按顺序做完，调用方只写一行（否则每件事都在调用点长一遍）。
+pub fn guard_reply(reply: &mut String, user_input: &str) {
+    sanitize_reply(reply);
+    if let Some(script) = foreign_script(reply, user_input) {
+        tracing::warn!(target: "anaphase::reply", "reply switched script: {script}");
+    }
+}
+
+#[cfg(test)]
+mod foreign_script_tests {
+    use super::*;
+
+    /// 判据两向：**用户没用过的体系出现在回复里 ⇒ 点名**；**用户自己用过 ⇒ 不算越界**。
+    #[test]
+    fn a_script_the_user_never_used_is_named() {
+        assert_eq!(
+            foreign_script("你最 좋아하는 숫자是 911", "我最喜欢的数字是911"),
+            Some("hangul"),
+            "实盘原句必须被点名"
+        );
+        assert_eq!(foreign_script("你最喜欢的数字是 911", "我最喜欢的数字是911"), None);
+        assert_eq!(
+            foreign_script("カナも使う", "カナも使う"),
+            None,
+            "用户自己用过的体系不算越界"
+        );
+    }
+}

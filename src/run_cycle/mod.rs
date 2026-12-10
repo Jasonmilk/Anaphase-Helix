@@ -1021,9 +1021,8 @@ impl AgentLoop {
                     /* **回复的最后一道关**（K16-M11）：不管上游是"计划当回复"还是"上游失败
                      * 什么都没产出"，用户拿到的都是这里这一份 ⇒ 就在这一处收口，
                      * 不在各条失败路径上各修一次（那会变成 N 份话术）。 */
-                    crate::run_cycle::plan_extract::sanitize_reply(
-                        &mut self.context.reasoning_output,
-                    );
+                    // 发布点 = 回复的最后一道关：剥计划 / 空回复交代 / 文字体系点名。
+                    plan_extract::guard_reply(&mut self.context.reasoning_output, &self.context.user_input);
                     let _ = ev.emit(
                         &ts,
                         crate::session_events::EventType::AssistantReply,

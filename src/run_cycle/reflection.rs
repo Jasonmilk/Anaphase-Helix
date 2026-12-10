@@ -288,11 +288,16 @@ impl AgentLoop {
             // record is what happened this round: what the human said,
             // plus the minimal cognitive state that gives the note its
             // provenance. Retrieval (tokenized) then finds it verbatim.
+            /* 13c 元数据版（2026-12-09）：L3 里原本**没有**任何"这条属于哪次会话"的标记
+             * （实测：`User said: …\nCycle completed. …`），于是"11:46 的追问"在记忆里
+             * 与"11:45 的问句"平级，谁也说不清它们同属一轮。这里只加**索引维度**，
+             * 不产生新事实、不写摘要（摘要属于 13a，需 owner 定格式）。 */
             self.context.reflection_notes = format!(
-                "User said: {}\nCycle completed. p_death: {:.2}, impasse: {}",
+                "User said: {}\nCycle completed. p_death: {:.2}, impasse: {}\nSession: {}",
                 self.context.user_input,
                 self.context.p_death,
-                self.context.memory_nodes.len()
+                self.context.memory_nodes.len(),
+                self.context.period_id.as_deref().unwrap_or("-")
             );
             // Write to L3 episodic memory. Within an active episode the
             // note carries the experience provenance `{episode_id}#{step}`
