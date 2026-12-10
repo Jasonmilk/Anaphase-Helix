@@ -12,6 +12,7 @@
 
 pub mod server;
 
+mod band;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -355,7 +356,7 @@ pub fn project_snapshot(
             },
         ]
         .into_iter()
-        .chain(ecosystem_nodes)
+        .chain(collapse_band(ecosystem_nodes, TRAJECTORY_MAX_NODES))
         .collect(),
         /* 2026-12-03（件丁·格 A）：`active_focus` 是 **hash 域内的事实字段**
          * （`Cellrix/docs/hash-domain.md:12`），值域必须是**节点 id**，不是状态串 ——
@@ -368,6 +369,8 @@ pub fn project_snapshot(
         sap: None,
     }
 }
+
+pub use band::{collapse_band, TRAJECTORY_MAX_NODES};
 
 /// The default snapshot push cadence (configurable via config, ADR-0017 D3).
 pub const SNAPSHOT_PUSH_INTERVAL: Duration = Duration::from_secs(1);
