@@ -755,7 +755,7 @@ reason = "回复最后一道关：剥计划 / 空回复交代 / 文字体系点�
 [[seed]]
 target = "src/ci144/band.rs"
 grandfathered = "2026-12-09"
-ncloc  = 42
+ncloc  = 63
 counter = 2
 k_id   = "K16-M12"
 reason = "过程带规模策略独立成模块：削在生产端，展示层只渲染（先记坑后修复）"

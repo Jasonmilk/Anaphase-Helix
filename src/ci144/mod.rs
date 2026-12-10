@@ -141,6 +141,9 @@ pub enum NodeType {
     ProgressBar,
     CodeDiff,
     Metrics,
+    /// 标签条（2026-12-09）：`{"tags":[{label,state,meta,source}]}`。Cellrix 早已能画，
+    /// 生产者侧此前发不出来——**扩展走预留区**：新增变体即可，旧消费者由 `Unknown` 兜底。
+    TagStrip,
     /// Unknown node type (tolerant parse).
     #[serde(other)]
     Unknown,
