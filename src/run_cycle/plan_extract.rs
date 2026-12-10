@@ -53,3 +53,75 @@ mod tests {
         assert!(plan_substring("你好，今天不错").is_none());
     }
 }
+
+/// **可见回复里不得留计划 JSON**（2026-12-09，实盘：`…不能凭记忆瞎猜！{"calls":[…]}` 整串
+/// 被当成回复发给用户）。
+///
+/// 返回 `(可读文本, 被抠掉的计划)`。三条规则：
+/// ① 计划子串整段剥离（不是截断，前后文都保留）；
+/// ② 剥离后只剩标点/空白 ⇒ 返回空串（由调用方决定怎么交代，**不在这里编话术**）；
+/// ③ 没有计划 ⇒ 原样返回（零拷贝语义，不改任何字符）。
+pub fn strip_plan(text: &str) -> (String, Option<String>) {
+    match plan_substring(text) {
+        None => (text.to_string(), None),
+        Some(plan) => {
+            let cleaned = text.replacen(plan, "", 1);
+            let cleaned = cleaned.trim_end().to_string();
+            let readable = cleaned
+                .chars()
+                .any(|c| c.is_alphanumeric() || !c.is_ascii_punctuation() && !c.is_whitespace());
+            (if readable { cleaned } else { String::new() }, Some(plan.to_string()))
+        }
+    }
+}
+
+/// **回复的最后一道关**（K16-M11）：把"带计划"和"空回复"两种缺陷收在一处，
+/// 调用方只留一句。返回被改动的原因，便于日志与判据共用同一份事实。
+pub fn sanitize_reply(reply: &mut String) -> Option<&'static str> {
+    let (clean, plan) = strip_plan(reply);
+    if plan.is_some() {
+        tracing::warn!(target: "anaphase::reply", "reply carried a tool plan — stripped");
+        *reply = if clean.is_empty() {
+            "（这轮我只发出了工具请求，没有实际执行；换个说法我再试。）".to_string()
+        } else {
+            clean
+        };
+        return Some("tool plan");
+    }
+    if reply.trim().is_empty() {
+        tracing::warn!(target: "anaphase::reply", "reply was blank — made explicit");
+        *reply = "（这轮没有生成可交付的回复，请再问一次或换个说法。）".to_string();
+        return Some("empty");
+    }
+    None
+}
+
+#[cfg(test)]
+mod strip_plan_tests {
+    use super::*;
+
+    /// 判据三向：带计划的散文 ⇒ 计划消失散文留下；纯计划 ⇒ 换成如实交代；空回复 ⇒ 不留空屏。
+    #[test]
+    fn the_visible_reply_never_carries_the_plan_json() {
+        let live = r#"哈哈，你问"什么时候"，我得先查一下时间戳！{"calls":[{"tool":"memory_when","args":{"ids":["a"]},"expect":"ok"}]}"#;
+        let (clean, plan) = strip_plan(live);
+        assert!(plan.is_some(), "计划必须被识别出来");
+        assert!(!clean.contains("calls"), "可见文本里不得出现 calls：{clean}");
+        assert!(clean.contains("时间戳"), "散文必须留下：{clean}");
+
+        let (empty, plan2) = strip_plan(r#"{"calls":[{"tool":"calc","args":{},"expect":"ok"}]}"#);
+        assert!(plan2.is_some());
+        assert_eq!(empty, "", "只有计划时给空串，让调用方决定怎么交代");
+
+        let (same, none) = strip_plan("就是普通的回答。");
+        assert!(none.is_none());
+        assert_eq!(same, "就是普通的回答。", "没有计划 ⇒ 一个字符都不改");
+
+        let mut blank = String::new();
+        assert_eq!(sanitize_reply(&mut blank), Some("empty"), "空回复必须被认出");
+        assert!(!blank.trim().is_empty(), "且不得留空屏");
+
+        let mut ok = "回答。".to_string();
+        assert_eq!(sanitize_reply(&mut ok), None, "正常回复不动它");
+    }
+}

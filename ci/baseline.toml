@@ -746,8 +746,8 @@ reason = "the producer declares the same five-region grid the contract now carri
 
 [[seed]]
 target = "src/run_cycle/plan_extract.rs"
-grandfathered = "2026-12-06"
-ncloc  = 43
+grandfathered = "2026-12-09"
+ncloc  = 97
 counter = 2
-k_id   = "K16-M10"
-reason = "散文+计划不执行的修复面：边界扫描单独成模块（先记坑后修复）"
+k_id   = "K16-M11"
+reason = "回复里夹计划 JSON 的修复面：strip_plan（剥离/判空）与散文+计划的边界扫描同源，留在同一模块（先记坑后修复）"

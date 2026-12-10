@@ -276,6 +276,8 @@ impl AgentLoop {
                         }
                     }
                 } else {
+                    // K16-M11: this path bypassed the is_plan gate; the sanitizer reports itself.
+                    super::plan_extract::sanitize_reply(&mut self.context.reasoning_output);
                     info!("[Reflection] reply NOT replaced: evidence empty");
                 }
             }
