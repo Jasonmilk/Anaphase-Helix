@@ -70,6 +70,9 @@ mod tests {
         assert_eq!(tags.len(), 6, "隐性化 ≠ 删除：6 项一个不少");
         assert_eq!(tags[5]["state"], "fail", "状态不得在收起时丢失");
         assert_eq!(tags[0]["state"], "ok");
+        // **数据等价**：名字与顺序逐项一致（不是"数量对就行"）。
+        let names: Vec<&str> = tags.iter().map(|t| t["label"].as_str().unwrap_or("")).collect();
+        assert_eq!(names, vec!["a", "b", "c", "d", "e", "f"], "收起不得改序、不得漏项");
     }
 
     /// **"扩展走预留区"必须可证**：消费者遇到不认识的类型 ⇒ `Unknown`，不报错、不崩。
