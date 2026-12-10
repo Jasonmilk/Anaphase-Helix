@@ -747,7 +747,7 @@ reason = "the producer declares the same five-region grid the contract now carri
 [[seed]]
 target = "src/run_cycle/plan_extract.rs"
 grandfathered = "2026-12-09"
-ncloc  = 134
+ncloc  = 136
 counter = 2
 k_id   = "K16-M11"
 reason = "回复最后一道关：剥计划 / 空回复交代 / 文字体系点名，与散文+计划的边界扫描同源，留在同一模块（先记坑后修复）"

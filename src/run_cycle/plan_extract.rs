@@ -146,12 +146,19 @@ pub fn foreign_script(reply: &str, user_input: &str) -> Option<&'static str> {
     None
 }
 
-/// 发布点的**唯一入口**：三件事按顺序做完，调用方只写一行（否则每件事都在调用点长一遍）。
-pub fn guard_reply(reply: &mut String, user_input: &str) {
+/// **① 层 · harness 自己的 bug**：剥计划 / 空回复交代。
+/// 归属：**本进程**——用户拿到的回复是这个进程拼的，拼错了是这个进程的缺陷。
+pub fn sanitize_harness_reply(reply: &mut String) {
     sanitize_reply(reply);
-    if let Some(script) = foreign_script(reply, user_input) {
-        tracing::warn!(target: "anaphase::reply", "reply switched script: {script}");
-    }
+}
+
+/// **韧性层 · 调用方的可观测性**：回复换了文字体系 ⇒ 记一笔。
+/// 归属：**anaphase 作为 agnes 的调用方**，不是 Helix-Mind 的治理职责——
+/// 这里只观测被调方的健康，不改它的输出（改写会改变语义，属另一层裁决）。
+pub fn observe_llm_health(reply: &str, user_input: &str) -> Option<&'static str> {
+    let script = foreign_script(reply, user_input)?;
+    tracing::warn!(target: "anaphase::llm_health", "reply switched script: {script}");
+    Some(script)
 }
 
 #[cfg(test)]
