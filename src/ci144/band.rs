@@ -39,6 +39,13 @@ pub fn collapse_band(nodes: Vec<SemanticNode>) -> Vec<SemanticNode> {
     }]
 }
 
+/// 一个"满足条件才出现"的文本节点：条件写在 `content.when`（见 Cellrix 附录 D）。
+pub fn gated_text(id: &str, label: &str, text: &str, field: &str) -> SemanticNode {
+    SemanticNode { id: id.into(), node_type: NodeType::TextPanel, label: label.into(),
+        content: serde_json::json!({ "text": text, "when": { "field": field, "op": ">", "value": 0 } }),
+        slot_binding: Some("sidebar".into()), focused: false }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

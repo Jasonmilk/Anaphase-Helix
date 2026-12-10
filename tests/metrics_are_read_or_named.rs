@@ -17,7 +17,6 @@ use std::sync::Arc;
 const UNREAD: &[(&str, &str)] = &[
     ("ecosystem_up", "等 `when` 的第一个使用者（全绿/降级面板）——属 UX 裁决"),
     ("ecosystem_total", "同上"),
-    ("ledger_entries", "等账本面板按需出现——需先决定'何时值得看'"),
     ("episode_step", "同上"),
 ];
 

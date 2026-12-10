@@ -298,6 +298,7 @@ pub fn project_snapshot(
                 slot_binding: Some("sidebar".into()),
                 focused: false,
             },
+            band::gated_text("ledger", "账本", &format!("{ledger_len} 条记录"), "ledger_entries"),
             SemanticNode {
                 id: "status".to_string(),
                 node_type: NodeType::TextPanel,
@@ -367,7 +368,7 @@ pub fn project_snapshot(
     }
 }
 
-pub use band::collapse_band;
+pub use band::{collapse_band, gated_text};
 
 /// The default snapshot push cadence (configurable via config, ADR-0017 D3).
 pub const SNAPSHOT_PUSH_INTERVAL: Duration = Duration::from_secs(1);
