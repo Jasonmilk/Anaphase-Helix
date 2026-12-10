@@ -6,13 +6,14 @@
 
 use super::{NodeType, SemanticNode};
 
-/// 默认最多显示几项。
-pub const TRAJECTORY_MAX_NODES: usize = 4;
-
-/// 超上限就收成**一个** TagStrip：标签即项，`state` 沿用原始状态串。
-/// "收起"因此不是隐藏——全部项都在一行里，**不需要展开动作、不需要 UI 状态**。
-pub fn collapse_band(nodes: Vec<SemanticNode>, max: usize) -> Vec<SemanticNode> {
-    if nodes.len() <= max {
+/// 过程带**永远**收成一行标签条（2026-12-09）。
+///
+/// 原来有"超过 N 项才收"的阈值，实测是死路径：生态注册表的容量**结构上就是 4**
+/// （cellrix / tentacle / mind / tuck；FlowModus 的转发面已于 M5 退役，配置里再无
+/// 第 5 个端点字段）⇒ 阈值 4 永不触发。与其留一条到不了的分支，不如**去掉阈值**：
+/// 一行标签比四行更省，且信息一项不少（"能靠结构消灭的不追判据"）。
+pub fn collapse_band(nodes: Vec<SemanticNode>) -> Vec<SemanticNode> {
+    if nodes.is_empty() {
         return nodes;
     }
     let tags: Vec<serde_json::Value> = nodes
@@ -20,7 +21,7 @@ pub fn collapse_band(nodes: Vec<SemanticNode>, max: usize) -> Vec<SemanticNode> 
         .map(|n| {
             let raw = n.content.get("status").and_then(|v| v.as_str()).unwrap_or("");
             let state = match raw {
-                "Up" => "ok",
+                "Up" | "Available" => "ok",
                 "Unavailable" => "fail",
                 "" => "unknown",
                 _ => "running",
@@ -53,26 +54,24 @@ mod tests {
         }
     }
 
-    /// 判据两向：**未超上限 ⇒ 原样**；**超上限 ⇒ 一个标签条，每项都在且状态不掉**。
+    /// 判据三向：**空 ⇒ 空**（不凭空造一个空条）；**有项 ⇒ 恰好一个标签条**；
+    /// **名字与顺序逐项一致、状态不掉**（数量对 ≠ 同一份数据）。
     #[test]
-    fn the_band_collapses_past_the_limit_and_every_item_stays_visible() {
-        let three = vec![node("a", "Up"), node("b", "Up"), node("c", "Up")];
-        assert_eq!(collapse_band(three, 4).len(), 3, "未超上限 ⇒ 什么都不做");
+    fn the_band_is_always_one_strip_that_keeps_every_item_in_order() {
+        assert!(collapse_band(Vec::new()).is_empty(), "空输入不得造出空条");
 
-        let six: Vec<SemanticNode> = ["a", "b", "c", "d", "e", "f"]
+        let four: Vec<SemanticNode> = ["cellrix", "tentacle", "mind", "tuck"]
             .iter()
-            .map(|n| node(n, if *n == "f" { "Unavailable" } else { "Up" }))
+            .map(|n| node(n, if *n == "tuck" { "Unavailable" } else { "Available" }))
             .collect();
-        let out = collapse_band(six, 4);
-        assert_eq!(out.len(), 1, "超上限 ⇒ 收成一个节点");
-        assert_eq!(out[0].label, "6 项", "条数必须可见");
+        let out = collapse_band(four);
+        assert_eq!(out.len(), 1, "无论几项 ⇒ 一个标签条");
+        assert_eq!(out[0].label, "4 项");
         let tags = out[0].content.get("tags").and_then(|v| v.as_array()).expect("标签必须存在");
-        assert_eq!(tags.len(), 6, "隐性化 ≠ 删除：6 项一个不少");
-        assert_eq!(tags[5]["state"], "fail", "状态不得在收起时丢失");
-        assert_eq!(tags[0]["state"], "ok");
-        // **数据等价**：名字与顺序逐项一致（不是"数量对就行"）。
         let names: Vec<&str> = tags.iter().map(|t| t["label"].as_str().unwrap_or("")).collect();
-        assert_eq!(names, vec!["a", "b", "c", "d", "e", "f"], "收起不得改序、不得漏项");
+        assert_eq!(names, vec!["cellrix", "tentacle", "mind", "tuck"], "不得改序、不得漏项");
+        assert_eq!(tags[0]["state"], "ok");
+        assert_eq!(tags[3]["state"], "fail", "Unavailable 必须画成失败色");
     }
 
     /// **"扩展走预留区"必须可证**：消费者遇到不认识的类型 ⇒ `Unknown`，不报错、不崩。
