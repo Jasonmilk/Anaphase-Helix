@@ -668,7 +668,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     Some(p) => p,
                                     None => tokio::select! {
                                         Some(d) = rx.recv() => {
-                                            let line = format!("data: {}\n\n", serde_json::json!({"delta": d.content, "think": d.thinking, "think": d.thinking}));
+                                            let line = format!("data: {}\n\n", serde_json::json!({"delta": d.content, "think": d.thinking}));
                                             return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, None, job_id)));
                                         }
                                         r = async {
@@ -689,7 +689,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 };
                                 // Draining: flush buffered deltas first.
                                 if let Some(d) = rx.recv().await {
-                                    let line = format!("data: {}\n\n", serde_json::json!({"delta": d.content, "think": d.thinking, "think": d.thinking}));
+                                    let line = format!("data: {}\n\n", serde_json::json!({"delta": d.content, "think": d.thinking}));
                                     return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, Some(pending), job_id)));
                                 }
                                 // Channel drained: emit the terminal line once.
