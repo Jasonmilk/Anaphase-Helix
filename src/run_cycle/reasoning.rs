@@ -246,6 +246,7 @@ impl AgentLoop {
             // budget plus a bounded direct-answer retry). Retry budget
             // comes from RunCycleConfig (0 = never retry).
             let retries = self.run_config.empty_reply_retries;
+            let mut send_failures: u32 = 0;
             let output: String;
             let mut attempt = 0u32;
             let mut effective_prompt = prompt;
@@ -296,6 +297,18 @@ impl AgentLoop {
                         );
                     }
                     Err(e) => {
+                        /* **发送失败可重试**（2026-12-11）：与"空回复"是两种原因，
+                         * 用各自的预算（`send_error_retries`）。代理下 TLS 握手偶发失败，
+                         * 重试一次通常就好；仍失败才把具名原因交给发布点。 */
+                        if send_failures < self.run_config.send_error_retries {
+                            send_failures += 1;
+                            warn!(
+                                "[Reasoning] send failed ({}/{}), retrying: {}",
+                                send_failures, self.run_config.send_error_retries, e
+                            );
+                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                            continue;
+                        }
                         warn!("Reasoning failed: {}", e);
                         /* A FAILURE IS A NAMED ROW, NOT JUST A LOG LINE (Cellrix:ADR-0048 §259). Measured on the
                          * live chain: flowmodus names every failure it can produce ("路由失败: …",

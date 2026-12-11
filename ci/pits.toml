@@ -267,3 +267,10 @@ recorded = "2026-12-09"
 summary  = "快照里声明的按钮没有落点：`confirm-action` 声明 `confirm_intent`，而动作 match 只有 send_message / status ⇒ 那个按钮从上线起按下去必然 `Failure`。声明面与处理面**没有任何机器检查**把它们连起来（同族于「有门没上工」与「两侧契约漂移」）"
 status   = "fixed"
 fix      = "删掉死按钮（事实层没有「待确认数」，先删等事实出现）；新增 `tests/declared_actions_have_handlers.rs`：声明的 action_id 必须 ⊆ 已处理清单（变异验过会红）"
+
+[[pit]]
+id       = "K16-M15"
+recorded = "2026-12-11"
+summary  = "上游 `chat/completions` **发送失败**（代理下 TLS 偶发 `SSL_ERROR_SYSCALL`）时，`reasoning_output` 被清空 ⇒ 发布点兜底说出\"模型可能把预算花在推理上\"——**错误归因**，会把人引去调 `max_tokens`。且发送失败**没有任何重试**，与\"空回复\"混在同一处判断"
+status   = "fixed"
+fix      = "① 失败原因具名写入 `reasoning_output`（端点/网络，不是预算）；② 新增 `send_error_retries`（默认 1，有界）与空回复预算**分开**；③ 撤销此前无证据的 `max_tokens 2048→8192` 改动"

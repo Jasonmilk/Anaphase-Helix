@@ -314,6 +314,11 @@ pub struct RunCycleConfig {
     /// default 1 — bounded and conservative, never a retry storm.
     #[serde(default = "default_empty_reply_retries")]
     pub empty_reply_retries: u32,
+    /// **发送失败的重试次数**（2026-12-11 实测）：本机走代理（`198.18.x.x` fake-IP），
+    /// TLS 握手偶发 `SSL_ERROR_SYSCALL` ⇒ 请求根本没出去。这类失败**重试一次通常就好**，
+    /// 且与"空回复"是**两种原因**，不能共用预算。默认 1（有界，不起风暴）。
+    #[serde(default = "default_send_error_retries")]
+    pub send_error_retries: u32,
     /// Tool follow-up rounds (2026-09-17): after a tool runs, Reflection asks
     /// the model to answer from the evidence. The model sometimes answers with
     /// ANOTHER tool plan instead (usually a refined query). That plan used to be
@@ -344,6 +349,10 @@ fn default_wakeup_actions() -> Vec<String> {
     vec!["hibernate".into()]
 }
 
+fn default_send_error_retries() -> u32 {
+    1
+}
+
 fn default_empty_reply_retries() -> u32 {
     /* **2 次**（2026-12-11）：实测推理模型会把输出预算花在思考上、正文为空；
      * 1 次重试仍偶发空答（真链复现过）。ADR-0034 的"有界重试"允许适度放宽，
@@ -364,6 +373,7 @@ impl Default for RunCycleConfig {
             wakeup_jitter_minutes: 60,
             wakeup_actions: vec!["hibernate".into()],
             empty_reply_retries: 1,
+            send_error_retries: 1,
             tool_followup_rounds: 1,
         }
     }
@@ -541,6 +551,7 @@ mod tests {
                     wakeup_enabled: true,
                     wakeup_jitter_minutes: 60,
                     empty_reply_retries: 1,
+                    send_error_retries: 1,
                     tool_followup_rounds: 1,
                     wakeup_actions: vec!["hibernate".into()],
                 },

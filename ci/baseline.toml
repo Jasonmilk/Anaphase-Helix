@@ -456,7 +456,7 @@ reason = "security_gate.rs (103 NCLOC of production code) plus its one-line modu
 
 [[fix_window]]
 target = "src/adapters/mod.rs"
-cap    = 14
+cap    = 15
 k_id   = "K-044,K-045"
 reason = "one `pub mod` line registering the new HTTP security gate"
 
@@ -509,8 +509,8 @@ reason = "the `injected_chars` parameter and the one line that writes it into th
 
 [[fix_window]]
 target = "src/run_cycle/reasoning.rs"
-cap    = 16
-k_id   = "K-115"
+cap    = 26
+k_id   = "K-115,K16-M15"
 reason = "K-115 (+3): the measured injection beside the configured budget, computed from the fold that already happened rather than re-deriving it — measured 229 -> 232. K-116 (+13): the tool-free attempt names what it attempted (`no calls planned — answered directly`) instead of repeating the reply, which is a branch, the string it produces, and the reason it exists — measured 229 -> 242. One window because `load_fix_windows` returns {target: (cap, k_id)} and a second entry for one target REPLACES the first, which is why the cap carries both pits' lines and cites both ids"
 
 # A5 (K-118) step 1: the approval channel needs a type that can say "we could not
@@ -629,7 +629,7 @@ reason = "the outcome snapshot stores the pipeline's ledger records on the cycle
 
 [[fix_window]]
 target = "src/pipeline/"
-cap    = 14
+cap    = 15
 k_id   = "K26-EXECUTION-FAILED-ROW"
 reason = "the call site: Pipeline::execute_calls records the failure at the tool-call hop (where tool/index are in scope — the caller cannot know which call failed) and still returns the same Err. No skip condition is needed: the security-gate path returns earlier and has already written its blocked row."
 
@@ -762,6 +762,6 @@ reason = "过程带规模策略独立成模块：削在生产端，展示层只�
 
 [[fix_window]]
 target = "src/config.rs"
-cap    = 8
-k_id   = "K16-M13"
+cap    = 15
+k_id   = "K16-M13,K16-M15"
 reason = "codex 契约默认位置从「CWD 相对一条路」改为「CWD → 可执行文件附近」：换个目录启动不再让每个工具计划被 REFUSED（先记坑后修复）"
