@@ -316,7 +316,12 @@ impl AgentLoop {
                                 }),
                             );
                         }
-                        self.context.reasoning_output.clear();
+                        /* **失败要给用户一个原因**（2026-12-11 实测）：上游 `chat/completions`
+                         * 发送失败（网络/端点）时，`reasoning_output` 被清空 ⇒ 发布点兜底说
+                         * "模型可能把预算花在推理上" —— **那是错因**，会误导人去调预算。
+                         * 这里写入**具名原因**，兜底就不会再覆盖它。 */
+                        self.context.reasoning_output =
+                            format!("✗ 调用模型失败：{e}（端点/网络问题，不是输出预算）");
                         self.context.calls.clear();
                         return Ok(TransitionCondition::Impass);
                     }

@@ -345,7 +345,10 @@ fn default_wakeup_actions() -> Vec<String> {
 }
 
 fn default_empty_reply_retries() -> u32 {
-    1
+    /* **2 次**（2026-12-11）：实测推理模型会把输出预算花在思考上、正文为空；
+     * 1 次重试仍偶发空答（真链复现过）。ADR-0034 的"有界重试"允许适度放宽，
+     * 上限由该配置控制，仍是有界的。 */
+    2
 }
 
 impl Default for RunCycleConfig {

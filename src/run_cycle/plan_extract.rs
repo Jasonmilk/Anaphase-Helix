@@ -90,7 +90,7 @@ pub fn sanitize_reply(reply: &mut String) -> Option<&'static str> {
     }
     if reply.trim().is_empty() {
         tracing::warn!(target: "anaphase::reply", "reply was blank — made explicit");
-        *reply = "（这轮没有生成可交付的回复，请再问一次或换个说法。）".to_string();
+        *reply = "✗ 本轮没有产出答案（模型可能把预算花在推理上）。可以再问一次，或把问题说得更具体。".to_string();
         return Some("empty");
     }
     None
