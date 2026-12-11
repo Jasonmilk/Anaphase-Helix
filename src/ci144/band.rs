@@ -39,6 +39,13 @@ pub fn collapse_band(nodes: Vec<SemanticNode>) -> Vec<SemanticNode> {
     }]
 }
 
+/// 历史面板节点：`conversation` 槽承载对话历史（内容由 TUI 渲染），`chat` 槽只留输入。
+pub fn history_panel() -> SemanticNode {
+    SemanticNode { id: "history".into(), node_type: NodeType::TextPanel, label: "对话".into(),
+        content: serde_json::json!({ "history": true }),
+        slot_binding: Some("conversation".into()), focused: false }
+}
+
 /// 一个"满足条件才出现"的文本节点：条件写在 `content.when`（见 Cellrix 附录 D）。
 pub fn gated_text(id: &str, label: &str, text: &str, field: &str) -> SemanticNode {
     SemanticNode { id: id.into(), node_type: NodeType::TextPanel, label: label.into(),

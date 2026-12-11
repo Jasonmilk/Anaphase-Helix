@@ -301,6 +301,7 @@ pub fn project_snapshot(
             band::gated_text("ledger", "账本", &format!("{ledger_len} 条记录"), "ledger_entries"),
             // 第三位 `when` 使用者：没有回合时这块没有意义（步骤号只对"正在进行的回合"有用）。
             band::gated_text("episode", "回合", &format!("第 {episode_step} 步"), "episode_step"),
+            band::history_panel(),
             SemanticNode {
                 id: "status".to_string(),
                 node_type: NodeType::TextPanel,
@@ -311,7 +312,7 @@ pub fn project_snapshot(
                     "episode_step": episode_step,
                     "ledger_entries": ledger_len,
                 }),
-                slot_binding: Some("conversation".into()),
+                slot_binding: Some("sidebar".into()),
                 focused: false,
             },
             SemanticNode {
@@ -370,7 +371,7 @@ pub fn project_snapshot(
     }
 }
 
-pub use band::{collapse_band, gated_text};
+pub use band::{collapse_band, gated_text, history_panel};
 
 /// The default snapshot push cadence (configurable via config, ADR-0017 D3).
 pub const SNAPSHOT_PUSH_INTERVAL: Duration = Duration::from_secs(1);
