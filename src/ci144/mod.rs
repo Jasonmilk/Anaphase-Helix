@@ -347,14 +347,9 @@ pub fn project_snapshot(
              * （`main.rs` 的 match 只有 send_message / status），按下去必然失败。Q6 的裁决是
              * "确认门归事实层、展示层只渲染"，但事实层**没有"待确认数"这个事实**，
              * 于是这个按钮从上线起就是死的。**先删，等事实存在再声明**（代码是负债）。 */
-            SemanticNode {
-                id: "status-action".to_string(),
-                node_type: NodeType::ActionButton,
-                label: "Status".to_string(),
-                content: serde_json::json!({ "action_id": "status" }),
-                slot_binding: Some("chat".into()),
-                focused: false,
-            },
+            /* **`status-action` 已删**（2026-12-11 · 前端修正 F1/C）：状态已由状态栏回答，
+             * 一个只有 "Click to execute" 的按钮占一整行是纯占位；要"看详细状态"应由**状态栏**
+             * 提供入口（下一步：状态栏可聚焦展开），而不是列表里多一个按钮。 */
         ]
         .into_iter()
         // 过程带已撤：过程在消息块里；全量审计由证轨承担（同一事实不再第三份显示）。
