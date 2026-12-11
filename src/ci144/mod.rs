@@ -358,7 +358,9 @@ pub fn project_snapshot(
         ]
         .into_iter()
         // 过程带已撤：过程在消息块里；全量审计由证轨承担（同一事实不再第三份显示）。
-        .chain(ecosystem_nodes)
+        /* **生态读数进状态栏，不各占一格**（2026-12-11 · 前端修正 F1）：
+         * 它们本来是 4 个 Metrics 节点绑定同一槽位，把底部整条拿走；而"哪些组件在"已经由
+         * TUI 的状态栏（健康探针）显示 ⇒ 同一事实不再两处占位。 */
         .collect(),
         /* 2026-12-03（件丁·格 A）：`active_focus` 是 **hash 域内的事实字段**
          * （`Cellrix/docs/hash-domain.md:12`），值域必须是**节点 id**，不是状态串 ——
