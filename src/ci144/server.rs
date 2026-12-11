@@ -14,6 +14,17 @@ use tokio::time::Duration;
 
 
 /// Build the capability manifest for this agent (ADR-0017 D3).
+/// **带状区的高度**（2026-12-10 · 禁魔法值）：默认值在此一处，可经环境覆盖。
+/// 为什么收窄：过程带与输入带原来各 6 行，合计 12 行**压扁阅读区**；
+/// 阅读区是主体，附属区应有上限（附录 M/N）。
+fn band_rows(key: &str, default: u16) -> u16 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(default)
+}
+
 pub fn make_manifest() -> CapabilityManifest {
     use super::{Action, LayoutHints, SecurityClass};
     CapabilityManifest {
@@ -40,7 +51,7 @@ pub fn make_manifest() -> CapabilityManifest {
             preferred_panels: vec!["cockpit".to_string()],
             grid: Some({
                 use super::{GridDefinition, GridSlot, SlotConstraint::*}; let s = |id: &str, c: super::SlotConstraint| GridSlot { id: id.into(), constraint: c, columns: vec![] };
-                GridDefinition { rows: vec![ GridSlot { id: "middle".into(), constraint: Percentage(100.0), columns: vec![s("sidebar", Percentage(25.0)), s("conversation", Percentage(75.0))] }, s("trajectory", FixedLines(6)), s("chat", FixedLines(6)), ] }
+                GridDefinition { rows: vec![ GridSlot { id: "middle".into(), constraint: Percentage(100.0), columns: vec![s("sidebar", Percentage(25.0)), s("conversation", Percentage(75.0))] }, s("trajectory", FixedLines(band_rows("CELLRIX_PROCESS_ROWS", 4))), s("chat", FixedLines(band_rows("CELLRIX_CHAT_ROWS", 3))), ] }
             }),
         }),
     }
