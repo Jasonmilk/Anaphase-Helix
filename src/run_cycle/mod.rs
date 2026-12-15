@@ -252,30 +252,31 @@ pub struct AgentLoop {
 /// fixed-size cognitive slice regardless of how many rounds have passed
 /// (25-round context grows ~zero). Budget 0 -> empty (no injection).
 
-pub fn fold_memory_nodes(nodes: &[MemoryNode], budget: usize) -> String {
-    if budget == 0 || nodes.is_empty() {
-        return String::new();
-    }
-    const SEP: &str = "\n---\n";
-    const FOLD_MARKER: &str = "\n...[folded: more memory available on demand]";
+/// **fold 过程面读数**（2026-12-15）：组装面要能回答"自己少了什么"。只读数，不改提示（注入文本字节不变）。
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FoldReport { pub tail_stripped_nodes: usize, pub tail_stripped_lines: usize, pub tail_stripped_ids: Vec<String>, pub budget_full: bool, pub total_chars: usize, pub injected_chars: usize }
+pub fn fold_memory_nodes_with_report(nodes: &[MemoryNode], budget: usize) -> (String, FoldReport) {
+    let mut rep = FoldReport { total_chars: nodes.iter().map(|n| n.content.chars().count()).sum(), ..Default::default() };
+
+    if budget == 0 || nodes.is_empty() { return (String::new(), rep); }
+    const SEP: &str = "\n---\n"; const FOLD_MARKER: &str = "\n...[folded: more memory available on demand]";
     let mut acc = String::new();
     for n in nodes {
-        // P10: inject only the experience line (bookkeeping tail is provenance).
         let experience = n.content.split("\nCycle").next().unwrap_or(&n.content);
+        if experience.len() != n.content.len() { rep.tail_stripped_nodes += 1; rep.tail_stripped_lines += n.content[experience.len()..].lines().filter(|l| !l.is_empty()).count(); rep.tail_stripped_ids.push(n.id.clone()); }
         let add = if acc.is_empty() { experience.chars().count() } else { SEP.chars().count() + experience.chars().count() };
-        /* **按预算装包**（2026-12-06 实测：旧实现先全量拼接、再截断 ⇒ 845/800，最后一条被腰斩）。
-         * 装不下就**整条不装**并计数，剩下的用折叠标记说明 —— 宁可少一条，不扔半句。 */
-        if acc.chars().count() + add > budget {
+        if acc.chars().count() + add > budget { rep.budget_full = true;
             if acc.is_empty() { acc = experience.chars().take(budget).collect(); }
             let room = budget.saturating_sub(FOLD_MARKER.chars().count());
-            if acc.chars().count() > room { acc = acc.chars().take(room).collect(); }
-            return format!("{acc}{FOLD_MARKER}");
+            if acc.chars().count() > room { acc = acc.chars().take(room).collect(); } /* room */
+            let out = format!("{acc}{FOLD_MARKER}"); rep.injected_chars = out.chars().count(); return (out, rep);
         }
-        if !acc.is_empty() { acc.push_str(SEP); }
-        acc.push_str(experience);
+        if !acc.is_empty() { acc.push_str(SEP); } acc.push_str(experience);
     }
-    acc
+    rep.injected_chars = acc.chars().count(); (acc, rep)
 }
+/// 注入文本（**输出字节与带报告版完全相同**；报告见 `fold_memory_nodes_with_report`）。
+pub fn fold_memory_nodes(nodes: &[MemoryNode], budget: usize) -> String { fold_memory_nodes_with_report(nodes, budget).0 }
 
 /// 收尾帧的"这轮发生过什么"摘要（**单一构造点**）：记忆条数/最新时刻/胶体数 + 工具结果。
 /// 只含**元信息**（工具名、成败、耗时），不含参数与输出正文。

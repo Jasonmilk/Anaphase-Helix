@@ -17,7 +17,7 @@
 //! unnamed files are read in full, and then the reduction is zero. Comments do not
 //! count toward NCLOC, so this costs nothing in the budget.
 
-use super::{fold_memory_nodes, usage, AgentLoop, TransitionCondition};
+use super::{fold_memory_nodes_with_report, usage, AgentLoop, TransitionCondition};
 use crate::contract::parse_reasoning_output;
 use crate::ledger::unix_secs_to_rfc3339;
 use crate::pipeline::Pipeline;
@@ -119,6 +119,7 @@ impl AgentLoop {
                         detail.as_ref(),
                         None,
                         crate::session_events::mode_wire_opt(self.context.declared_mode),
+                        None,
                     );
                 }
                 return Ok(TransitionCondition::NoToolNeeded);
@@ -156,13 +157,11 @@ impl AgentLoop {
             // The fact beside the budget: `nodes` varied 0/6/12/20 while `chars`
             // stayed 800, so the budget was the only number the stream carried.
             let mut injected_chars = 0usize;
+            let mut fold_rep = super::FoldReport::default();
             let prompt = if self.memory_inject_chars == 0 {
                 prompt
             } else {
-                let inject = fold_memory_nodes(
-                    &self.context.memory_nodes,
-                    self.memory_inject_chars,
-                );
+                let (inject, rep) = fold_memory_nodes_with_report(&self.context.memory_nodes, self.memory_inject_chars); fold_rep = rep;
                 if inject.is_empty() {
                     prompt
                 } else {
@@ -235,6 +234,7 @@ impl AgentLoop {
                     /* THE DECLARATION, NOT THE EFFECTIVE VALUE (Cellrix:ADR-0048 §346.3 ③): when the config declared
                      * a mode it is written; when it declared nothing, the payload carries an ABSENCE. */
                     crate::session_events::mode_wire_opt(self.context.declared_mode),
+                    Some(&serde_json::to_value(&fold_rep).unwrap()),
                 );
             }
             // Streaming when a delta sink is attached (SSE chat); the

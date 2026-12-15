@@ -287,6 +287,9 @@ impl SessionEventStream {
          * (`event_family`/`modeFacts` return `undeclared` for exactly this), never as a value that poses as a
          * choice. The two payloads are built explicitly so the absence is visible in the code. */
         mode: Option<&str>,
+        /* **fold 的过程面读数**（2026-12-15 · 补静音仪器缺口）：只增字段，不改提示内容。
+         * `None` 时该键**缺席**（与 `injected_chars=None` 同规矩：不测量 ≠ 0）。 */
+        fold_report: Option<&Value>,
     ) -> io::Result<()> {
         let start_payload = match mode {
             Some(m) => json!({ "mode": m }),
@@ -333,6 +336,7 @@ impl SessionEventStream {
         if let Some(n) = injected_chars {
             data["injected_chars"] = json!(n);
         }
+        if let Some(r) = fold_report { data["fold_report"] = r.clone(); }
         self.emit(time, EventType::ContextInject, data)
     }
 }

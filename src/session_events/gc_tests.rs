@@ -549,7 +549,7 @@ fn period_start_carries_the_mode_only_when_declared() {
     let dir = test_support::tmp_dir("mode_payload_states");
     let pid = "run-b1b1b1b1b1b1b1b1-p0000000090000090";
     let mut s = SessionEventStream::open(dir.clone(), pid, pid, Redaction::default()).unwrap();
-    s.emit_period_start("2026-10-01T00:00:00Z", "hi", 0, 0, None, None, Some(0), Some("partner")).unwrap();
+    s.emit_period_start("2026-10-01T00:00:00Z", "hi", 0, 0, None, None, Some(0), Some("partner"), None).unwrap();
     drop(s);
     let rows = read_period(&dir, pid).unwrap();
     let start = rows.iter().find(|r| r.event_type == "turn/start").expect("turn/start row");
@@ -557,7 +557,7 @@ fn period_start_carries_the_mode_only_when_declared() {
 
     let pid2 = "run-c2c2c2c2c2c2c2c2-p0000000091000091";
     let mut s2 = SessionEventStream::open(dir.clone(), pid2, pid2, Redaction::default()).unwrap();
-    s2.emit_period_start("2026-10-01T00:00:00Z", "hi", 0, 0, None, None, Some(0), None).unwrap();
+    s2.emit_period_start("2026-10-01T00:00:00Z", "hi", 0, 0, None, None, Some(0), None, None).unwrap();
     drop(s2);
     let rows2 = read_period(&dir, pid2).unwrap();
     let start2 = rows2.iter().find(|r| r.event_type == "turn/start").expect("turn/start row");

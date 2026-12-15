@@ -341,6 +341,40 @@ use std::sync::Arc;
         }
     }
 
+    /* **fold 过程面读数**（2026-12-15 · 补静音仪器缺口）：两项缺一即红。
+     * ① 节点被 `split("\\nCycle")` 剥掉记账尾 ⇒ tail_stripped_nodes/lines/ids 必须非零；
+     * ② 预算打满 ⇒ budget_full 必须 true（另一场景，不与 ① 混）。
+     * ③ 守恒：注入字符 + 被剥字符 = 组装总量（total_chars），对不上 ⇒ 口径没定清。 */
+    #[test]
+    fn fold_report_counts_the_stripped_tail_and_the_budget_separately() {
+        let n = crate::adapters::MemoryNode {
+            content: "User said: 水果\nCycle completed. p_death: 0.00\nSession: s1".to_string(),
+            id: "node-1".to_string(),
+            when: None,
+            concentration: "liquid".to_string(),
+            tier: "L3".to_string(),
+            ..Default::default()
+        };
+        let (out, rep) = super::fold_memory_nodes_with_report(&[n.clone()], 800);
+        assert_eq!(out, "User said: 水果", "剥尾行为不得改变（字节不变）");
+        assert_eq!(rep.tail_stripped_nodes, 1, "①被剥节点数");
+        assert_eq!(rep.tail_stripped_lines, 2, "①被剥行数");
+        assert_eq!(rep.tail_stripped_ids, vec!["node-1".to_string()], "①节点 id");
+        assert!(!rep.budget_full, "①不打满预算 ⇒ budget_full 必须 false（两场景分列）");
+        let stripped: usize = n.content.chars().count() - rep.injected_chars;
+        assert_eq!(rep.injected_chars + stripped, rep.total_chars, "③守恒：注入 + 被剥 = 总量");
+
+        let long = crate::adapters::MemoryNode {
+            content: "x".repeat(200),
+            id: "node-2".to_string(),
+            ..Default::default()
+        };
+        let (out2, rep2) = super::fold_memory_nodes_with_report(&[long.clone(), long.clone()], 120);
+        assert!(rep2.budget_full, "②预算打满 ⇒ budget_full 必须 true");
+        assert!(out2.contains("folded"), "②打满时要有 FOLD_MARKER（既有行为）");
+        assert_eq!(rep2.tail_stripped_nodes, 0, "②这一场景没有记账尾可剥 ⇒ 0（不混）");
+    }
+
     #[test]
     fn fold_memory_nodes_empty_and_zero_budget() {
         assert_eq!(fold_memory_nodes(&[], 800), "");
