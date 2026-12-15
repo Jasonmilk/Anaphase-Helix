@@ -156,18 +156,16 @@ impl AgentLoop {
             // folded into the prompt up to the budget; 0 = stateless.
             // The fact beside the budget: `nodes` varied 0/6/12/20 while `chars`
             // stayed 800, so the budget was the only number the stream carried.
+            /* G3-2 最后一跳：注入 = Mind 的 assembled（stable_prefix+volatile_tail）；账 = Mind budget_report；None ⇒ 不注入 */
             let mut injected_chars = 0usize;
-            let mut fold_rep = super::FoldReport::default();
-            let prompt = if self.memory_inject_chars == 0 {
-                prompt
-            } else {
-                let (inject, rep) = fold_memory_nodes_with_report(&self.context.memory_nodes, self.memory_inject_chars); fold_rep = rep;
-                if inject.is_empty() {
-                    prompt
-                } else {
-                    injected_chars = inject.chars().count();
-                    format!("{}
-\n[memory: Helix's past experiences — true history, answer from them]\n{}", prompt, inject)
+            let mut fold_report_json: Option<serde_json::Value> = None;
+            let prompt = match (self.memory_inject_chars == 0, self.context.assembled.clone()) {
+                (true, _) | (_, None) => prompt,
+                (false, Some(a)) if a.volatile_tail.is_empty() => prompt,
+                (false, Some(a)) => {
+                    injected_chars = a.volatile_tail.chars().count();
+                    fold_report_json = Some(serde_json::json!({"source": "mind_budget_report", "tail_stripped_nodes": a.stripped_ids.len(), "tail_stripped_lines": a.stripped_tail_lines, "tail_stripped_ids": a.stripped_ids, "budget_full": a.budget_full, "total_chars": a.nodes_total, "injected_chars": a.used_chars, "budget_chars": a.budget_chars, "rule_id": a.rule_id}));
+                    format!("{}\n{}\n{}", prompt, a.stable_prefix, a.volatile_tail)
                 }
             };
             /* ADR-0049 D3 (lodestone-spec:ADR-0002 D6 L0): the continuation carries the CHAIN'S
@@ -234,7 +232,7 @@ impl AgentLoop {
                     /* THE DECLARATION, NOT THE EFFECTIVE VALUE (Cellrix:ADR-0048 §346.3 ③): when the config declared
                      * a mode it is written; when it declared nothing, the payload carries an ABSENCE. */
                     crate::session_events::mode_wire_opt(self.context.declared_mode),
-                    Some(&serde_json::to_value(&fold_rep).unwrap()),
+                    fold_report_json.as_ref(),
                 );
             }
             // Streaming when a delta sink is attached (SSE chat); the

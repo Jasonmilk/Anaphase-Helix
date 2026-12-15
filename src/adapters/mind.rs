@@ -55,6 +55,21 @@ impl GrpcMindAdapter {
 
 #[async_trait]
 impl MemoryAdapter for GrpcMindAdapter {
+    async fn assemble_context(&self, query: &str, job_id: &str, budget_tier: i32, stable_head: &str, snapshot_coord: &str) -> Result<crate::adapters::AssembledContext, String> {
+        let req = crate::helix_mind_api::AssembleContextRequest {
+            query: query.to_string(), job_id: job_id.to_string(), budget_tier,
+            budget_chars: 0, stable_head: stable_head.to_string(), snapshot_coord: snapshot_coord.to_string(),
+            traceparent: generate_traceparent(),
+        };
+        match self.client.clone().assemble_context(req).await {
+            Ok(r) => { let a = r.into_inner(); let b = a.budget_report.unwrap_or_default();
+                Ok(crate::adapters::AssembledContext { stable_prefix: a.stable_prefix, volatile_tail: a.volatile_tail,
+                    budget_chars: b.budget_chars, used_chars: b.used_chars, nodes_total: b.nodes_total, nodes_kept: b.nodes_kept,
+                    nodes_dropped: b.nodes_dropped, budget_full: b.budget_full, stripped_tail_lines: b.stripped_tail_lines,
+                    stripped_ids: b.stripped_ids, snapshot_coord: a.snapshot_coord, rule_id: a.rule_id }) }
+            Err(e) => Err(e.to_string()),
+        }
+    }
     async fn query(&self, query: &str, include_recessive: bool) -> Result<QueryResult, String> {
         // W3C 根 traceparent（DNA 原则 9：Anaphase 生成根，Mind 只透传）。
         let traceparent = generate_traceparent();

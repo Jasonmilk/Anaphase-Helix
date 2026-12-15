@@ -50,6 +50,11 @@ use std::sync::Arc;
 
     #[async_trait::async_trait]
     impl crate::adapters::MemoryAdapter for SpyMemory {
+        /* G3-2 最后一跳：注入文本来自 Mind 的组装结果；Spy 也照此给出（否则"记忆没进提示"是假红）。 */
+        async fn assemble_context(&self, _q: &str, _j: &str, _t: i32, h: &str, c: &str) -> Result<crate::adapters::AssembledContext, String> {
+            let tail = self.0.iter().map(|n| n.content.split("\nCycle").next().unwrap_or(&n.content).to_string()).collect::<Vec<_>>().join("\n---\n");
+            Ok(crate::adapters::AssembledContext { stable_prefix: if h.is_empty() { "[memory: Helix's past experiences — true history, answer from them]".into() } else { h.into() }, volatile_tail: tail, used_chars: 1, snapshot_coord: c.into(), rule_id: "config:retrieval.budget_chars".into(), ..Default::default() })
+        }
         async fn query(
             &self,
             _q: &str,

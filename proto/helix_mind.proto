@@ -284,6 +284,45 @@ message Edge {
   bool is_soft = 5;
 }
 
+// ---------- G3-2: Mind-side structured assembly (2026-12-15) ----------
+// 只读组装：四样形状 stable_prefix / volatile_tail / budget_report / dropped[]。
+message AssembleContextRequest {
+  string query = 1;
+  string job_id = 2;           // 关联用；**不是**稳定身份锚（anaphase-helix ADR-0041 Proposed）
+  int32 budget_tier = 3;       // 原则 6：档位是环境事实，由身体传入
+  uint32 budget_chars = 4;     // 0 = 用 config 里的 retrieval.budget_chars（禁硬编码，A10）
+  string stable_head = 5;      // 稳定前缀头；空 ⇒ 默认
+  string snapshot_coord = 6;   // 快照坐标；空 ⇒ 用 trace_id
+  string traceparent = 7;      // 透传（不生成）
+}
+message AssembleDropped { string id = 1; string reason = 2; uint32 chars = 3; }
+message AssembleBudgetReport {
+  uint32 budget_chars = 1; uint32 used_chars = 2; uint32 nodes_total = 3; uint32 nodes_kept = 4;
+  uint32 nodes_dropped = 5; bool budget_full = 6; uint32 stripped_tail_lines = 7; repeated string stripped_ids = 8;
+}
+message AssembleContextResult {
+  string stable_prefix = 1; string volatile_tail = 2; AssembleBudgetReport budget_report = 3;
+  repeated AssembleDropped dropped = 4; string snapshot_coord = 5;
+  string rule_id = 6;          // A11：可追溯到规则单源（本次 = config 键路径）
+  string traceparent = 7;
+}
+
+// ---------- G3-2: 二段出口 NeedArbitration (2026-12-15) ----------
+// 只读 · 零 LLM · 规则单源 = helix-mind ADR-0014 P2a（heat 高者保留）。
+message ArbitrationRequest {
+  repeated string candidates = 1;  // 候选节点 id（两个或多个）
+  string context_ref = 2;          // 为什么需要裁决（引用/坐标）
+  string job_id = 3;               // 关联用（不作身份锚）
+  string traceparent = 4;
+}
+message ArbitrationResult {
+  string decision = 1;            // 胜出 id；空 = 未决（此时 unresolved_reason 必须非空）
+  string rule_id = 2;             // A8：必须指向规则单源（helix-mind:ADR-0014:P2a-heat）
+  string snapshot_coord = 3;      // 裁决所依据的快照坐标
+  string unresolved_reason = 4;   // 具名未决原因（不得编一个决定）
+  string traceparent = 5;
+}
+
 // ---------- Service ----------
 service HelixMind {
   // Layer 1
@@ -304,4 +343,6 @@ service HelixMind {
   rpc TriggerReincarnation(TriggerReincarnationRequest) returns (TriggerReincarnationResponse);
   rpc ReloadGeneLock(ReloadGeneLockRequest) returns (ReloadGeneLockResponse);
   rpc SyncHumanView(SyncHumanViewRequest) returns (SyncHumanViewResponse);
+  rpc AssembleContext(AssembleContextRequest) returns (AssembleContextResult); // G3-2
+  rpc NeedArbitration(ArbitrationRequest) returns (ArbitrationResult); // G3-2
 }

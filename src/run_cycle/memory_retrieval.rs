@@ -59,7 +59,7 @@ impl AgentLoop {
             }
             match self.memory.query(&self.context.user_input, false).await {
                 Ok(result) => {
-                    self.context.memory_nodes = result.nodes;
+                    self.context.memory_nodes = result.nodes; /* nodes */                    let (job, coord) = (self.context.period_id.clone().unwrap_or_default(), self.context.resume_period.clone().unwrap_or_default()); self.context.assembled = self.memory.assemble_context(&self.context.user_input, &job, 0, "", &coord).await.ok(); /* G3-2 */
                     self.context.suggested_actions = result.suggested_actions;
                     // P10a (helix-mind:ADR-0031): on-demand cognitive craft —
                     // deterministic zero-token orchestration BEFORE the
