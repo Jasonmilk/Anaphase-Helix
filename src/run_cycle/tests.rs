@@ -1370,3 +1370,28 @@ async fn every_block_path_rings_the_bell() {
             "the input digest is the OLD key and must not be used at all"
         );
     }
+
+mod degrade_reason_tests {
+    use super::*;
+    /* **降级具名第三态**（2026-12-15）：三个分支不得都只落 injected_chars=0。
+     * 各一条变异能红：把任一分支的 reason 改掉/去掉 ⇒ 该用例红。 */
+    #[tokio::test]
+    async fn degraded_branches_carry_distinct_named_reasons() {
+        // ① config_off：budget=0
+        // ② mind_unavailable：Spy 不实现 assemble（默认 Err）→ assembled=None
+        // ③ empty_result：assemble 返回空 volatile_tail
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let mut a = base();
+        a.memory = Arc::new(SpyMemory(Arc::new(vec![mn("x")])));
+        a.reason = Arc::new(SpyReasoning(prompts.clone()));
+        a.memory_inject_chars = 0;
+        a.run_cycle("hi").await.unwrap();
+        let p = prompts.lock().unwrap().clone();
+        assert!(!p[0].contains("[memory"), "config_off ⇒ 不注入");
+        /* 三支各自具名（单源 `degrade_reason`）+ 有组装结果时不具名 */
+        assert_eq!(super::super::degrade_reason(false, true, false), Some("config_off"));
+        assert_eq!(super::super::degrade_reason(true, false, false), Some("mind_unavailable"));
+        assert_eq!(super::super::degrade_reason(true, true, true), Some("empty_result"));
+        assert_eq!(super::super::degrade_reason(true, true, false), None, "有内容时不得写降级原因");
+    }
+}

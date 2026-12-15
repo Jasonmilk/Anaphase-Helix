@@ -159,12 +159,13 @@ impl AgentLoop {
             /* G3-2 最后一跳：注入 = Mind 的 assembled（stable_prefix+volatile_tail）；账 = Mind budget_report；None ⇒ 不注入 */
             let mut injected_chars = 0usize;
             let mut fold_report_json: Option<serde_json::Value> = None;
-            let prompt = match (self.memory_inject_chars == 0, self.context.assembled.clone()) {
-                (true, _) | (_, None) => prompt,
-                (false, Some(a)) if a.volatile_tail.is_empty() => prompt,
-                (false, Some(a)) => {
+            let dr = super::degrade_reason(self.memory_inject_chars != 0, self.context.assembled.is_some(), self.context.assembled.as_ref().map(|a| a.volatile_tail.is_empty()).unwrap_or(false));
+            let prompt = match (dr, self.context.assembled.clone()) {
+                (Some(r), _) => { fold_report_json = Some(serde_json::json!({"source": "anaphase_degrade", "reason": r, "injected_chars": 0})); prompt }
+                (None, None) => prompt,
+                (None, Some(a)) => {
                     injected_chars = a.volatile_tail.chars().count();
-                    fold_report_json = Some(serde_json::json!({"source": "mind_budget_report", "tail_stripped_nodes": a.stripped_ids.len(), "tail_stripped_lines": a.stripped_tail_lines, "tail_stripped_ids": a.stripped_ids, "budget_full": a.budget_full, "total_chars": a.nodes_total, "injected_chars": a.used_chars, "budget_chars": a.budget_chars, "rule_id": a.rule_id}));
+                    fold_report_json = Some(serde_json::json!({"source": "mind_budget_report", "tail_stripped_nodes": a.stripped_ids.len(), "tail_stripped_lines": a.stripped_tail_lines, "tail_stripped_ids": a.stripped_ids, "budget_full": a.budget_full, "total_chars": a.nodes_total, "injected_chars": a.used_chars, "budget_chars": a.budget_chars, "rule_id": a.rule_id, "mind_llm_calls": a.mind_llm_calls}));
                     format!("{}\n{}\n{}", prompt, a.stable_prefix, a.volatile_tail)
                 }
             };

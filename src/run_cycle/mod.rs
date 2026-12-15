@@ -271,6 +271,10 @@ pub fn fold_memory_nodes_with_report(nodes: &[MemoryNode], budget: usize) -> (St
     rep.budget_full = false;
     rep.injected_chars = acc.chars().count(); (acc, rep)
 }
+/// **降级具名**（2026-12-15）：注入为空时是哪一种——`config_off` / `mind_unavailable` / `empty_result`（闭合枚举，单一源）。
+pub fn degrade_reason(config_on: bool, has_assembled: bool, tail_empty: bool) -> Option<&'static str> {
+    if !config_on { Some("config_off") } else if !has_assembled { Some("mind_unavailable") } else if tail_empty { Some("empty_result") } else { None }
+}
 /// 注入文本（**输出字节与带报告版完全相同**；报告见 `fold_memory_nodes_with_report`）。
 pub fn fold_memory_nodes(nodes: &[MemoryNode], budget: usize) -> String { fold_memory_nodes_with_report(nodes, budget).0 }
 

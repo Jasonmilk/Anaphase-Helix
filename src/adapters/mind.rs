@@ -66,7 +66,7 @@ impl MemoryAdapter for GrpcMindAdapter {
                 Ok(crate::adapters::AssembledContext { stable_prefix: a.stable_prefix, volatile_tail: a.volatile_tail,
                     budget_chars: b.budget_chars, used_chars: b.used_chars, nodes_total: b.nodes_total, nodes_kept: b.nodes_kept,
                     nodes_dropped: b.nodes_dropped, budget_full: b.budget_full, stripped_tail_lines: b.stripped_tail_lines,
-                    stripped_ids: b.stripped_ids, snapshot_coord: a.snapshot_coord, rule_id: a.rule_id }) }
+                    stripped_ids: b.stripped_ids, snapshot_coord: a.snapshot_coord, rule_id: a.rule_id, mind_llm_calls: a.mind_llm_calls }) }
             Err(e) => Err(e.to_string()),
         }
     }
