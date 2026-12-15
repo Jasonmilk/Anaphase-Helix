@@ -581,6 +581,7 @@ fn k15_attachment3_chain_coverage_is_observed_not_forced() {
     println!("  [K15③] 其中被窗口截断（根不可见）：{truncated} 条 —— 缺席已具名，不是新会话");
 }
 
+#[test]
 fn k15_a_route_groups_periods_by_conversation() {
     use crate::session_events::query::{group_into_conversations, PeriodSummary};
 
