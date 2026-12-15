@@ -369,9 +369,11 @@ use std::sync::Arc;
             id: "node-2".to_string(),
             ..Default::default()
         };
+        /* ② **盲折叠已卸**（G3-2 ④）：超预算也**不再截断**（预算与取舍归 Mind 的 AssembleContext） */
         let (out2, rep2) = super::fold_memory_nodes_with_report(&[long.clone(), long.clone()], 120);
-        assert!(rep2.budget_full, "②预算打满 ⇒ budget_full 必须 true");
-        assert!(out2.contains("folded"), "②打满时要有 FOLD_MARKER（既有行为）");
+        assert!(!rep2.budget_full, "②卸盲折叠后 budget_full 恒 false");
+        assert!(!out2.contains("folded"), "②不得再出现盲截断标记");
+        assert_eq!(rep2.injected_chars, 200 + "\n---\n".chars().count() + 200, "②两节点全文都进（不再截断）");
         assert_eq!(rep2.tail_stripped_nodes, 0, "②这一场景没有记账尾可剥 ⇒ 0（不混）");
     }
 
@@ -390,14 +392,14 @@ use std::sync::Arc;
         assert!(!folded.contains("[folded"));
     }
 
+    /// **盲折叠已卸**（G3-2 ④ · 2026-12-15）：超预算**不再截断**（旧行为见提交史）。
+    /// 预算与取舍归 Mind（`AssembleContext` 的 `budget_report`/`dropped[]`）。
     #[test]
-    fn fold_memory_nodes_over_budget_truncates_with_marker() {
+    fn fold_memory_nodes_no_longer_truncates_over_budget() {
         let long = "x".repeat(400);
         let folded = fold_memory_nodes(&[mn(&long)], 200);
-        assert!(folded.contains("[folded"), "fold marker must appear");
-        // 2026-12-06 政策：**总数** ≤ 预算（含标记），不是"内容切满 200 再加标记"
-        assert!(folded.chars().count() <= 200, "折叠后必须 ≤ 预算，实得 {}", folded.chars().count());
-        assert!(folded.starts_with('x'), "单条过大也要给出前缀，不能一条都没有");
+        assert!(!folded.contains("[folded"), "卸盲折叠后不得再有盲截断标记");
+        assert_eq!(folded.chars().count(), 400, "超预算也全文进（不再截断）");
     }
 
     #[tokio::test]

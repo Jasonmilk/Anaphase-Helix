@@ -257,22 +257,18 @@ pub struct AgentLoop {
 pub struct FoldReport { pub tail_stripped_nodes: usize, pub tail_stripped_lines: usize, pub tail_stripped_ids: Vec<String>, pub budget_full: bool, pub total_chars: usize, pub injected_chars: usize }
 pub fn fold_memory_nodes_with_report(nodes: &[MemoryNode], budget: usize) -> (String, FoldReport) {
     let mut rep = FoldReport { total_chars: nodes.iter().map(|n| n.content.chars().count()).sum(), ..Default::default() };
-
     if budget == 0 || nodes.is_empty() { return (String::new(), rep); }
-    const SEP: &str = "\n---\n"; const FOLD_MARKER: &str = "\n...[folded: more memory available on demand]";
+    /* **卸盲折叠**（G3-2 ④ · 2026-12-15）：anaphase 不再按字符预算截断/丢节点（那是"盲"的：
+     * 它不知道 Mind 会怎么选）。预算与取舍归 Mind（`AssembleContext` 的 `budget_report` / `dropped[]`）。
+     * 这里仍保留 `budget` 参数只为 "0 = 不注入" 这条开关。 */
+    const SEP: &str = "\n---\n";
     let mut acc = String::new();
     for n in nodes {
         let experience = n.content.split("\nCycle").next().unwrap_or(&n.content);
         if experience.len() != n.content.len() { rep.tail_stripped_nodes += 1; rep.tail_stripped_lines += n.content[experience.len()..].lines().filter(|l| !l.is_empty()).count(); rep.tail_stripped_ids.push(n.id.clone()); }
-        let add = if acc.is_empty() { experience.chars().count() } else { SEP.chars().count() + experience.chars().count() };
-        if acc.chars().count() + add > budget { rep.budget_full = true;
-            if acc.is_empty() { acc = experience.chars().take(budget).collect(); }
-            let room = budget.saturating_sub(FOLD_MARKER.chars().count());
-            if acc.chars().count() > room { acc = acc.chars().take(room).collect(); } /* room */
-            let out = format!("{acc}{FOLD_MARKER}"); rep.injected_chars = out.chars().count(); return (out, rep);
-        }
         if !acc.is_empty() { acc.push_str(SEP); } acc.push_str(experience);
     }
+    rep.budget_full = false;
     rep.injected_chars = acc.chars().count(); (acc, rep)
 }
 /// 注入文本（**输出字节与带报告版完全相同**；报告见 `fold_memory_nodes_with_report`）。
