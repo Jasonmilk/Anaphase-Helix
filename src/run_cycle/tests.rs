@@ -392,6 +392,21 @@ use std::sync::Arc;
         assert!(!folded.contains("[folded"));
     }
 
+    /// **同节点集对照（函数级）**：卸盲折叠后，**未触发预算**的节点集上输出与旧实现**逐字节相同**，
+    /// 且守恒 `injected + stripped == total`。→ 真跑里 injected/total 的差只能是**节点集不同**，不是本次改动。
+    #[test]
+    fn blind_fold_removal_is_byte_identical_when_budget_was_not_hit() {
+        let nodes = vec![mn("User said: a\nCycle x\nSession: s"), mn("plain"), mn("User said: b\nCycle y")];
+        let (new_out, rep) = super::fold_memory_nodes_with_report(&nodes, 10_000);
+        // 旧实现（在未打满预算时）：每题只留 experience 行，SEP 连接
+        let old_out = nodes.iter().map(|n| n.content.split("\nCycle").next().unwrap_or(&n.content)).collect::<Vec<_>>().join("\n---\n");
+        assert_eq!(new_out, old_out, "未触发预算时，卸前/卸后输出必须逐字节相同");
+        let stripped: usize = nodes.iter().map(|n| { let full = n.content.chars().count(); let exp = n.content.split("\nCycle").next().unwrap_or(&n.content).chars().count(); full - exp }).sum();
+        let sep_chars = (nodes.len() - 1) * "\n---\n".chars().count();
+        assert_eq!(rep.injected_chars - sep_chars + stripped, rep.total_chars, "守恒：injected 去掉分隔符 + stripped == total");
+        assert!(!rep.budget_full);
+    }
+
     /// **盲折叠已卸**（G3-2 ④ · 2026-12-15）：超预算**不再截断**（旧行为见提交史）。
     /// 预算与取舍归 Mind（`AssembleContext` 的 `budget_report`/`dropped[]`）。
     #[test]
