@@ -305,6 +305,7 @@ message AssembleContextResult {
   repeated AssembleDropped dropped = 4; string snapshot_coord = 5;
   string rule_id = 6;          // A11：可追溯到规则单源（本次 = config 键路径）
   string traceparent = 7;
+  uint64 mind_llm_calls = 8;   // **A4 真跑读数**：组装完成时 Mind 进程内 LLM 调用计数（活表）
 }
 
 // ---------- G3-2: 二段出口 NeedArbitration (2026-12-15) ----------

@@ -58,7 +58,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut shared_snapshot: Option<Arc<Mutex<Option<anaphase::run_cycle::AgentSnapshot>>>> = None;
 
     if config.anaphase.cap_http_enabled && !stdio_mode {
-        use axum::{
+        /// **事实单源**（K14 · 2026-12-16）：会话事件 limit 的缺省值只写一处（原两处各写 50，无主）。
+const DEFAULT_SESSION_EVENTS_LIMIT: usize = 50;
+
+/// 事实单源（K14 · 2026-12-16）：会话事件 limit 缺省值只写一处。
+const DEFAULT_SESSION_EVENTS_LIMIT: usize = 50;
+
+use axum::{
             Router,
             middleware,
             routing::{get, post},
@@ -171,7 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let limit: usize = params
                         .get("limit")
                         .and_then(|v| v.parse().ok())
-                        .unwrap_or(50);
+                        .unwrap_or(DEFAULT_SESSION_EVENTS_LIMIT);
                     // I5 切片（`Cellrix:ADR-0047` §33）：`?root=<period_id>` ⇒ 只回**从该根
                     // 出发的可达闭包**（展示+继续），不是最近 50 条的列表。
                     // 默认行为（无 root）完全不变 —— 这是加法，不是替换。
@@ -256,7 +262,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let limit = body
                         .get("limit")
                         .and_then(|v| v.as_u64())
-                        .unwrap_or(50)
+                        .unwrap_or(DEFAULT_SESSION_EVENTS_LIMIT as u64)
                         .min(500) as usize;
                     match anaphase::session_events::crystallize(
                         std::path::Path::new(dir),
