@@ -1418,6 +1418,9 @@ vendor. If you do not know something, say so honestly.",
                         if !other.is_empty() { lines.push(format!("{} [source: tentacle]", other.join(" | "))); }
                         // 内置工具与 tentacle 清单**同一次拼装**（一处描述），执行不跳 tentacle。
                         lines.push("builtin: memory_when(ids:[...]) → 每条记忆的发生时间；**用户问\"什么时候/何时\"时必须先调用它**，不要猜（时间不在你的上下文里）。它只覆盖**本轮检索命中**的记忆：返回空时只能说\"本轮没检索到\"，**不得**说\"你没说过\"".to_string());
+                        if config.anaphase.mind_endpoint.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
+                            lines.push("builtin: lodestone(op, card, ...) → 你的 Lodestone 卡当前态（不是聊天史）。op=list 列卡；op=read level=l0|l1|l2 [slug,anchor] 按需读；op=add_lode(title,text) / absorb(slug,text) / converge(slug) / self_sign(slug,signer=helix,reason) / compress(slug,text=summary) / move_pointer(topic,slug) 为确定性写入。先 list/read 再决定；状态机与合法性由工具校验，拒绝就照实说。".to_string());
+                        }
                         parts.push(format!(
                             "[tools available — use them before guessing; 0-token tools first, then few-token, then big LLM]\n{}\n\
 When you need a tool, end your reply with ONLY: {{\"calls\":[{{\"tool\":\"NAME\",\"args\":{{...}},\"expect\":\"ok\"}}]}} — no markdown, no prose.",

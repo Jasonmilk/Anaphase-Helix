@@ -1339,11 +1339,14 @@ impl AgentLoop {
         // identity_labels: none for run_cycle — protocol default empty map
         // (ADR-0004 semantics; zero hardcoding, DNA principle 11).
         let labels: BTreeMap<String, String> = BTreeMap::new();
+        // The lodestone builtin needs the same MemoryAdapter the cycle uses;
+        // clone the Arc before borrowing the pipeline field mutably.
+        let memory_for_tools = self.memory.clone();
         let Some(pipeline) = self.pipeline.as_mut() else {
             warn!("[Execution] Structured path without wired pipeline");
             return Ok(TransitionCondition::Failure);
         };
-        match { pipeline.memory_index = self.context.memory_nodes.iter().map(|n| (n.id.clone(), n.when.clone(), n.content.chars().take(40).collect::<String>())).collect(); pipeline.execute_calls(&job, &labels).await } {
+        match { pipeline.memory_index = self.context.memory_nodes.iter().map(|n| (n.id.clone(), n.when.clone(), n.content.chars().take(40).collect::<String>())).collect(); pipeline.lodestone = Some(memory_for_tools); pipeline.execute_calls(&job, &labels).await } {
             Ok(records) => {
                 // Session events: one tool/call + tool/result pair per
                 // executed call (redacted on write). The evidence rows carry

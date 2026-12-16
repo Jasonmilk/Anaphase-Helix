@@ -6,6 +6,7 @@
 mod common;
 
 use anaphase::adapters::tentacle::GrpcTentacleAdapter;
+use anaphase::adapters::MemoryAdapter;
 use common::{spawn_mock_tentacle, MockTentacle};
 
 #[tokio::test]
@@ -135,4 +136,45 @@ async fn execution_failure_leaves_a_named_ledger_row() {
     assert_eq!(*index, 0, "the row must name which call failed");
     assert_eq!(class, "transport", "class must be a stable, greppable fingerprint");
     assert!(!detail.is_empty(), "detail must carry the raw error text");
+}
+
+struct LodestoneMemory;
+
+#[async_trait::async_trait]
+impl MemoryAdapter for LodestoneMemory {
+    async fn query(&self, _: &str, _: bool) -> Result<anaphase::adapters::QueryResult, String> { Err("not used".into()) }
+    async fn remember(&self, _: &str, _: &[String]) -> Result<String, String> { Err("not used".into()) }
+    async fn lodestone(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({"received": args.get("op")}))
+    }
+}
+
+#[tokio::test]
+async fn lodestone_builtin_routes_to_memory_adapter_not_tentacle() {
+    let (endpoint, captured, _tx, _handle) =
+        spawn_mock_tentacle(MockTentacle::new()).await;
+    let tentacle = GrpcTentacleAdapter::new(&endpoint).await.unwrap();
+    let config = anaphase::pipeline::PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
+    let mut pipeline = anaphase::pipeline::Pipeline::new(
+        tentacle,
+        Box::new(anaphase::ledger::FakeClock(1000)),
+        config,
+    );
+    pipeline.lodestone = Some(std::sync::Arc::new(LodestoneMemory));
+    let mut args = std::collections::BTreeMap::new();
+    args.insert("op".into(), serde_json::json!("list"));
+    let job = anaphase::pipeline::Pipeline::assemble_tt_job(
+        "tt_job-lode#0",
+        "1970-01-01T00:16:40Z",
+        vec![anaphase::contract::Call { tool: "lodestone".into(), args, expect: None }],
+    );
+    let records = pipeline
+        .execute_calls(&job, &std::collections::BTreeMap::new())
+        .await
+        .expect("a builtin lodestone call is evidence, not a transport error");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].tool, "lodestone");
+    assert!(records[0].ok, "memory adapter answer must be recorded as success");
+    assert!(records[0].data.contains("\"received\":\"list\""), "{}", records[0].data);
+    assert!(captured.all().is_empty(), "the lodestone builtin must not go through Tentacle");
 }

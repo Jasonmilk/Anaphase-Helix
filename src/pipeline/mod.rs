@@ -109,6 +109,10 @@ pub struct Pipeline {
     pub events: std::sync::Arc<std::sync::Mutex<crate::events::EventRing>>,
     /// 本轮检索索引 `(id, when)`：只给内置工具 `memory_when`，不进 prompt。
     pub memory_index: Vec<(String, Option<String>, String)>,
+    /// Injected MemoryAdapter for the `lodestone` builtin tool (2026-12-17).
+    /// The Mind store owns the card, validation and sign journal; this is only
+    /// the transport. None = legacy pipeline/tests: the tool returns unavailable.
+    pub lodestone: Option<Arc<dyn crate::adapters::MemoryAdapter>>,
 }
 
 /// 内置工具 `memory_when` 的答案（纯函数）：有时间给真时间，没有写 null，不编。
@@ -140,6 +144,7 @@ impl Pipeline {
                 crate::events::EventRing::new(events_cap),
             )),
             memory_index: Vec::new(),  // 由 run_cycle 在执行前填入（id → when）
+            lodestone: None,
         }
     }
 
@@ -205,6 +210,13 @@ impl Pipeline {
                 records.push(EvidenceRecord::new(&job.job_id, i as u32, "memory_when", crate::contract::Expect::Ok, true, &memory_when_answer(&self.memory_index, &serde_json::json!(call.args)).to_string(), 0));
                 continue;
             }
+            /* Lodestone builtin (2026-12-17): the model chooses the semantic
+             * move; the Mind store validates and executes the deterministic op
+             * (add_lode/absorb/converge/self_sign/compress/move_pointer).
+             * The transport is the MemoryAdapter; no new port or tool registry
+             * entry is needed. Errors are normal evidence (ok=false), so the
+             * model can see and correct a refused transition. */
+            if call.tool == "lodestone" { let started = std::time::Instant::now(); let outcome = match self.lodestone.clone() { Some(m) => m.lodestone(&serde_json::json!(call.args)).await, None => Err("lodestone unavailable: no memory adapter on this pipeline".to_string()) }; let (ok, data) = match outcome { Ok(v) => (true, v.to_string()), Err(e) => (false, serde_json::json!({ "error": e }).to_string()) }; records.push(EvidenceRecord::new(&job.job_id, i as u32, "lodestone", call.expect.clone().unwrap_or(crate::contract::Expect::Ok), ok, &data, started.elapsed().as_millis() as u64)); self.emit_event(&job.job_id, 3, "end", &format!("lodestone {}", if ok { "ok" } else { "err" })); continue; }
 
             // Security gate before execution (ADR-0008 D'-2). Reject/HITL
             // block the call and write a `blocked` ledger record — the

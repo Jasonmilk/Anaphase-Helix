@@ -285,6 +285,19 @@ impl MemoryAdapter for GrpcMindAdapter {
         }
     }
 
+    async fn lodestone(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        use crate::helix_mind_api::*;
+        let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut c = self.client.clone();
+        let op = args.get("op").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+        match op.as_str() {
+            "list" => Ok(serde_json::json!({ "cards": c.lodestone_list(tonic::Request::new(LodestoneListRequest {})).await.map_err(|e| e.to_string())?.into_inner().cards })),
+            "read" => { let r = c.lodestone_read(tonic::Request::new(LodestoneReadRequest { card: s("card"), level: s("level"), slug: s("slug"), anchor: s("anchor") })).await.map_err(|e| e.to_string())?.into_inner(); Ok(serde_json::json!({ "text": r.text, "diagnostics": r.diagnostics })) }
+            "add_lode" | "absorb" | "converge" | "self_sign" | "compress" | "move_pointer" => { let r = c.lodestone_apply(tonic::Request::new(LodestoneApplyRequest { card: s("card"), op: op.clone(), slug: s("slug"), title: s("title"), text: s("text"), topic: s("topic"), signer: s("signer"), reason: s("reason") })).await.map_err(|e| e.to_string())?.into_inner(); Ok(serde_json::json!({ "ok": r.ok, "text": r.text, "audit": r.audit, "diagnostics": r.diagnostics, "event_seq": r.event_seq })) }
+            other => Err(format!("lodestone: unknown op: {other}")),
+        }
+    }
+
     fn set_complexity(&self, level: u8) {
         self.complexity.store(level.clamp(0, 3), Ordering::Relaxed);
     }

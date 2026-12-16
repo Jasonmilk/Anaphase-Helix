@@ -274,6 +274,46 @@ impl HelixMind for MockMind {
             },
         ))
     }
+
+    // Lodestone tool contract (2026-12-17): deterministic mock values so the
+    // adapter test can verify field mapping on all three RPCs.
+    async fn lodestone_list(
+        &self,
+        _request: Request<anaphase::helix_mind_api::LodestoneListRequest>,
+    ) -> Result<Response<anaphase::helix_mind_api::LodestoneListResult>, Status> {
+        Ok(Response::new(
+            anaphase::helix_mind_api::LodestoneListResult { cards: vec!["sessions/test.md".into()] },
+        ))
+    }
+
+    async fn lodestone_read(
+        &self,
+        request: Request<anaphase::helix_mind_api::LodestoneReadRequest>,
+    ) -> Result<Response<anaphase::helix_mind_api::LodestoneReadResult>, Status> {
+        let req = request.into_inner();
+        Ok(Response::new(
+            anaphase::helix_mind_api::LodestoneReadResult {
+                text: format!("mock {} {}", req.level, req.card),
+                diagnostics: vec!["mock diag".into()],
+            },
+        ))
+    }
+
+    async fn lodestone_apply(
+        &self,
+        request: Request<anaphase::helix_mind_api::LodestoneApplyRequest>,
+    ) -> Result<Response<anaphase::helix_mind_api::LodestoneApplyResult>, Status> {
+        let req = request.into_inner();
+        Ok(Response::new(
+            anaphase::helix_mind_api::LodestoneApplyResult {
+                ok: true,
+                text: req.text,
+                audit: format!("{}:{}:{}", req.card, req.op, req.slug),
+                diagnostics: vec![],
+                event_seq: 7,
+            },
+        ))
+    }
 }
 
 /// 在随机端口启动 mock Mind server，返回 (endpoint, captured, shutdown_tx, handle)。
@@ -640,4 +680,32 @@ async fn mind_mode_provenance_reaches_the_body() {
         "the mock overrides on purpose: equal values mean either the mock echoed or the \
          capture copied the wrong field"
     );
+}
+
+#[tokio::test]
+async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
+    let (endpoint, _captured, _tx, _handle) = spawn_mock_mind().await;
+    let adapter = GrpcMindAdapter::new(&endpoint, Default::default()).await.unwrap();
+
+    let listed = adapter.lodestone(&serde_json::json!({"op": "list"})).await.unwrap();
+    assert_eq!(listed["cards"], serde_json::json!(["sessions/test.md"]));
+
+    let read = adapter
+        .lodestone(&serde_json::json!({"op": "read", "card": "sessions/test.md", "level": "l1"}))
+        .await
+        .unwrap();
+    assert_eq!(read["text"], "mock l1 sessions/test.md");
+    assert_eq!(read["diagnostics"], serde_json::json!(["mock diag"]));
+
+    let applied = adapter
+        .lodestone(&serde_json::json!({
+            "op": "self_sign", "card": "sessions/test.md", "slug": "片A",
+            "signer": "helix", "reason": "r", "text": "body"
+        }))
+        .await
+        .unwrap();
+    assert_eq!(applied["audit"], "sessions/test.md:self_sign:片A");
+    assert_eq!(applied["text"], "body");
+    assert_eq!(applied["event_seq"], 7);
+    assert!(adapter.lodestone(&serde_json::json!({"op": "nope"})).await.is_err());
 }

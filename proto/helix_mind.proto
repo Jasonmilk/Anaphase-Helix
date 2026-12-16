@@ -346,4 +346,39 @@ service HelixMind {
   rpc SyncHumanView(SyncHumanViewRequest) returns (SyncHumanViewResponse);
   rpc AssembleContext(AssembleContextRequest) returns (AssembleContextResult); // G3-2
   rpc NeedArbitration(ArbitrationRequest) returns (ArbitrationResult); // G3-2
+  rpc LodestoneList(LodestoneListRequest) returns (LodestoneListResult); // 2026-12-17
+  rpc LodestoneRead(LodestoneReadRequest) returns (LodestoneReadResult);
+  rpc LodestoneApply(LodestoneApplyRequest) returns (LodestoneApplyResult);
+}
+
+// ---------- Lodestone cards (minimal tool contract, 2026-12-17) ----------
+// Mirrors helix-mind/crates/helix-mind-api/proto/helix_mind.proto.
+message LodestoneListRequest {}
+message LodestoneListResult { repeated string cards = 1; }
+message LodestoneReadRequest {
+  string card = 1;
+  string level = 2;
+  string slug = 3;
+  string anchor = 4;
+}
+message LodestoneReadResult {
+  string text = 1;
+  repeated string diagnostics = 2;
+}
+message LodestoneApplyRequest {
+  string card = 1;
+  string op = 2;
+  string slug = 3;
+  string title = 4;
+  string text = 5;
+  string topic = 6;
+  string signer = 7;
+  string reason = 8;
+}
+message LodestoneApplyResult {
+  bool ok = 1;
+  string text = 2;
+  string audit = 3;
+  repeated string diagnostics = 4;
+  uint64 event_seq = 5;
 }

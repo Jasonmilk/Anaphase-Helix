@@ -164,6 +164,10 @@ pub trait MemoryAdapter: Send + Sync {
     async fn consolidate(&self, _kind: &str) -> Result<(), String> {
         Err("consolidate unavailable".to_string())
     }
+    /// Lodestone tool (2026-12-17): one generic entry point for the model's
+    /// `lodestone` builtin. The adapter owns only the transport; the Mind store
+    /// owns validation, effects and the sign journal. Default = unavailable.
+    async fn lodestone(&self, _args: &serde_json::Value) -> Result<serde_json::Value, String> { Err("lodestone unavailable".to_string()) }
 }
 
 pub struct NoopMemoryAdapter;
