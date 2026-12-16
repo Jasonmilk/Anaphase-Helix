@@ -62,6 +62,10 @@ fn write_fixed_period(dir: &Path) -> Vec<u8> {
         // started carrying the run's declaration. This fixture says "partner" explicitly — a signature sync,
         // not a semantic change: `None` would mean the run declared nothing.
         Some("partner"),
+        // The 9th argument (2026-12-15) is the optional fold report. This
+        // fixture does not measure folding, so the key stays absent — a
+        // signature sync, not a semantic change (the golden must not move).
+        None,
     )
     .unwrap();
     stream
