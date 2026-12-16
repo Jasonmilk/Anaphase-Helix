@@ -246,6 +246,16 @@ pub fn count_tombstoned_of(dir: &std::path::Path, period_id: &str) -> io::Result
 /// List periods from the event directory, newest first. `limit` bounds the
 /// returned window (protocol default lives at the caller, not here).
 pub fn list_periods(dir: &std::path::Path, limit: usize) -> io::Result<Vec<PeriodSummary>> {
+    list_periods_with_total(dir, limit).map(|(periods, _)| periods)
+}
+
+/// Same list, with the total before the window truncates. The window is a
+/// bounded view, not the population: callers can say `has_more` instead of
+/// letting a short list pose as the whole set (K14).
+pub fn list_periods_with_total(
+    dir: &std::path::Path,
+    limit: usize,
+) -> io::Result<(Vec<PeriodSummary>, usize)> {
     let mut out = Vec::new();
     /* C7 — A TOMBSTONED PERIOD STILL *EXISTS* (Cellrix:ADR-0048 §311): hiding it from the listing must not
      * null its children's `parent`, or deletion would break the chain it never touched. */
@@ -413,6 +423,7 @@ pub fn list_periods(dir: &std::path::Path, limit: usize) -> io::Result<Vec<Perio
             .cmp(&a.first_ts)
             .then_with(|| a.period_id.cmp(&b.period_id))
     });
+    let total = out.len();
     out.truncate(limit);
     /* THE CONVERSATION IS THE LINEAGE ROOT, DECLARED BY THE READER (Cellrix:ADR-0048 §297).
      * `job_id` is a content digest that legitimately repeats across conversations, so it can never name
@@ -449,7 +460,7 @@ pub fn list_periods(dir: &std::path::Path, limit: usize) -> io::Result<Vec<Perio
             s.conversation_id = roots.get(&s.period_id).cloned().flatten();
         }
     }
-    Ok(out)
+    Ok((out, total))
 }
 
 /// ★ K15 A 路线（`ADR-0053` 附件一，2026-10-10）：**一个会话 = 一组 period**。

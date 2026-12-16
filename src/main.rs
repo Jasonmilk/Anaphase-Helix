@@ -196,13 +196,15 @@ use axum::{
                             })),
                         };
                     }
-                    match anaphase::session_events::list_periods(
+                    match anaphase::session_events::list_periods_with_total(
                         std::path::Path::new(dir),
                         limit,
                     ) {
-                        Ok(periods) => Json(serde_json::json!({
+                        Ok((periods, total)) => Json(serde_json::json!({
                             "configured": true,
-                            "periods": periods
+                            "periods": periods,
+                            "total": total,
+                            "has_more": total > limit
                         })),
                         Err(e) => Json(serde_json::json!({
                             "configured": true, "periods": [], "error": e.to_string()

@@ -25,6 +25,23 @@
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn listing_with_total_names_the_window_as_a_window() {
+        let dir = test_support::tmp_dir("listing_with_total");
+        let mut a = SessionEventStream::open(dir.clone(), "run-a1", "run-a1", Redaction::default()).unwrap();
+        let mut b = SessionEventStream::open(dir.clone(), "run-b2", "run-b2", Redaction::default()).unwrap();
+        a.emit("2026-09-07T00:00:00Z", EventType::UserMessage, json!({ "text": "first" })).unwrap();
+        b.emit("2026-09-07T00:00:10Z", EventType::UserMessage, json!({ "text": "second" })).unwrap();
+
+        let (one, total) = list_periods_with_total(&dir, 1).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(total, 2, "total is the population before the window truncates");
+        let (all, total) = list_periods_with_total(&dir, 10).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(total, 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A parent that names no existing period must be reported as absent, and a
     /// parent that exists must survive `limit` truncation.
     ///
