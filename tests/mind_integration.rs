@@ -293,7 +293,7 @@ impl HelixMind for MockMind {
         let req = request.into_inner();
         Ok(Response::new(
             anaphase::helix_mind_api::LodestoneReadResult {
-                text: format!("mock {} {}", req.level, req.card),
+                text: format!("mock {} {}", req.depth, req.card),
                 diagnostics: vec!["mock diag".into()],
             },
         ))
@@ -691,10 +691,10 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
     assert_eq!(listed["cards"], serde_json::json!(["sessions/test.md"]));
 
     let read = adapter
-        .lodestone(&serde_json::json!({"op": "read", "card": "sessions/test.md", "level": "l1"}))
+        .lodestone(&serde_json::json!({"op": "read", "card": "sessions/test.md", "depth": "lode"}))
         .await
         .unwrap();
-    assert_eq!(read["text"], "mock l1 sessions/test.md");
+    assert_eq!(read["text"], "mock lode sessions/test.md");
     assert_eq!(read["diagnostics"], serde_json::json!(["mock diag"]));
 
     let applied = adapter

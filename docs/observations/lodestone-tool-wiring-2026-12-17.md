@@ -34,7 +34,7 @@
 
 ## 边界（还没做）
 
-- 真实链的现场验收（L0/L1/L2 读 → absorb → converge → self_sign → move_pointer）。
+- 真实链的现场验收（`depth=lodes/lode/body` 读 → absorb → converge → self_sign → move_pointer）。
 - 阈值计数/提示；人类补签 action path；跨会话 library/index；长期主题卡目录。
 - 模型只会在 tentacle 工具表非空的 harness 拼装里看见 `lodestone` 描述（与
   `memory_when` 同一位置）；纯无 tentacle 的 drive 模式不暴露它。

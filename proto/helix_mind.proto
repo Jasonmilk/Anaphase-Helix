@@ -357,7 +357,7 @@ message LodestoneListRequest {}
 message LodestoneListResult { repeated string cards = 1; }
 message LodestoneReadRequest {
   string card = 1;
-  string level = 2;
+  string depth = 2;  // lodes | lode | body (Lodestone read depth, not Helix L0-L3)
   string slug = 3;
   string anchor = 4;
 }
