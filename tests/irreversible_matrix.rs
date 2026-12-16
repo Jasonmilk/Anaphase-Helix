@@ -251,3 +251,25 @@ fn measure_call_surface_judge_on_its_own_domain() {
          keep it as one input"
     );
 }
+
+/// **K14 事实单源判据**（2026-12-16）：会话事件 limit 的缺省值只从 `DEFAULT_SESSION_EVENTS_LIMIT` 来 ——
+/// 源码里不得再出现裸的 `unwrap_or(50)`（原 `src/main.rs:174/:259` 两处各写 50，无主）。
+/// /// Mutation: 把任一 `unwrap_or(DEFAULT_SESSION_EVENTS_LIMIT…)` 改回 `unwrap_or(50)` ⇒ 此判据必须转红。
+#[test]
+fn k14_session_events_limit_default_has_one_source() {
+    let src = include_str!("../src/main.rs");
+    assert_eq!(
+        src.matches("unwrap_or(50)").count(),
+        0,
+        "缺省 limit 不得再有裸 50（应指 DEFAULT_SESSION_EVENTS_LIMIT）"
+    );
+    assert_eq!(
+        src.matches("const DEFAULT_SESSION_EVENTS_LIMIT").count(),
+        1,
+        "常量只能定义一次（单源）"
+    );
+    assert!(
+        src.matches("unwrap_or(DEFAULT_SESSION_EVENTS_LIMIT").count() >= 2,
+        "两处调用点都应指向这个单源"
+    );
+}
