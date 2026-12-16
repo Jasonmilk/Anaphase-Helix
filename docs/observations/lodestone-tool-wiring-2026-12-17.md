@@ -60,3 +60,12 @@
   的 `exec_ok` 判 `Unmet`（尽管状态已写）。现在 `list`/`read` 都带 `"ok": true`；adapter 测试加断言。
 - 计划由 prompt 给定（模型确实发出 tool call，但**非自主计划**）；详见 helix-mind
   `observations/2026-12-17/live-lodestone-turn.md`。临时目录 `/tmp/lode-live-20261217`。
+
+### Agnes 3.0 flash 复核（同日 02:11–02:15 CST，免费上游）
+
+- 同一 8 步给定计划经 `agnes-3.0-flash`：8/8 工具结果 ok、`verdict=Met`、`success=true`；
+  `model=agnes-3.0-flash`。自然语言“读 lodes 概览”探针这次选对了 `op=read depth=lodes`
+  （3B 当时错选 `list`）。
+- 但只给目标的多步自由计划：第一轮只 `add_lode` 一个话题；说“继续”后只调了 `list`，
+  未完成整链。`success=true` 仍只代表该轮工具执行通过，不代表目标完成。
+  详见 helix-mind `observations/2026-12-17/live-lodestone-turn.md`。
