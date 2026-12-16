@@ -30,7 +30,8 @@
   （120 列只是 advisory）；**没有改 baseline/seed/fix_window**。
   数字：`src/adapters/mind.rs` 428/428，`src/pipeline/mod.rs` 404/404，
   `src/adapters/mod.rs` 209/210。
-- 上面是 mock/单元证据；真实 Mind gRPC 链见同日追加；**真实 LLM 回合仍未跑**。
+- 上面是 mock/单元证据；真实 Mind gRPC 链见同日追加；真实 LLM 回合见
+  `helix-mind/docs/helixECO/observations/2026-12-17/live-lodestone-turn.md`（计划由 prompt 给定）。
 
 ## 边界（还没做）
 
@@ -47,5 +48,15 @@
 - `helix-mind` 的新 `lodestone_grpc_chain` 测试起真实 HelixMindServer + 生成的客户端，
   经 gRPC 跑通完整链：add_lode → read lodes → absorb → converge → self_sign →
   compress → move_pointer → read lode/body，并核对 journal/pointers。**1 passed**。
-- 仍未跑的是 **真实 LLM 回合**（Helix 自己决定调用）；已有的是真实 Mind gRPC 链 +
-  anaphase 适配器/builtin 的 mock 测试。
+- **自主决定调用计划**仍未验证；已有真实 LLM 回合（给定计划，`coder-3b`）+
+  真实 Mind gRPC 链 + anaphase 适配器/builtin 的 mock 测试。
+
+## 同日真 LLM 回合（2026-12-17 01:58 CST）
+
+- 真 `coder-3b`（llama-swap @8080）+ Tentacle + Mind（临时库）+ Anaphase，给 8 步计划 prompt：
+  `add_lode` → `add_lode` → `absorb` → `converge` → `self_sign` → `compress` → `move_pointer` → `read`；
+  `tool/call=8`，`tool/result ok=8`，`verdict=Met`，`turn/end.success=true`。
+- 首轮真跑暴露并修掉：`list`/`read` 的 adapter JSON 缺顶层 `"ok": true`，导致 `Expect::Ok`
+  的 `exec_ok` 判 `Unmet`（尽管状态已写）。现在 `list`/`read` 都带 `"ok": true`；adapter 测试加断言。
+- 计划由 prompt 给定（模型确实发出 tool call，但**非自主计划**）；详见 helix-mind
+  `observations/2026-12-17/live-lodestone-turn.md`。临时目录 `/tmp/lode-live-20261217`。

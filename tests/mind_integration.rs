@@ -690,6 +690,7 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
     let adapter = GrpcMindAdapter::new(&endpoint, Default::default()).await.unwrap();
 
     let listed = adapter.lodestone(&serde_json::json!({"op": "list"})).await.unwrap();
+    assert_eq!(listed["ok"], true);
     assert_eq!(listed["cards"], serde_json::json!(["sessions/test.md"]));
 
     let read = adapter
@@ -697,6 +698,7 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
         .await
         .unwrap();
     assert_eq!(read["text"], "mock lode sessions/test.md");
+    assert_eq!(read["ok"], true);
     assert_eq!(read["diagnostics"], serde_json::json!(["mock diag"]));
     assert_eq!(read["slugs"], serde_json::json!(["slice-a"]));
 

@@ -1419,7 +1419,7 @@ vendor. If you do not know something, say so honestly.",
                         // 内置工具与 tentacle 清单**同一次拼装**（一处描述），执行不跳 tentacle。
                         lines.push("builtin: memory_when(ids:[...]) → 每条记忆的发生时间；**用户问\"什么时候/何时\"时必须先调用它**，不要猜（时间不在你的上下文里）。它只覆盖**本轮检索命中**的记忆：返回空时只能说\"本轮没检索到\"，**不得**说\"你没说过\"".to_string());
                         if config.anaphase.mind_endpoint.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
-                            lines.push("builtin: lodestone(op, card, ...) → 你的 Lodestone 卡当前态（不是聊天史）。op=list 列卡；op=read depth=lodes|lode|body [slug,anchor] 按需读（lodes 另回 slugs；读深不是记忆层 L0-L3）；op=add_lode(title,text) / absorb(slug,text) / converge(slug) / self_sign(slug,signer=helix,reason) / compress(slug,text=summary) / move_pointer(topic,slug) 为确定性写入（add_lode 回 slug）。先 list/read 再决定；状态机与合法性由工具校验，拒绝就照实说。".to_string());
+                            lines.push("builtin: lodestone(op, card, ...) → 你的 Lodestone 卡当前态（不是聊天史）。op=list 只列卡名；op=read depth=lodes|lode|body [slug,anchor] 读卡的概览/片（要读状态、概览必须用 read，不要用 list；lodes 另回 slugs；读深不是记忆层 L0-L3）；op=add_lode(title,text) / absorb(slug,text) / converge(slug) / self_sign(slug,signer=helix,reason) / compress(slug,text=summary) / move_pointer(topic,slug) 为确定性写入（add_lode 回 slug）。先 list/read 再决定；状态机与合法性由工具校验，拒绝就照实说。".to_string());
                         }
                         parts.push(format!(
                             "[tools available — use them before guessing; 0-token tools first, then few-token, then big LLM]\n{}\n\
