@@ -678,6 +678,7 @@ async fn continued_loop_feeds_tool_results_into_one_more_reasoning_round() {
         .count();
     assert_eq!(continuations, 1, "one tool round → exactly one continuation reasoning call");
     assert!(agent.context.calls.is_empty(), "the closing no-tool cycle must stop the loop");
+    assert!(agent.context.resume_period.is_some(), "continuation must name its preceding period as parent");
 }
 
 struct ManyRounds {
