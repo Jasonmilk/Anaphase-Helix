@@ -85,7 +85,8 @@
 - 系统提示加 card 硬要求后，不提醒 card 的 prompt 已能让 27B 成功 add_lode（card 修复生效）。
 - 系统提示加“calls 数组可放多个调用；下一步已确定就一次发出”后，Qwen 27B
   仍只发第一步（1 个 tool call，`success=true` 但目标未完成）。
-  ⇒ 提示词不够；**引擎级自动接续尚未实现**。
+  ⇒ 当时提示词不够；后来已实现引擎级自动接续（`run_cycle_continued`，见
+  helix-mind `observations/2026-12-17/lodestone-auto-continuation.md`）。
 
 ### 短引用（short handles，owner 2026-12-17 想法）
 

@@ -636,7 +636,7 @@ use axum::{
                         let (done_tx, done_rx) = tokio::sync::mpsc::unbounded_channel::<TurnDone>();
                         let msg2 = msg.clone();
                         tokio::spawn(async move {
-                            let res = agent.run_cycle(&msg2).await;
+                            let res = agent.run_cycle_continued(&msg2).await;
                             let reply = res.map(|_| anaphase::contract::answer_text(&agent.context.reasoning_output));
                             // ADR-0036: the physical model that served this
                             // period, read from the upstream response (never
@@ -730,7 +730,7 @@ use axum::{
                         )
                             .into_response();
                     }
-                    match built.agent.run_cycle(&msg).await {
+                    match built.agent.run_cycle_continued(&msg).await {
                         Ok(out) => {
                             // Same physical fact as the SSE terminal line: the
                             // model read from the upstream response (ADR-0036).

@@ -642,3 +642,40 @@ async fn two_runs_of_one_input_assemble_distinct_ledger_keys() {
         "the input digest is the OLD key and must not be used"
     );
 }
+
+struct ContinueOnce {
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl ReasoningAdapter for ContinueOnce {
+    async fn reason(&self, prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
+        self.seen.lock().unwrap().push(prompt.to_string());
+        if prompt.contains("继续上一目标") {
+            Ok("全部完成".into())
+        } else if prompt.contains("Original question:") {
+            Ok("first step done".into())
+        } else {
+            Ok(r#"{"calls":[{"tool":"numbers","args":{},"expect":"numbers"}],"impasse":false}"#.into())
+        }
+    }
+}
+
+#[tokio::test]
+async fn continued_loop_feeds_tool_results_into_one_more_reasoning_round() {
+    let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0]}"#);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let reason: Arc<dyn ReasoningAdapter> =
+        Arc::new(ContinueOnce { seen: seen.clone() });
+    let mut agent = base_agent(reason).with_pipeline(build_pipeline(mock, 1000).await);
+
+    let out = agent.run_cycle_continued("compute").await.unwrap();
+    assert!(out.done && !out.impasse, "loop should close normally: {out:?}");
+    let prompts = seen.lock().unwrap();
+    let continuations = prompts
+        .iter()
+        .filter(|p| p.contains("继续上一目标") && !p.contains("Original question:"))
+        .count();
+    assert_eq!(continuations, 1, "one tool round → exactly one continuation reasoning call");
+    assert!(agent.context.calls.is_empty(), "the closing no-tool cycle must stop the loop");
+}
