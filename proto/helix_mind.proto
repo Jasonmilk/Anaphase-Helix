@@ -385,4 +385,5 @@ message LodestoneApplyResult {
   uint64 event_seq = 5;
   string slug = 6;
   string handle = 7;
+  uint64 accepted_revisions = 8;
 }

@@ -101,3 +101,9 @@
   `move_pointer`、`read`，**6/6 工具结果 ok、`verdict=Met`、`success=true`**。
 - 最终 `agnes25-slice` aligned、summary `Settled.`，指针移动；证明 handle 解析在
   真 Anaphase→Mind 链上生效。详见 short-handles 观察。
+
+### 门槛读数 accepted_revisions
+
+- `LodestoneApplyResult.accepted_revisions`（field 8）由 Mind journal 的成功 `absorb` 条数派生；
+  adapter JSON 透传；工具描述注明“只是提示不是门”。
+- 未改状态机、无自动收敛；证据见 helix-mind `observations/2026-12-17/lodestone-revision-cue.md`。

@@ -315,6 +315,7 @@ impl HelixMind for MockMind {
                 event_seq: 7,
                 slug: req.slug.clone(),
                 handle: "@r9".into(),
+                accepted_revisions: 2,
             },
         ))
     }
@@ -717,5 +718,6 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
     assert_eq!(applied["event_seq"], 7);
     assert_eq!(applied["slug"], "片A");
     assert_eq!(applied["handle"], "@r9");
+    assert_eq!(applied["accepted_revisions"], 2);
     assert!(adapter.lodestone(&serde_json::json!({"op": "nope"})).await.is_err());
 }
