@@ -1,7 +1,8 @@
-//! **预算的边界样本**（2026-12-06，按 YB 的追问补）：多节点装包 ≠ 单条过大。
+//! **卸盲折叠后的边界样本**（G3-2 ④ · 2026-12-15）。
 //!
-//! 事实：多节点时"装不下就整条不装"（不扔半句）；**单条本身超预算时仍会截断**（截到 room）。
-//! 所以正确表述是"多节点不扔半句；单条过大仍截断，且标记计入预算"，不是"都不扔半句"。
+//! anaphase 不再按字符预算截断，也不再丢半句；`budget` 仅剩「0 = 不注入」开关。
+//! 预算与取舍归 Mind 的 `AssembleContext`；这里保留"单条过大"和"多节点"两个反样本，
+//! 防止有人把 anaphase 的盲折叠偷偷加回来。
 
 use anaphase::adapters::MemoryNode;
 use anaphase::run_cycle::fold_memory_nodes;
@@ -12,21 +13,19 @@ fn node(id: &str, body: &str) -> MemoryNode {
 }
 
 #[test]
-fn a_single_oversized_memory_is_trimmed_not_dropped() {
+fn a_single_oversized_memory_is_carried_whole() {
     let long = "甲".repeat(900);
     let folded = fold_memory_nodes(&[node("a", &long)], 200);
-    assert!(folded.chars().count() <= 200, "单条过大也必须 ≤ 预算（含标记）：{}", folded.chars().count());
-    assert!(folded.contains("folded:"), "被裁剪必须出声");
-    assert!(folded.starts_with('甲'), "必须给出前缀，不能一条都没有");
+    assert_eq!(folded, long, "单条 900 字在 200 预算下也必须整条带出");
+    assert!(!folded.contains("folded:"), "anaphase 不再写折叠标记");
 }
 
 #[test]
-fn whole_memories_are_kept_so_no_sentence_is_cut() {
-    // 每条 = "第i条" + 55 个乙 = 58 字；4 条 + 3 个分隔(5) = 247 > 200 ⇒ 只能装 3 条（184）
+fn whole_memories_are_all_kept_when_the_old_budget_would_have_dropped_one() {
+    // 每条 = "第i条" + 55 个乙 = 58 字；旧实现在 200 预算下只装 3 条（184）；现在 4 条全保留。
     let nodes: Vec<_> = (0..4).map(|i| node(&format!("n{i}"), &format!("第{i}条{}", "乙".repeat(55)))).collect();
     let folded = fold_memory_nodes(&nodes, 200);
-    assert!(folded.chars().count() <= 200, "多节点也必须 ≤ 预算");
-    assert!(folded.contains("第2条"), "前三条必须都在（整条保留）");
-    assert!(!folded.contains("第3条"), "装不下的一条**整条不装**，不出现半句");
-    assert!(folded.contains("folded:"), "少装了必须出声");
+    assert!(folded.chars().count() > 200, "旧预算 200 不再裁 anaphase 的折叠结果");
+    assert!(folded.contains("第0条") && folded.contains("第3条"), "四条都必须整条保留");
+    assert!(!folded.contains("folded:"), "anaphase 不再写折叠标记");
 }
