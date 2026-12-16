@@ -79,3 +79,10 @@
   `verdict=Met`、`success=true`**（约 92s；`qwen2-slice` aligned，指针移动）。
 - 仍是“给出步骤”的半自主，不是 Helix 自己决定话题/阈值；但本地 27B 比 3B 明显强。
   实测教训：已把“每个调用的 args 必须带 card”加进系统工具描述。
+
+### 多调用提示词复核（02:37 CST）
+
+- 系统提示加 card 硬要求后，不提醒 card 的 prompt 已能让 27B 成功 add_lode（card 修复生效）。
+- 系统提示加“calls 数组可放多个调用；下一步已确定就一次发出”后，Qwen 27B
+  仍只发第一步（1 个 tool call，`success=true` 但目标未完成）。
+  ⇒ 提示词不够；**引擎级自动接续尚未实现**。

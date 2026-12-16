@@ -1423,7 +1423,7 @@ vendor. If you do not know something, say so honestly.",
                         }
                         parts.push(format!(
                             "[tools available — use them before guessing; 0-token tools first, then few-token, then big LLM]\n{}\n\
-When you need a tool, end your reply with ONLY: {{\"calls\":[{{\"tool\":\"NAME\",\"args\":{{...}},\"expect\":\"ok\"}}]}} — no markdown, no prose.",
+When you need a tool, end your reply with ONLY: {{\"calls\":[{{\"tool\":\"NAME\",\"args\":{{...}},\"expect\":\"ok\"}}]}} — no markdown, no prose. 一轮的 calls 数组可以放多个调用，按数组顺序执行；若下一步已确定，就一次把它们都发出，不要只发一个就停。",
                             lines.join("\n")
                         ));
                     }
