@@ -1079,9 +1079,9 @@ impl AgentLoop {
 
     /// ReAct-style caller loop (2026-12-17): after a tool batch, feed the
     /// observations back to the model and let it choose the next step. Stops
-    /// when a period made no tool call or when cycle_cap periods were used.
+    /// when a period made no tool call (no hidden turn cap; a cap is an operator brake).
     pub async fn run_cycle_continued(&mut self, input: &str) -> Result<CycleOutcome, String> { let mut out = self.run_cycle(input).await?; let mut history = self.context.evidence.iter().map(|e| format!("{} [{}]: {}", e.tool, if e.ok { "ok" } else { "error" }, e.data)).collect::<Vec<_>>().join("\n");
-        for _ in 1..self.run_config.cycle_cap { if self.context.calls.is_empty() { break; } self.session_events = None; self.context.calls.clear(); out = self.run_cycle(&format!("继续上一目标：{input}\n到目前为止的工具结果：\n{history}\n若目标尚未完成，请继续发出下一步工具调用；若已完成，请简短回答。")).await?; if !self.context.calls.is_empty() { history.push_str(&format!("\n{}", self.context.evidence.iter().map(|e| format!("{} [{}]: {}", e.tool, if e.ok { "ok" } else { "error" }, e.data)).collect::<Vec<_>>().join("\n"))); } }
+        loop { if self.context.calls.is_empty() { break; } self.session_events = None; self.context.calls.clear(); out = self.run_cycle(&format!("继续上一目标：{input}\n到目前为止的工具结果：\n{history}\n若目标尚未完成，请继续发出下一步工具调用；若已完成，请简短回答。")).await?; if !self.context.calls.is_empty() { history.push_str(&format!("\n{}", self.context.evidence.iter().map(|e| format!("{} [{}]: {}", e.tool, if e.ok { "ok" } else { "error" }, e.data)).collect::<Vec<_>>().join("\n"))); } }
         Ok(out) }
 
     /// Execute logic for current state and return transition condition

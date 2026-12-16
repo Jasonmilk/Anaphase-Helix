@@ -679,3 +679,36 @@ async fn continued_loop_feeds_tool_results_into_one_more_reasoning_round() {
     assert_eq!(continuations, 1, "one tool round → exactly one continuation reasoning call");
     assert!(agent.context.calls.is_empty(), "the closing no-tool cycle must stop the loop");
 }
+
+struct ManyRounds {
+    reasoning_calls: Arc<Mutex<usize>>,
+}
+
+#[async_trait::async_trait]
+impl ReasoningAdapter for ManyRounds {
+    async fn reason(&self, prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
+        if prompt.contains("Original question:") {
+            return Ok("step done".into());
+        }
+        let mut n = self.reasoning_calls.lock().unwrap();
+        *n += 1;
+        if *n <= 8 {
+            Ok(r#"{"calls":[{"tool":"numbers","args":{},"expect":"numbers"}],"impasse":false}"#.into())
+        } else {
+            Ok("finished".into())
+        }
+    }
+}
+
+#[tokio::test]
+async fn continued_loop_has_no_small_default_turn_cap() {
+    let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0]}"#);
+    let calls = Arc::new(Mutex::new(0));
+    let reason: Arc<dyn ReasoningAdapter> = Arc::new(ManyRounds { reasoning_calls: calls.clone() });
+    let mut agent = base_agent(reason).with_pipeline(build_pipeline(mock, 1000).await);
+
+    let out = agent.run_cycle_continued("keep going").await.unwrap();
+    assert!(out.done && !out.impasse);
+    assert!(*calls.lock().unwrap() >= 9, "the loop must outlive the old 7-period cap");
+    assert!(agent.context.calls.is_empty());
+}
