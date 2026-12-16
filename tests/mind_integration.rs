@@ -237,6 +237,43 @@ impl HelixMind for MockMind {
             traceparent: req.traceparent.clone(),
         }))
     }
+
+    // The HelixMind service gained these two read-only RPCs on 2026-12-15
+    // (G3-2). This mock predates them; stub them minimally so the test crate
+    // still compiles. The tests here exercise the older query/craft path, not
+    // assembly or arbitration.
+    async fn assemble_context(
+        &self,
+        _request: Request<anaphase::helix_mind_api::AssembleContextRequest>,
+    ) -> Result<Response<anaphase::helix_mind_api::AssembleContextResult>, Status> {
+        Ok(Response::new(
+            anaphase::helix_mind_api::AssembleContextResult {
+                stable_prefix: String::new(),
+                volatile_tail: String::new(),
+                budget_report: None,
+                dropped: vec![],
+                snapshot_coord: String::new(),
+                rule_id: String::new(),
+                traceparent: String::new(),
+                mind_llm_calls: 0,
+            },
+        ))
+    }
+
+    async fn need_arbitration(
+        &self,
+        _request: Request<anaphase::helix_mind_api::ArbitrationRequest>,
+    ) -> Result<Response<anaphase::helix_mind_api::ArbitrationResult>, Status> {
+        Ok(Response::new(
+            anaphase::helix_mind_api::ArbitrationResult {
+                decision: String::new(),
+                rule_id: String::new(),
+                snapshot_coord: String::new(),
+                unresolved_reason: "mock: no decision".into(),
+                traceparent: String::new(),
+            },
+        ))
+    }
 }
 
 /// 在随机端口启动 mock Mind server，返回 (endpoint, captured, shutdown_tx, handle)。
