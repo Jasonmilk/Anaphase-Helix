@@ -93,3 +93,11 @@
   后续 `slug`/`topic` 可原样填 handle，Mind 解析回真 slug；`card` 仍必填。
 - adapter 的 `read` JSON 加 `handles`，`apply` JSON 加 `handle`；工具描述已写明可原样填。
 - 证据与边界见 helix-mind `observations/2026-12-17/lodestone-short-handles.md`。
+
+### 真 LLM 用短引用（Agnes 2.5 flash，02:58–03:01 CST）
+
+- 免费 `agnes-2.5-flash`：`add_lode` 两个 → 返回 `@r1`/`@r2`；下一轮它把
+  `slug=@r2`、`topic=@r1` 原样填进 `absorb`、`converge`、`self_sign`、`compress`、
+  `move_pointer`、`read`，**6/6 工具结果 ok、`verdict=Met`、`success=true`**。
+- 最终 `agnes25-slice` aligned、summary `Settled.`，指针移动；证明 handle 解析在
+  真 Anaphase→Mind 链上生效。详见 short-handles 观察。
