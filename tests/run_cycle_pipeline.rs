@@ -694,7 +694,10 @@ impl ReasoningAdapter for ManyRounds {
         let mut n = self.reasoning_calls.lock().unwrap();
         *n += 1;
         if *n <= 8 {
-            Ok(r#"{"calls":[{"tool":"numbers","args":{},"expect":"numbers"}],"impasse":false}"#.into())
+            Ok(format!(
+                r#"{{"calls":[{{"tool":"numbers","args":{{"i":{}}},"expect":"numbers"}}],"impasse":false}}"#,
+                *n
+            ))
         } else {
             Ok("finished".into())
         }
@@ -712,4 +715,30 @@ async fn continued_loop_has_no_small_default_turn_cap() {
     assert!(out.done && !out.impasse);
     assert!(*calls.lock().unwrap() >= 9, "the loop must outlive the old 7-period cap");
     assert!(agent.context.calls.is_empty());
+}
+
+struct RepeatForever;
+
+#[async_trait::async_trait]
+impl ReasoningAdapter for RepeatForever {
+    async fn reason(&self, prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
+        if prompt.contains("Original question:") {
+            Ok("step done".into())
+        } else {
+            Ok(r#"{"calls":[{"tool":"numbers","args":{},"expect":"numbers"}],"impasse":false}"#.into())
+        }
+    }
+}
+
+#[tokio::test]
+async fn continued_loop_stops_on_repeated_tool_rounds_without_new_result() {
+    let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0]}"#);
+    let mut agent = base_agent(Arc::new(RepeatForever)).with_pipeline(build_pipeline(mock, 1000).await);
+    let out = agent.run_cycle_continued("keep going").await.unwrap();
+    assert!(out.impasse && !out.success, "a repeated identical round is not a success: {out:?}");
+    assert!(
+        agent.context.reasoning_output.contains("自动接续已停止"),
+        "the stop reason must be visible: {}",
+        agent.context.reasoning_output
+    );
 }
