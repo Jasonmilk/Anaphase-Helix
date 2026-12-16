@@ -62,7 +62,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 const DEFAULT_SESSION_EVENTS_LIMIT: usize = 50;
 
 /// 事实单源（K14 · 2026-12-16）：会话事件 limit 缺省值只写一处。
-const DEFAULT_SESSION_EVENTS_LIMIT: usize = 50;
 
 use axum::{
             Router,
