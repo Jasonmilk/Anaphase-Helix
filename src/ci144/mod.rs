@@ -118,6 +118,11 @@ pub struct SemanticSnapshot {
     /// SAP-xCF14 security proof (28 bytes, optional).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sap: Option<[u8; 28]>,
+    /// Bounded conversation projection supplied by the memory layer. The body
+    /// carries it opaque and unchanged; the schema lives in cellrix-protocol,
+    /// not in a second vendored conversation type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<serde_json::Value>,
 }
 
 /// A single node in the semantic tree.
@@ -366,6 +371,7 @@ pub fn project_snapshot(
         layout_overrides: None,
         pfp: None,
         sap: None,
+        conversation: None,
     }
 }
 

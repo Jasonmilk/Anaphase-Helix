@@ -106,9 +106,18 @@ fn shapes_of(src: &str) -> Result<Vec<Shape>, String> {
         while i < lines.len() && lines[i].trim() != "}" {
             let l = lines[i].trim();
             if kind == "struct" {
-                if let Some(rest) = l.strip_prefix("pub ") {
+                // P0d privatised the protocol fields on purpose; MessagePack
+                // still serialises them, so visibility is not part of the shape.
+                // Skip comments/attributes and accept both `pub x: T` and `x: T`.
+                if !l.is_empty() && !l.starts_with("//") && !l.starts_with("#[") {
+                    let rest = l.strip_prefix("pub ").unwrap_or(l);
                     if let Some((field, _)) = rest.split_once(':') {
-                        members.push(field.trim().to_string());
+                        let field = field.trim();
+                        if !field.is_empty()
+                            && field.chars().all(|c| c.is_alphanumeric() || c == '_')
+                        {
+                            members.push(field.to_string());
+                        }
                     }
                 }
             } else if !l.is_empty() && !l.starts_with("//") && !l.starts_with("#[") {
