@@ -6,7 +6,7 @@ event_rows = 8
   {"data":{"allowed_once":0,"cancelled":0,"kinds":{},"phase":"hitl","rejected":0,"unavailable":0},"job_id":"run-35718410f20c6cda","seq":7,"time":"2023-11-14T22:13:20Z","type":"check/status"}
   {"data":{"bypass":null,"chars":29,"model":null,"text":"（这轮我只发出了工具请求，没有实际执行；换个说法我再试。）"},"job_id":"run-35718410f20c6cda","seq":5,"time":"2023-11-14T22:13:20Z","type":"assistant/reply"}
   {"data":{"bypass":null,"done":true,"impasse":false,"model":null,"reply":"（这轮我只发出了工具请求，没有实际执行；换个说法我再试。）","success":true,"verdict":null},"job_id":"run-35718410f20c6cda","seq":6,"time":"2023-11-14T22:13:20Z","type":"turn/end"}
-  {"data":{"chars":800,"injected_chars":0,"nodes":0},"job_id":"run-35718410f20c6cda","seq":2,"time":"2023-11-14T22:13:20Z","type":"context/inject"}
+  {"data":{"chars":800,"fold_report":{"injected_chars":0,"reason":"mind_unavailable","source":"anaphase_degrade"},"injected_chars":0,"nodes":0},"job_id":"run-35718410f20c6cda","seq":2,"time":"2023-11-14T22:13:20Z","type":"context/inject"}
   {"data":{"empty":false,"text":"planned calls: numbers"},"job_id":"run-35718410f20c6cda","seq":4,"time":"2023-11-14T22:13:20Z","type":"assistant/attempt"}
   {"data":{"text":""},"job_id":"run-35718410f20c6cda","seq":3,"time":"2023-11-14T22:13:20Z","type":"assistant/think"}
   {"data":{"text":"用计算器算 7 的 9 次方"},"job_id":"run-35718410f20c6cda","seq":1,"time":"2023-11-14T22:13:20Z","type":"user/message"}
