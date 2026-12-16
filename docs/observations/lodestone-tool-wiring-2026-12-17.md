@@ -69,3 +69,13 @@
 - 但只给目标的多步自由计划：第一轮只 `add_lode` 一个话题；说“继续”后只调了 `list`，
   未完成整链。`success=true` 仍只代表该轮工具执行通过，不代表目标完成。
   详见 helix-mind `observations/2026-12-17/live-lodestone-turn.md`。
+
+### 本地 Qwen3.8-27B 复核（同日 02:22–02:27 CST）
+
+- llama-swap 现有没有 35B-a3b；用本地 `qwen3.8-27b`（thinking disabled）。
+- 只给目标时它漏了 `card` 字段（工具报 `card is empty`），纠正后 2 个 add_lode 成功；
+  “继续剩余步骤”一轮发出 6 个调用（absorb→converge→self_sign→compress→move_pointer→read），
+  all ok、`Met`；再开新卡并写明“每个 args 必须带 card”+步骤，**一轮 8 个调用全部成功，
+  `verdict=Met`、`success=true`**（约 92s；`qwen2-slice` aligned，指针移动）。
+- 仍是“给出步骤”的半自主，不是 Helix 自己决定话题/阈值；但本地 27B 比 3B 明显强。
+  实测教训：已把“每个调用的 args 必须带 card”加进系统工具描述。
