@@ -86,3 +86,10 @@
 - 系统提示加“calls 数组可放多个调用；下一步已确定就一次发出”后，Qwen 27B
   仍只发第一步（1 个 tool call，`success=true` 但目标未完成）。
   ⇒ 提示词不够；**引擎级自动接续尚未实现**。
+
+### 短引用（short handles，owner 2026-12-17 想法）
+
+- lode 的 Mind 侧别名：`@r1`…；`add_lode`/`read lodes` 返回 `handle(s)`，
+  后续 `slug`/`topic` 可原样填 handle，Mind 解析回真 slug；`card` 仍必填。
+- adapter 的 `read` JSON 加 `handles`，`apply` JSON 加 `handle`；工具描述已写明可原样填。
+- 证据与边界见 helix-mind `observations/2026-12-17/lodestone-short-handles.md`。

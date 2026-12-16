@@ -296,6 +296,7 @@ impl HelixMind for MockMind {
                 text: format!("mock {} {}", req.depth, req.card),
                 diagnostics: vec!["mock diag".into()],
                 slugs: vec!["slice-a".into()],
+                handles: vec!["@r9".into()],
             },
         ))
     }
@@ -313,6 +314,7 @@ impl HelixMind for MockMind {
                 diagnostics: vec![],
                 event_seq: 7,
                 slug: req.slug.clone(),
+                handle: "@r9".into(),
             },
         ))
     }
@@ -701,6 +703,7 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
     assert_eq!(read["ok"], true);
     assert_eq!(read["diagnostics"], serde_json::json!(["mock diag"]));
     assert_eq!(read["slugs"], serde_json::json!(["slice-a"]));
+    assert_eq!(read["handles"], serde_json::json!(["@r9"]));
 
     let applied = adapter
         .lodestone(&serde_json::json!({
@@ -713,5 +716,6 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
     assert_eq!(applied["text"], "body");
     assert_eq!(applied["event_seq"], 7);
     assert_eq!(applied["slug"], "片A");
+    assert_eq!(applied["handle"], "@r9");
     assert!(adapter.lodestone(&serde_json::json!({"op": "nope"})).await.is_err());
 }
