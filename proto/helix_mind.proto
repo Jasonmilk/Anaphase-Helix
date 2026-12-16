@@ -364,6 +364,7 @@ message LodestoneReadRequest {
 message LodestoneReadResult {
   string text = 1;
   repeated string diagnostics = 2;
+  repeated string slugs = 3;
 }
 message LodestoneApplyRequest {
   string card = 1;
@@ -381,4 +382,5 @@ message LodestoneApplyResult {
   string audit = 3;
   repeated string diagnostics = 4;
   uint64 event_seq = 5;
+  string slug = 6;
 }

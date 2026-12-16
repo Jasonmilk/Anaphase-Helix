@@ -295,6 +295,7 @@ impl HelixMind for MockMind {
             anaphase::helix_mind_api::LodestoneReadResult {
                 text: format!("mock {} {}", req.depth, req.card),
                 diagnostics: vec!["mock diag".into()],
+                slugs: vec!["slice-a".into()],
             },
         ))
     }
@@ -311,6 +312,7 @@ impl HelixMind for MockMind {
                 audit: format!("{}:{}:{}", req.card, req.op, req.slug),
                 diagnostics: vec![],
                 event_seq: 7,
+                slug: req.slug.clone(),
             },
         ))
     }
@@ -696,6 +698,7 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
         .unwrap();
     assert_eq!(read["text"], "mock lode sessions/test.md");
     assert_eq!(read["diagnostics"], serde_json::json!(["mock diag"]));
+    assert_eq!(read["slugs"], serde_json::json!(["slice-a"]));
 
     let applied = adapter
         .lodestone(&serde_json::json!({
@@ -707,5 +710,6 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
     assert_eq!(applied["audit"], "sessions/test.md:self_sign:片A");
     assert_eq!(applied["text"], "body");
     assert_eq!(applied["event_seq"], 7);
+    assert_eq!(applied["slug"], "片A");
     assert!(adapter.lodestone(&serde_json::json!({"op": "nope"})).await.is_err());
 }

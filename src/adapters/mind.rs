@@ -292,8 +292,8 @@ impl MemoryAdapter for GrpcMindAdapter {
         let op = args.get("op").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
         match op.as_str() {
             "list" => Ok(serde_json::json!({ "cards": c.lodestone_list(tonic::Request::new(LodestoneListRequest {})).await.map_err(|e| e.to_string())?.into_inner().cards })),
-            "read" => { let r = c.lodestone_read(tonic::Request::new(LodestoneReadRequest { card: s("card"), depth: s("depth"), slug: s("slug"), anchor: s("anchor") })).await.map_err(|e| e.to_string())?.into_inner(); Ok(serde_json::json!({ "text": r.text, "diagnostics": r.diagnostics })) }
-            "add_lode" | "absorb" | "converge" | "self_sign" | "compress" | "move_pointer" => { let r = c.lodestone_apply(tonic::Request::new(LodestoneApplyRequest { card: s("card"), op: op.clone(), slug: s("slug"), title: s("title"), text: s("text"), topic: s("topic"), signer: s("signer"), reason: s("reason") })).await.map_err(|e| e.to_string())?.into_inner(); Ok(serde_json::json!({ "ok": r.ok, "text": r.text, "audit": r.audit, "diagnostics": r.diagnostics, "event_seq": r.event_seq })) }
+            "read" => { let r = c.lodestone_read(tonic::Request::new(LodestoneReadRequest { card: s("card"), depth: s("depth"), slug: s("slug"), anchor: s("anchor") })).await.map_err(|e| e.to_string())?.into_inner(); Ok(serde_json::json!({ "text": r.text, "diagnostics": r.diagnostics, "slugs": r.slugs })) }
+            "add_lode" | "absorb" | "converge" | "self_sign" | "compress" | "move_pointer" => { let r = c.lodestone_apply(tonic::Request::new(LodestoneApplyRequest { card: s("card"), op: op.clone(), slug: s("slug"), title: s("title"), text: s("text"), topic: s("topic"), signer: s("signer"), reason: s("reason") })).await.map_err(|e| e.to_string())?.into_inner(); Ok(serde_json::json!({ "ok": r.ok, "text": r.text, "audit": r.audit, "diagnostics": r.diagnostics, "event_seq": r.event_seq, "slug": r.slug })) }
             other => Err(format!("lodestone: unknown op: {other}")),
         }
     }

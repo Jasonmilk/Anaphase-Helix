@@ -10,7 +10,7 @@
   `LodestoneList/Read/Apply`（字段号相同）。
 - `src/adapters/mod.rs`：`MemoryAdapter::lodestone(args)` 默认 = unavailable；
   `GrpcMindAdapter` 实现：`op=list|read|add_lode|absorb|converge|self_sign|compress|move_pointer`
-  映射到三个 RPC，返回 JSON（text / audit / diagnostics / event_seq / cards）。
+  映射到三个 RPC，返回 JSON（text / audit / diagnostics / event_seq / cards / slug / slugs）。
 - `src/pipeline/mod.rs`：`Pipeline.lodestone: Option<Arc<dyn MemoryAdapter>>`；
   `execute_calls` 的 `call.tool == "lodestone"` 在进 tentacle 之前走 MemoryAdapter，
   结果/错误都写入普通 `EvidenceRecord`（tool=`lodestone`），错误是 `ok=false` 的证据，
@@ -30,7 +30,7 @@
   （120 列只是 advisory）；**没有改 baseline/seed/fix_window**。
   数字：`src/adapters/mind.rs` 428/428，`src/pipeline/mod.rs` 404/404，
   `src/adapters/mod.rs` 209/210。
-- 尚未在真实运行中的 Mind + Tentacle 上跑一条完整真实链；上面是 mock/单元证据。
+- 上面是 mock/单元证据；真实 Mind gRPC 链见同日追加；**真实 LLM 回合仍未跑**。
 
 ## 边界（还没做）
 
@@ -38,3 +38,14 @@
 - 阈值计数/提示；人类补签 action path；跨会话 library/index；长期主题卡目录。
 - 模型只会在 tentacle 工具表非空的 harness 拼装里看见 `lodestone` 描述（与
   `memory_when` 同一位置）；纯无 tentacle 的 drive 模式不暴露它。
+
+## 同日追加：可用的 slug / slugs 与真 gRPC 链
+
+- `LodestoneApplyResult.slug = 6`：`add_lode` 返回解析出的 slug，模型不必从 audit 猜。
+  `LodestoneReadResult.slugs = 3`：`depth=lodes` 时与文字同序，供下一步读 `lode`/`body`。
+  proto / GrpcMindAdapter / mock 测试已同步。
+- `helix-mind` 的新 `lodestone_grpc_chain` 测试起真实 HelixMindServer + 生成的客户端，
+  经 gRPC 跑通完整链：add_lode → read lodes → absorb → converge → self_sign →
+  compress → move_pointer → read lode/body，并核对 journal/pointers。**1 passed**。
+- 仍未跑的是 **真实 LLM 回合**（Helix 自己决定调用）；已有的是真实 Mind gRPC 链 +
+  anaphase 适配器/builtin 的 mock 测试。
