@@ -782,7 +782,7 @@ struct ConversationMemory {
 #[async_trait::async_trait]
 impl MemoryAdapter for ConversationMemory {
     async fn query(&self, _query: &str, _include_recessive: bool) -> Result<QueryResult, String> {
-        Ok(QueryResult { nodes: vec![], impasse_level: 0, suggested_actions: vec![], provenance: None })
+        Ok(QueryResult { nodes: vec![], impasse_level: 2, suggested_actions: vec![], provenance: Some(MindProvenance { suggested_mode: "Skilled".into(), effective_mode: "Anchor".into(), negotiation: "mock".into() }) })
     }
 
     async fn remember(&self, _content: &str, _parent_ids: &[String]) -> Result<String, String> {
@@ -831,6 +831,7 @@ async fn completed_turn_is_recorded_as_conversation_tail() {
     agent.memory = memory.clone();
     let dir = std::env::temp_dir().join(format!("anaphase_conversation_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
+    let event_dir = dir.clone();
     agent.session_events_dir = Some(dir);
 
     agent.run_cycle_continued("hi").await.unwrap();
@@ -840,6 +841,15 @@ async fn completed_turn_is_recorded_as_conversation_tail() {
     assert_eq!(appended[0].2[0], ("driver".to_string(), "hi".to_string()));
     assert_eq!(appended[0].2[1], ("helix".to_string(), "hello from helix".to_string()));
     assert_eq!(agent.context.conversation.as_ref().unwrap()["as_of_seq"], 1);
+    assert_eq!(agent.context.memory_impasse_level, 2);
+    assert_eq!(agent.context.memory_provenance.as_ref().unwrap().effective_mode, "Anchor");
+    let events: String = std::fs::read_dir(&event_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .collect();
+    assert!(events.contains("\"memory_impasse_level\":2"), "{events}");
+    assert!(events.contains("\"memory_effective_mode\":\"Anchor\""), "{events}");
 }
 
 #[tokio::test]

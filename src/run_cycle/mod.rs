@@ -341,7 +341,7 @@ fn remember_parents(context: &AgentContext) -> Vec<String> {
 /// Context data flowing through the cognitive cycle
 #[derive(Debug, Clone, Default)]
 pub struct AgentContext {
-    pub user_input: String, pub conversation: Option<serde_json::Value>, pub conversation_turn_key: Option<String>,
+    pub user_input: String, pub conversation: Option<serde_json::Value>, pub conversation_turn_key: Option<String>, pub memory_impasse_level: u8, pub memory_provenance: Option<crate::adapters::MindProvenance>,
     /// THE DECLARATION, BESIDE THE EFFECTIVE VALUE (Cellrix:ADR-0048 §346.3 ③). `AgentLoop.mode` is what the cycle
     /// RUNS with (it must hold some value to run); this is what the config DECLARED — and it stays `None`
     /// when the config said nothing, so the event payload can carry an ABSENCE instead of a default posing as
@@ -461,8 +461,8 @@ impl AgentLoop {
     }
 
     fn memory_choice_detail(&self) -> Option<serde_json::Value> {
-        if self.context.memory_nodes.is_empty() { return None; }
-        Some(Self::choice_detail(&self.context.memory_nodes))
+        if self.context.memory_nodes.is_empty() && self.context.memory_provenance.is_none() && self.context.memory_impasse_level == 0 { return None; }
+        let mut v = Self::choice_detail(&self.context.memory_nodes); v["memory_impasse_level"] = serde_json::json!(self.context.memory_impasse_level); if let Some(p) = &self.context.memory_provenance { v["memory_effective_mode"] = serde_json::json!(p.effective_mode); v["memory_suggested_mode"] = serde_json::json!(p.suggested_mode); } Some(v)
     }
 
     /// Create a new cognitive loop engine with Noop adapters as default
