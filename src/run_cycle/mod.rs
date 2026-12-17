@@ -341,7 +341,7 @@ fn remember_parents(context: &AgentContext) -> Vec<String> {
 /// Context data flowing through the cognitive cycle
 #[derive(Debug, Clone, Default)]
 pub struct AgentContext {
-    pub user_input: String, pub conversation: Option<serde_json::Value>,
+    pub user_input: String, pub conversation: Option<serde_json::Value>, pub conversation_turn_key: Option<String>,
     /// THE DECLARATION, BESIDE THE EFFECTIVE VALUE (Cellrix:ADR-0048 §346.3 ③). `AgentLoop.mode` is what the cycle
     /// RUNS with (it must hold some value to run); this is what the config DECLARED — and it stays `None`
     /// when the config said nothing, so the event payload can carry an ABSENCE instead of a default posing as

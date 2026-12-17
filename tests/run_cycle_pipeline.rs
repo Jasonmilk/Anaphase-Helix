@@ -838,3 +838,18 @@ async fn completed_turn_is_recorded_as_conversation_tail() {
     assert_eq!(appended[0].2[1], ("helix".to_string(), "hello from helix".to_string()));
     assert_eq!(agent.context.conversation.as_ref().unwrap()["as_of_seq"], 1);
 }
+
+#[tokio::test]
+async fn client_turn_key_overrides_period_id_for_conversation_append() {
+    let memory = Arc::new(ConversationMemory::default());
+    let mut agent = base_agent(Arc::new(FinalOnly));
+    agent.memory = memory.clone();
+    let dir = std::env::temp_dir().join(format!("anaphase_conversation_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    agent.session_events_dir = Some(dir);
+    agent.context.conversation_turn_key = Some("client-turn-1".into());
+
+    agent.run_cycle_continued("hi").await.unwrap();
+    let appended = memory.appended.lock().unwrap();
+    assert_eq!(appended[0].1, "client-turn-1");
+}

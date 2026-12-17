@@ -25,6 +25,7 @@ pub(super) async fn record_conversation_turn(agent: &mut AgentLoop, input: &str)
     let rows = crate::session_events::list_periods(std::path::Path::new(&dir), usize::MAX).unwrap_or_default();
     let conversation_id = rows.iter().find(|r| r.period_id == period_id).and_then(|r| r.conversation_id.clone()).unwrap_or_else(|| period_id.clone());
     let entries = vec![("driver".to_string(), input.to_string()), ("helix".to_string(), crate::contract::answer_text(&agent.context.reasoning_output))];
-    if agent.memory.conversation_append(&conversation_id, &period_id, &entries).await.is_err() { return; }
+    let turn_key = agent.context.conversation_turn_key.clone().filter(|k| !k.trim().is_empty()).unwrap_or_else(|| period_id.clone());
+    if agent.memory.conversation_append(&conversation_id, &turn_key, &entries).await.is_err() { return; }
     if let Ok(tail) = agent.memory.conversation_tail(&conversation_id, 50).await { agent.context.conversation = Some(tail); }
 }

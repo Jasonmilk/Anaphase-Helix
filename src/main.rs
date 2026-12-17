@@ -573,7 +573,7 @@ use axum::{
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("")
                         .contains("text/event-stream");
-                    let mut built = build_agent(&cfg).await;
+                    let mut built = build_agent(&cfg).await; if let Some(tk) = body.get("turn_key").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) { built.agent.context.conversation_turn_key = Some(tk.to_string()); }
                     // Explicit continuation (ADR-0026): `job_id` names a
                     // previous experience; its last round is injected as
                     // true history so the new period continues the
