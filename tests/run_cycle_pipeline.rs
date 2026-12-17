@@ -742,3 +742,33 @@ async fn continued_loop_stops_on_repeated_tool_rounds_without_new_result() {
         agent.context.reasoning_output
     );
 }
+
+struct Alternating {
+    n: Arc<Mutex<usize>>,
+}
+
+#[async_trait::async_trait]
+impl ReasoningAdapter for Alternating {
+    async fn reason(&self, prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
+        if prompt.contains("Original question:") {
+            return Ok("step done".into());
+        }
+        let mut n = self.n.lock().unwrap();
+        *n += 1;
+        let key = if *n % 2 == 1 { "a" } else { "b" };
+        Ok(format!(
+            r#"{{"calls":[{{"tool":"numbers","args":{{"{key}":1}},"expect":"numbers"}}],"impasse":false}}"#
+        ))
+    }
+}
+
+#[tokio::test]
+async fn continued_loop_stops_on_a_b_a_cycle_too() {
+    let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0]}"#);
+    let n = Arc::new(Mutex::new(0));
+    let reason: Arc<dyn ReasoningAdapter> = Arc::new(Alternating { n: n.clone() });
+    let mut agent = base_agent(reason).with_pipeline(build_pipeline(mock, 1000).await);
+    let out = agent.run_cycle_continued("keep going").await.unwrap();
+    assert!(out.impasse && !out.success, "A→B→A repeats an already seen signature");
+    assert_eq!(*n.lock().unwrap(), 3, "it stopped on the second A, not after a turn cap");
+}
