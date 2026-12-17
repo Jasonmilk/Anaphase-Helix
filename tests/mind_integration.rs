@@ -319,6 +319,20 @@ impl HelixMind for MockMind {
             },
         ))
     }
+
+    async fn conversation_append(
+        &self,
+        _request: Request<anaphase::helix_mind_api::ConversationAppendRequest>,
+    ) -> Result<Response<anaphase::helix_mind_api::ConversationAppendResult>, Status> {
+        Err(Status::unimplemented("mock: conversation append not wired"))
+    }
+
+    async fn conversation_tail(
+        &self,
+        _request: Request<anaphase::helix_mind_api::ConversationTailRequest>,
+    ) -> Result<Response<anaphase::helix_mind_api::ConversationTailResult>, Status> {
+        Err(Status::unimplemented("mock: conversation tail not wired"))
+    }
 }
 
 /// 在随机端口启动 mock Mind server，返回 (endpoint, captured, shutdown_tx, handle)。

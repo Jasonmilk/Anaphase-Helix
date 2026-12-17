@@ -349,6 +349,8 @@ service HelixMind {
   rpc LodestoneList(LodestoneListRequest) returns (LodestoneListResult); // 2026-12-17
   rpc LodestoneRead(LodestoneReadRequest) returns (LodestoneReadResult);
   rpc LodestoneApply(LodestoneApplyRequest) returns (LodestoneApplyResult);
+  rpc ConversationAppend(ConversationAppendRequest) returns (ConversationAppendResult); // 2026-12-17
+  rpc ConversationTail(ConversationTailRequest) returns (ConversationTailResult);
 }
 
 // ---------- Lodestone cards (minimal tool contract, 2026-12-17) ----------
@@ -386,4 +388,30 @@ message LodestoneApplyResult {
   string slug = 6;
   string handle = 7;
   uint64 accepted_revisions = 8;
+}
+
+// ---------- Conversation record (writer A, 2026-12-17) ----------
+// Mind owns it; anaphase carries the tail. NOT model context.
+message ConversationEntry {
+  uint64 seq = 1;
+  string role = 2;
+  string text = 3;
+}
+message ConversationAppendRequest {
+  string conversation_id = 1;
+  string turn_key = 2;
+  repeated ConversationEntry entries = 3;
+}
+message ConversationAppendResult {
+  uint64 as_of_seq = 1;
+  repeated ConversationEntry entries = 2;
+}
+message ConversationTailRequest {
+  string conversation_id = 1;
+  uint32 limit = 2;
+}
+message ConversationTailResult {
+  repeated ConversationEntry entries = 1;
+  uint64 as_of_seq = 2;
+  bool has_more = 3;
 }
