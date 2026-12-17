@@ -64,21 +64,11 @@ fn check_prereqs(
     mock_agent: &Path,
 ) -> Vec<Missing> {
     let mut missing = Vec::new();
-    if !tentacle.exists() {
-        missing.push(Missing { what: "Tentacle", hint: "cd helix-tentacle && cargo build" });
-    }
-    if !mind.exists() {
-        missing.push(Missing { what: "Mind", hint: "cd Helix-Mind && cargo build -p helix-mind-cli" });
-    }
-    if !anaphase.exists() {
-        missing.push(Missing { what: "Anaphase", hint: "cargo build   (in anaphase-helix)" });
-    }
-    if !cellrix_cli.exists() {
-        missing.push(Missing { what: "Cellrix cli", hint: "cd Cellrix && cargo build -p cellrix-cli" });
-    }
-    if !mock_agent.exists() {
-        missing.push(Missing { what: "mock-agent", hint: "cd Cellrix && cargo build -p mock-agent" });
-    }
+    if !tentacle.exists() { missing.push(Missing { what: "Tentacle", hint: "cd helix-tentacle && cargo build" }); }
+    if !mind.exists() { missing.push(Missing { what: "Mind", hint: "cd Helix-Mind && cargo build -p helix-mind-cli" }); }
+    if !anaphase.exists() { missing.push(Missing { what: "Anaphase", hint: "cargo build   (in anaphase-helix)" }); }
+    if !cellrix_cli.exists() { missing.push(Missing { what: "Cellrix cli", hint: "cd Cellrix && cargo build -p cellrix-cli" }); }
+    if !mock_agent.exists() { missing.push(Missing { what: "mock-agent", hint: "cd Cellrix && cargo build -p mock-agent" }); }
     missing
 }
 
@@ -125,7 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // -- welcome ----------------------------------------------------------
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     println!("  Helix 后端引导 (up)");
-    println!("  一条命令拉起确定性执行链: Tentacle → Anaphase → 驾驶舱");
+    println!("  一条命令拉起确定性执行链: Tentacle → Tuck → Mind → Anaphase → 驾驶舱");
     println!("  之后只需做选择题，不需要记任何命令");
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
 
@@ -148,6 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let anaphase_bin = cwd.join("target/debug/anaphase");
     let cellrix_cli = workspace_root.join("Cellrix/target/debug/cellrix-cli");
     let mock_agent = workspace_root.join("Cellrix/target/debug/mock-agent");
+    let tuck_bin = std::env::var("HELIX_TUCK").ok().filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| workspace_root.join("Tuck/target/debug/tuck")); let tuck_cfg = std::env::var("HELIX_TUCK_CONFIG").ok().filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| workspace_root.join("Tuck/config.toml"));
 
     // 3. Derive Tentacle gRPC port: from the configured endpoint URL, else
     //    the documented protocol default. Endpoint is the source of truth
@@ -158,7 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|p| p.trim_end_matches('/').parse::<u16>().ok())
         .or_else(|| std::env::var("HELIX_TENTACLE_PORT").ok().and_then(|v| v.parse().ok()))
         .unwrap_or(TENTACLE_GRPC_DEFAULT_PORT);
-    let snapshot_port = anaphase_cfg.cap_http_port;
+    let snapshot_port = anaphase_cfg.cap_http_port; let tuck_ep = anaphase_cfg.tuck_endpoint.as_deref().filter(|e| !e.trim().is_empty()); let tuck_port = tuck_ep.and_then(|e| e.rsplit(':').next()).and_then(|p| p.trim_end_matches('/').parse::<u16>().ok()).unwrap_or(60052);
 
     // 3b. Derive Mind config + port. A configured Helix-Mind/config.toml
     //      wins; otherwise `up` writes a minimal default once into
@@ -220,6 +211,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         println!("  [warn] Tentacle 未找到 → Anaphase 离线执行（Noop）");
     }
+
+    // 5a. Tuck gate. If config names tuck_endpoint, an unreachable Tuck makes
+    // `run_cycle_gated` refuse every send (fail-closed): no event, no reply.
+    // Start it here so one command gives a usable chat; unconfigured ⇒ no gate.
+    let mut tuck: Option<Child> = None;
+    if let Some(_) = tuck_ep { if TcpStream::connect(("127.0.0.1", tuck_port)).is_ok() { println!("  [ok] Tuck gate 已在运行: :{tuck_port}"); } else if tuck_bin.exists() && tuck_cfg.exists() { tuck = Some(Command::new(&tuck_bin).arg("-c").arg(&tuck_cfg).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?); wait_for_port(tuck_port, "tuck gate")?; println!("  [ok] Tuck gate 就绪: :{tuck_port}"); } else { println!("  [✗] 配置了 tuck_endpoint :{tuck_port}，但 Tuck 不可用（{}）或配置缺失（{}）", tuck_bin.display(), tuck_cfg.display()); println!("      Tuck 是 fail-closed gate：不启动它，发送会被拒。构建 Tuck，或从 config 删除 tuck_endpoint（= 明确 ungoverned）后再运行。"); return Ok(()); } }
 
     // 5b. Start Mind (fail-open: missing binary/config -> no subconscious,
     //      warn — Anaphase still runs; Mind is an enhancement, never a
@@ -284,26 +281,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wait_for_port(snapshot_port, "anaphase snapshot")?;
     println!("  [ok] Anaphase 就绪: snapshot :{snapshot_port}（模式: {}）", anaphase::session_events::mode_wire_opt(anaphase_cfg.run_cycle.mode).unwrap_or("undeclared"));
 
-    // 7b. Web panel (cellrix-web, fail-open: missing binary or busy port ->
-    //      warn, the stack still runs — the web is a window, not a wall).
+    // 7b. WebUI = `cellrix-cli serve`（与 TUI 同一个动作桥；自己持有长连接 anaphase）。
+    // 2026-12-18：旧 cellrix-web 不是这条发送链，up 以前拉错面板 ⇒ 页面拿不到可发的话。
     let web_port = std::env::var("WEB_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(WEB_PORT_DEFAULT);
-    let web_bin = workspace_root.join("Cellrix/target/debug/cellrix-web");
-    if web_bin.exists() {
-        match Command::new(&web_bin)
-            .args(["--anaphase-endpoint", &format!("http://127.0.0.1:{snapshot_port}"), "--port", &web_port.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(_) => match wait_for_port(web_port, "cellrix web") {
-                Ok(()) => println!("  [ok] WebUI 就绪: http://127.0.0.1:{web_port}（白盒面板）"),
+    let mut web: Option<Child> = None;
+    if cellrix_cli.exists() {
+        match Command::new(&cellrix_cli).args(["serve", "--mode", "stdio", "--exec"]).arg(&anaphase_bin).args(["--bind", &format!("127.0.0.1:{web_port}")]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(child) => { web = Some(child); match wait_for_port(web_port, "cellrix web") {
+                Ok(()) => println!("  [ok] WebUI 就绪: http://127.0.0.1:{web_port}（界面·半成品）"),
                 Err(e) => println!("  [warn] WebUI 端口 :{web_port} 未就绪（{e}；栈照常运行）"),
-            },
+            } },
             Err(e) => println!("  [warn] WebUI 启动失败: {e}（栈照常运行）"),
         }
-    } else {
-        println!("  [warn] cellrix-web 未找到 → WebUI 跳过（cd Cellrix && cargo build -p cellrix-web）");
-    }
+    } else { println!("  [warn] cellrix-cli 未找到 → WebUI 跳过（cd Cellrix && cargo build -p cellrix-cli）"); }
 
     // 8. Interactive menu (G-6) when stdin is a terminal; otherwise hold.
     let tty = std::io::stdin().is_terminal();
@@ -325,6 +315,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 9. Down: drop children in reverse order.
     drop(anaphase);
+    if let Some(mut t) = tuck { let _ = t.kill(); }
+    if let Some(mut t) = web { let _ = t.kill(); }
     if let Some(mut t) = tentacle {
         let _ = t.kill();
     }
