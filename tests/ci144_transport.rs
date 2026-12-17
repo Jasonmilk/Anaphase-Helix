@@ -115,7 +115,13 @@ fn projection_maps_mode_state_and_metrics() {
         .find(|n| n.id == "cognitive-loop")
         .expect("state tree node present");
     assert!(tree.content.as_str().unwrap().contains("Perception"));
-    assert!(proj.active_focus.is_some());
+    assert!(
+        proj.active_focus.as_deref().map_or(true, |id| {
+            proj.semantic_tree.iter().any(|n| n.id == id)
+        }),
+        "active_focus 若声明，必须是当前语义树里的节点 id；不得引用已删除的 status-action：{:?}",
+        proj.active_focus
+    );
 }
 
 // ---------------------------------------------------------------------------

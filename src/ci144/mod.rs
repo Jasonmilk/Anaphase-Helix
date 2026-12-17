@@ -362,12 +362,12 @@ pub fn project_snapshot(
          * 它们本来是 4 个 Metrics 节点绑定同一槽位，把底部整条拿走；而"哪些组件在"已经由
          * TUI 的状态栏（健康探针）显示 ⇒ 同一事实不再两处占位。 */
         .collect(),
-        /* 2026-12-03（件丁·格 A）：`active_focus` 是 **hash 域内的事实字段**
-         * （`Cellrix/docs/hash-domain.md:12`），值域必须是**节点 id**，不是状态串 ——
-         * 把状态串写进来，等于把一个域塞两种东西，而消费侧（焦点链）永远匹配不上。
-         * 状态信息已由 `status: mode_str` 与 Status 节点承载 ⇒ 这里改为**推荐焦点节点 id**
-         * （"推荐"不是"强制"：人可 Tab 走开，Enter 仍须人按）。 */
-        active_focus: Some("status-action".to_string()),
+        /* 2026-12-03（件丁·格 A）：`active_focus` 的**节点 id**契约：
+         * 值域必须是当前语义树里的 id；`status-action` 已于 2026-12-11 删除，
+         * 旧值会使 TUI 首帧的 `pending_chat` 分支误以为 agent 已声明焦点，
+         * 从而不置 `input_action`（用户输入无反应）。**没有推荐焦点时写 None**，
+         * 让 TUI 按既有首帧规则自动打开 `needs_input` 的聊天输入。 */
+        active_focus: None,
         layout_overrides: None,
         pfp: None,
         sap: None,
