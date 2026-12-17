@@ -1242,8 +1242,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                 let guard = act.try_lock();
                 match guard {
                     Ok(mut a) => {
-                        let cap = a.run_config.cycle_cap;
-                        let mut completed = false;
+                        let cap = a.run_config.cycle_cap; if a.context.period_id.is_some() { a.context.resume_period = a.context.period_id.clone(); a.session_events = None; } let mut completed = false;
                         for _ in 0..cap {
                             match a.run_cycle_gated(&message, &gate_cfg).await {
                                 Ok(out) if out.done => {
