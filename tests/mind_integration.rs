@@ -356,6 +356,16 @@ impl HelixMind for MockMind {
             has_more: true,
         }))
     }
+
+    async fn conversation_card(
+        &self,
+        _request: Request<anaphase::helix_mind_api::ConversationCardRequest>,
+    ) -> Result<Response<anaphase::helix_mind_api::ConversationCardResult>, Status> {
+        Ok(Response::new(anaphase::helix_mind_api::ConversationCardResult {
+            found: true,
+            card: "sessions/abc.md".into(),
+        }))
+    }
 }
 
 /// 在随机端口启动 mock Mind server，返回 (endpoint, captured, shutdown_tx, handle)。
@@ -768,6 +778,7 @@ async fn conversation_adapter_maps_append_and_tail() {
             "run-abc-p1",
             "turn-1",
             &[("driver".to_string(), "hello".to_string()), ("helix".to_string(), "hi".to_string())],
+            Some("sessions/abc.md"),
         )
         .await
         .unwrap();
@@ -777,4 +788,5 @@ async fn conversation_adapter_maps_append_and_tail() {
     assert_eq!(tail["has_more"], true);
     assert_eq!(tail["entries"][0]["role"], "helix");
     assert_eq!(tail["entries"][0]["text"], "mock tail 50");
+    assert_eq!(adapter.conversation_card("run-abc-p1").await.unwrap().as_deref(), Some("sessions/abc.md"));
 }

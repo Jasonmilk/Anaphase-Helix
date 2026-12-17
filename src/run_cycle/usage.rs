@@ -19,13 +19,16 @@ pub(super) fn emit_usage(agent: &mut AgentLoop) {
 /// Writer A (2026-12-17): record a completed interactive turn for the
 /// human-facing conversation. Mind owns the record; this caches the bounded tail.
 /// Best effort: a missing/old Mind leaves `conversation = None` (honest).
-pub(super) async fn record_conversation_turn(agent: &mut AgentLoop, input: &str) {
+pub(super) fn note_lodestone_cards(agent: &AgentLoop, cards: &mut std::collections::BTreeSet<String>) { for c in &agent.context.calls { if c.tool == "lodestone" { if let Some(card) = c.args.get("card").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) { cards.insert(card.to_string()); } } } }
+pub(super) async fn record_conversation_turn(agent: &mut AgentLoop, input: &str, card: Option<&str>) {
     let Some(dir) = agent.session_events_dir.clone() else { return; };
     let Some(period_id) = agent.context.period_id.clone().filter(|p| crate::session_events::is_period_id(p)) else { return; };
     let rows = crate::session_events::list_periods(std::path::Path::new(&dir), usize::MAX).unwrap_or_default();
     let conversation_id = rows.iter().find(|r| r.period_id == period_id).and_then(|r| r.conversation_id.clone()).unwrap_or_else(|| period_id.clone());
     let entries = vec![("driver".to_string(), input.to_string()), ("helix".to_string(), crate::contract::answer_text(&agent.context.reasoning_output))];
     let turn_key = agent.context.conversation_turn_key.clone().filter(|k| !k.trim().is_empty()).unwrap_or_else(|| period_id.clone());
-    if agent.memory.conversation_append(&conversation_id, &turn_key, &entries).await.is_err() { return; }
+    let mut appended = agent.memory.conversation_append(&conversation_id, &turn_key, &entries, card).await;
+    if appended.is_err() && card.is_some() { appended = agent.memory.conversation_append(&conversation_id, &turn_key, &entries, None).await; }
+    if appended.is_err() { return; }
     if let Ok(tail) = agent.memory.conversation_tail(&conversation_id, 50).await { agent.context.conversation = Some(tail); }
 }

@@ -351,6 +351,7 @@ service HelixMind {
   rpc LodestoneApply(LodestoneApplyRequest) returns (LodestoneApplyResult);
   rpc ConversationAppend(ConversationAppendRequest) returns (ConversationAppendResult); // 2026-12-17
   rpc ConversationTail(ConversationTailRequest) returns (ConversationTailResult);
+  rpc ConversationCard(ConversationCardRequest) returns (ConversationCardResult); // 2026-12-17
 }
 
 // ---------- Lodestone cards (minimal tool contract, 2026-12-17) ----------
@@ -401,6 +402,7 @@ message ConversationAppendRequest {
   string conversation_id = 1;
   string turn_key = 2;
   repeated ConversationEntry entries = 3;
+  string card = 4;
 }
 message ConversationAppendResult {
   uint64 as_of_seq = 1;
@@ -415,3 +417,5 @@ message ConversationTailResult {
   uint64 as_of_seq = 2;
   bool has_more = 3;
 }
+message ConversationCardRequest { string conversation_id = 1; }
+message ConversationCardResult { bool found = 1; string card = 2; }

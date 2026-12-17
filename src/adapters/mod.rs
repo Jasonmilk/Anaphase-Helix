@@ -172,7 +172,7 @@ pub trait MemoryAdapter: Send + Sync {
     /// the conversation record. `turn_key` is the idempotency key. Returns the
     /// conversation's as_of_seq. Default = unavailable.
     /// Writer A: append + bounded tail; both default unavailable.
-    async fn conversation_append(&self, _conversation_id: &str, _turn_key: &str, _entries: &[(String, String)]) -> Result<u64, String> { Err("conversation append unavailable".to_string()) } async fn conversation_tail(&self, _conversation_id: &str, _limit: u32) -> Result<serde_json::Value, String> { Err("conversation tail unavailable".to_string()) }
+    async fn conversation_append(&self, _conversation_id: &str, _turn_key: &str, _entries: &[(String, String)], _card: Option<&str>) -> Result<u64, String> { Err("conversation append unavailable".to_string()) } async fn conversation_tail(&self, _conversation_id: &str, _limit: u32) -> Result<serde_json::Value, String> { Err("conversation tail unavailable".to_string()) } async fn conversation_card(&self, _conversation_id: &str) -> Result<Option<String>, String> { Err("conversation card unavailable".to_string()) }
 }
 
 pub struct NoopMemoryAdapter;

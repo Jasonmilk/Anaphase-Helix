@@ -776,6 +776,7 @@ async fn continued_loop_stops_on_a_b_a_cycle_too() {
 #[derive(Default)]
 struct ConversationMemory {
     appended: Mutex<Vec<(String, String, Vec<(String, String)>)>>,
+    cards: Mutex<Vec<Option<String>>>,
 }
 
 #[async_trait::async_trait]
@@ -793,7 +794,9 @@ impl MemoryAdapter for ConversationMemory {
         conversation_id: &str,
         turn_key: &str,
         entries: &[(String, String)],
+        card: Option<&str>,
     ) -> Result<u64, String> {
+        self.cards.lock().unwrap().push(card.map(str::to_string));
         self.appended.lock().unwrap().push((
             conversation_id.to_string(),
             turn_key.to_string(),
@@ -852,4 +855,37 @@ async fn client_turn_key_overrides_period_id_for_conversation_append() {
     agent.run_cycle_continued("hi").await.unwrap();
     let appended = memory.appended.lock().unwrap();
     assert_eq!(appended[0].1, "client-turn-1");
+}
+
+mod lodestone_binding {
+    use super::*;
+
+    struct OnceLodestone;
+
+    #[async_trait::async_trait]
+    impl ReasoningAdapter for OnceLodestone {
+        async fn reason(&self, prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
+            if prompt.contains("Original question:") || prompt.contains("继续上一目标") {
+                Ok("done".into())
+            } else {
+                Ok(r#"{"calls":[{"tool":"lodestone","args":{"op":"read","card":"sessions/c1.md","depth":"lodes"},"expect":"ok"}],"impasse":false}"#.into())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_using_one_card_binds_it_to_the_conversation() {
+        let memory = Arc::new(ConversationMemory::default());
+        let mut agent = base_agent(Arc::new(OnceLodestone));
+        agent.memory = memory.clone();
+        let mut pl = build_pipeline(MockTentacle::new(), 1000).await;
+        pl.lodestone = Some(memory.clone());
+        agent = agent.with_pipeline(pl);
+        let dir = std::env::temp_dir().join(format!("anaphase_bind_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        agent.session_events_dir = Some(dir);
+
+        agent.run_cycle_continued("read this card").await.unwrap();
+        assert_eq!(memory.cards.lock().unwrap()[0].as_deref(), Some("sessions/c1.md"));
+    }
 }
