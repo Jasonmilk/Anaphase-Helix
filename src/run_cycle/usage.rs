@@ -11,26 +11,20 @@
 
 use super::AgentLoop;
 
-/// Append one `assistant/usage` row for the round trip the adapter just finished
-/// (ADR-0038). Called per call, never once per period: a retried or finalized
-/// call was billed too, and dropping it would silently lose a physical fact.
-///
-/// Raw wire facts only, and nothing is written when the upstream reported no
-/// usage — an absent field stays absent rather than becoming a fabricated zero.
 pub(super) fn emit_usage(agent: &mut AgentLoop) {
-    let meta = agent.reason.last_meta();
-    let Some(usage) = meta.usage else { return };
-    let Some(ev) = agent.session_events.as_mut() else { return };
-    let ts = crate::ledger::unix_secs_to_rfc3339(agent.clock.now());
-    let _ = ev.emit(
-            &ts,
-            crate::session_events::EventType::Usage,
-            serde_json::json!({
-                "model": meta.model,
-                "prompt_tokens": usage.prompt_tokens,
-                "completion_tokens": usage.completion_tokens,
-                "cached_tokens": usage.cached_tokens,
-                "reasoning_tokens": usage.reasoning_tokens,
-            }),
-        );
+    let meta = agent.reason.last_meta(); let Some(usage) = meta.usage else { return }; let Some(ev) = agent.session_events.as_mut() else { return }; let ts = crate::ledger::unix_secs_to_rfc3339(agent.clock.now());
+    let _ = ev.emit(&ts, crate::session_events::EventType::Usage, serde_json::json!({"model": meta.model, "prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens, "cached_tokens": usage.cached_tokens, "reasoning_tokens": usage.reasoning_tokens}));
+}
+
+/// Writer A (2026-12-17): record a completed interactive turn for the
+/// human-facing conversation. Mind owns the record; this caches the bounded tail.
+/// Best effort: a missing/old Mind leaves `conversation = None` (honest).
+pub(super) async fn record_conversation_turn(agent: &mut AgentLoop, input: &str) {
+    let Some(dir) = agent.session_events_dir.clone() else { return; };
+    let Some(period_id) = agent.context.period_id.clone().filter(|p| crate::session_events::is_period_id(p)) else { return; };
+    let rows = crate::session_events::list_periods(std::path::Path::new(&dir), usize::MAX).unwrap_or_default();
+    let conversation_id = rows.iter().find(|r| r.period_id == period_id).and_then(|r| r.conversation_id.clone()).unwrap_or_else(|| period_id.clone());
+    let entries = vec![("driver".to_string(), input.to_string()), ("helix".to_string(), crate::contract::answer_text(&agent.context.reasoning_output))];
+    if agent.memory.conversation_append(&conversation_id, &period_id, &entries).await.is_err() { return; }
+    if let Ok(tail) = agent.memory.conversation_tail(&conversation_id, 50).await { agent.context.conversation = Some(tail); }
 }

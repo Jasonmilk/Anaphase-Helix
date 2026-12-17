@@ -168,6 +168,11 @@ pub trait MemoryAdapter: Send + Sync {
     /// `lodestone` builtin. The adapter owns only the transport; the Mind store
     /// owns validation, effects and the sign journal. Default = unavailable.
     async fn lodestone(&self, _args: &serde_json::Value) -> Result<serde_json::Value, String> { Err("lodestone unavailable".to_string()) }
+    /// Writer A (2026-12-17): append a completed turn's raw entries; Mind owns
+    /// the conversation record. `turn_key` is the idempotency key. Returns the
+    /// conversation's as_of_seq. Default = unavailable.
+    /// Writer A: append + bounded tail; both default unavailable.
+    async fn conversation_append(&self, _conversation_id: &str, _turn_key: &str, _entries: &[(String, String)]) -> Result<u64, String> { Err("conversation append unavailable".to_string()) } async fn conversation_tail(&self, _conversation_id: &str, _limit: u32) -> Result<serde_json::Value, String> { Err("conversation tail unavailable".to_string()) }
 }
 
 pub struct NoopMemoryAdapter;

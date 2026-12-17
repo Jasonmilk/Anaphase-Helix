@@ -1335,7 +1335,7 @@ fn agent_offline_snapshot() -> anaphase::run_cycle::AgentSnapshot {
         state: anaphase::states::HelixState::Perception,
         episode: None,
         ledger: vec![],
-        ecosystem: vec![],
+        ecosystem: vec![], conversation: None,
     }
 }
 

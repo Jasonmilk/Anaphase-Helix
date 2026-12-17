@@ -772,3 +772,69 @@ async fn continued_loop_stops_on_a_b_a_cycle_too() {
     assert!(out.impasse && !out.success, "A→B→A repeats an already seen signature");
     assert_eq!(*n.lock().unwrap(), 3, "it stopped on the second A, not after a turn cap");
 }
+
+#[derive(Default)]
+struct ConversationMemory {
+    appended: Mutex<Vec<(String, String, Vec<(String, String)>)>>,
+}
+
+#[async_trait::async_trait]
+impl MemoryAdapter for ConversationMemory {
+    async fn query(&self, _query: &str, _include_recessive: bool) -> Result<QueryResult, String> {
+        Ok(QueryResult { nodes: vec![], impasse_level: 0, suggested_actions: vec![], provenance: None })
+    }
+
+    async fn remember(&self, _content: &str, _parent_ids: &[String]) -> Result<String, String> {
+        Ok("mock".into())
+    }
+
+    async fn conversation_append(
+        &self,
+        conversation_id: &str,
+        turn_key: &str,
+        entries: &[(String, String)],
+    ) -> Result<u64, String> {
+        self.appended.lock().unwrap().push((
+            conversation_id.to_string(),
+            turn_key.to_string(),
+            entries.to_vec(),
+        ));
+        Ok(2)
+    }
+
+    async fn conversation_tail(&self, _conversation_id: &str, limit: u32) -> Result<serde_json::Value, String> {
+        assert_eq!(limit, 50);
+        Ok(serde_json::json!({
+            "entries": [{"seq": 1, "role": "driver", "text": "hi"}],
+            "as_of_seq": 1,
+            "has_more": false
+        }))
+    }
+}
+
+struct FinalOnly;
+
+#[async_trait::async_trait]
+impl ReasoningAdapter for FinalOnly {
+    async fn reason(&self, _prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
+        Ok("hello from helix".into())
+    }
+}
+
+#[tokio::test]
+async fn completed_turn_is_recorded_as_conversation_tail() {
+    let memory = Arc::new(ConversationMemory::default());
+    let mut agent = base_agent(Arc::new(FinalOnly));
+    agent.memory = memory.clone();
+    let dir = std::env::temp_dir().join(format!("anaphase_conversation_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    agent.session_events_dir = Some(dir);
+
+    agent.run_cycle_continued("hi").await.unwrap();
+    let appended = memory.appended.lock().unwrap();
+    assert_eq!(appended.len(), 1);
+    assert_eq!(appended[0].1, agent.context.period_id.clone().unwrap());
+    assert_eq!(appended[0].2[0], ("driver".to_string(), "hi".to_string()));
+    assert_eq!(appended[0].2[1], ("helix".to_string(), "hello from helix".to_string()));
+    assert_eq!(agent.context.conversation.as_ref().unwrap()["as_of_seq"], 1);
+}

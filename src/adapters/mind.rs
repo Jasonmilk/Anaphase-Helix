@@ -298,9 +298,10 @@ impl MemoryAdapter for GrpcMindAdapter {
         }
     }
 
-    fn set_complexity(&self, level: u8) {
-        self.complexity.store(level.clamp(0, 3), Ordering::Relaxed);
-    }
+    async fn conversation_append(&self, conversation_id: &str, turn_key: &str, entries: &[(String, String)]) -> Result<u64, String> { use crate::helix_mind_api::*; let mut c = self.client.clone(); let entries = entries.iter().map(|(role, text)| ConversationEntry { seq: 0, role: role.clone(), text: text.clone() }).collect::<Vec<_>>(); let r = c.conversation_append(tonic::Request::new(ConversationAppendRequest { conversation_id: conversation_id.to_string(), turn_key: turn_key.to_string(), entries })).await.map_err(|e| e.to_string())?.into_inner(); Ok(r.as_of_seq) }
+    async fn conversation_tail(&self, conversation_id: &str, limit: u32) -> Result<serde_json::Value, String> { use crate::helix_mind_api::*; let mut c = self.client.clone(); let r = c.conversation_tail(tonic::Request::new(ConversationTailRequest { conversation_id: conversation_id.to_string(), limit })).await.map_err(|e| e.to_string())?.into_inner(); let entries = r.entries.into_iter().map(|e| serde_json::json!({ "seq": e.seq, "role": e.role, "text": e.text })).collect::<Vec<_>>(); Ok(serde_json::json!({ "entries": entries, "as_of_seq": r.as_of_seq, "has_more": r.has_more })) }
+
+    fn set_complexity(&self, level: u8) { self.complexity.store(level.clamp(0, 3), Ordering::Relaxed); }
 }
 
 /// 生成 W3C TraceContext 根 `traceparent`：`00-<32hex trace_id>-<16hex span_id>-01`。

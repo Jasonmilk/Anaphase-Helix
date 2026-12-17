@@ -90,7 +90,7 @@ pub struct AgentSnapshot {
     /// Live ledger entries, newest first (projection, capped).
     pub ledger: Vec<crate::ledger::LedgerRecord>,
     /// Ecosystem component lights (O-1): what the body has in hand.
-    pub ecosystem: Vec<crate::gloves::GloveInfo>,
+    pub ecosystem: Vec<crate::gloves::GloveInfo>, pub conversation: Option<serde_json::Value>,
 }
 
 /// Episode shape for the snapshot (id / anchor / progress).
@@ -341,7 +341,7 @@ fn remember_parents(context: &AgentContext) -> Vec<String> {
 /// Context data flowing through the cognitive cycle
 #[derive(Debug, Clone, Default)]
 pub struct AgentContext {
-    pub user_input: String,
+    pub user_input: String, pub conversation: Option<serde_json::Value>,
     /// THE DECLARATION, BESIDE THE EFFECTIVE VALUE (Cellrix:ADR-0048 §346.3 ③). `AgentLoop.mode` is what the cycle
     /// RUNS with (it must hold some value to run); this is what the config DECLARED — and it stays `None`
     /// when the config said nothing, so the event payload can carry an ABSENCE instead of a default posing as
@@ -623,7 +623,7 @@ impl AgentLoop {
                 first_input: e.first_input.clone(),
                 step: e.step,
             }),
-            ecosystem: self.context.ecosystem.list(),
+            ecosystem: self.context.ecosystem.list(), conversation: self.context.conversation.clone(),
             ledger: self
                 .pipeline
                 .as_ref()
@@ -1082,7 +1082,7 @@ impl AgentLoop {
     /// when a period made no tool call (no hidden turn cap; a cap is an operator brake).
     pub async fn run_cycle_continued(&mut self, input: &str) -> Result<CycleOutcome, String> { let mut out = self.run_cycle(input).await?; let mut history = self.context.evidence.iter().map(|e| format!("{} [{}]: {}", e.tool, if e.ok { "ok" } else { "error" }, e.data)).collect::<Vec<_>>().join("\n"); let mut seen = std::collections::HashSet::<String>::new();
         loop { if self.context.calls.is_empty() { break; } let sig = format!("{:?}|{}", self.context.calls, self.context.evidence.iter().map(|e| format!("{}:{}:{}", e.tool, e.ok, e.data)).collect::<Vec<_>>().join("|")); if !seen.insert(sig) { out.success = false; out.impasse = true; self.context.reasoning_output = format!("{}\n\n[自动接续已停止：同样的工具调用与结果重复，无法看到新进展。]", self.context.reasoning_output); break; } self.context.resume_period = self.context.period_id.clone(); self.session_events = None; self.context.calls.clear(); out = self.run_cycle(&format!("继续上一目标：{input}\n到目前为止的工具结果：\n{history}\n若目标尚未完成，请继续发出下一步工具调用；若已完成，请简短回答。")).await?; if !self.context.calls.is_empty() { history.push_str(&format!("\n{}", self.context.evidence.iter().map(|e| format!("{} [{}]: {}", e.tool, if e.ok { "ok" } else { "error" }, e.data)).collect::<Vec<_>>().join("\n"))); } }
-        Ok(out) }
+        usage::record_conversation_turn(self, input).await; Ok(out) }
 
     /// Execute logic for current state and return transition condition
     async fn execute_current_state(&mut self) -> Result<TransitionCondition, String> {

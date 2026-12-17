@@ -322,16 +322,39 @@ impl HelixMind for MockMind {
 
     async fn conversation_append(
         &self,
-        _request: Request<anaphase::helix_mind_api::ConversationAppendRequest>,
+        request: Request<anaphase::helix_mind_api::ConversationAppendRequest>,
     ) -> Result<Response<anaphase::helix_mind_api::ConversationAppendResult>, Status> {
-        Err(Status::unimplemented("mock: conversation append not wired"))
+        let req = request.into_inner();
+        let entries = req
+            .entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| anaphase::helix_mind_api::ConversationEntry {
+                seq: i as u64 + 1,
+                role: e.role,
+                text: e.text,
+            })
+            .collect();
+        Ok(Response::new(anaphase::helix_mind_api::ConversationAppendResult {
+            as_of_seq: 2,
+            entries,
+        }))
     }
 
     async fn conversation_tail(
         &self,
-        _request: Request<anaphase::helix_mind_api::ConversationTailRequest>,
+        request: Request<anaphase::helix_mind_api::ConversationTailRequest>,
     ) -> Result<Response<anaphase::helix_mind_api::ConversationTailResult>, Status> {
-        Err(Status::unimplemented("mock: conversation tail not wired"))
+        let req = request.into_inner();
+        Ok(Response::new(anaphase::helix_mind_api::ConversationTailResult {
+            entries: vec![anaphase::helix_mind_api::ConversationEntry {
+                seq: 2,
+                role: "helix".into(),
+                text: format!("mock tail {}", req.limit),
+            }],
+            as_of_seq: 2,
+            has_more: true,
+        }))
     }
 }
 
@@ -734,4 +757,24 @@ async fn lodestone_adapter_maps_list_read_and_apply_to_three_rpcs() {
     assert_eq!(applied["handle"], "@r9");
     assert_eq!(applied["accepted_revisions"], 2);
     assert!(adapter.lodestone(&serde_json::json!({"op": "nope"})).await.is_err());
+}
+
+#[tokio::test]
+async fn conversation_adapter_maps_append_and_tail() {
+    let (endpoint, _captured, _tx, _handle) = spawn_mock_mind().await;
+    let adapter = GrpcMindAdapter::new(&endpoint, Default::default()).await.unwrap();
+    let seq = adapter
+        .conversation_append(
+            "run-abc-p1",
+            "turn-1",
+            &[("driver".to_string(), "hello".to_string()), ("helix".to_string(), "hi".to_string())],
+        )
+        .await
+        .unwrap();
+    assert_eq!(seq, 2);
+    let tail = adapter.conversation_tail("run-abc-p1", 50).await.unwrap();
+    assert_eq!(tail["as_of_seq"], 2);
+    assert_eq!(tail["has_more"], true);
+    assert_eq!(tail["entries"][0]["role"], "helix");
+    assert_eq!(tail["entries"][0]["text"], "mock tail 50");
 }

@@ -371,7 +371,7 @@ pub fn project_snapshot(
         layout_overrides: None,
         pfp: None,
         sap: None,
-        conversation: None,
+        conversation: snap.conversation.clone(),
     }
 }
 
