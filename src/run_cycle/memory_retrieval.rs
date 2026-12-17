@@ -59,7 +59,7 @@ impl AgentLoop {
             }
             match self.memory.query(&self.context.user_input, false).await {
                 Ok(result) => {
-                    self.context.memory_nodes = result.nodes; /* nodes */                    let (job, coord) = (self.context.period_id.clone().unwrap_or_default(), self.context.resume_period.clone().unwrap_or_default()); self.context.assembled = self.memory.assemble_context(&self.context.user_input, &job, 0, "", &coord).await.ok(); /* G3-2 */
+                    self.context.memory_nodes = result.nodes; /* nodes */                    let cid = self.session_events_dir.as_ref().and_then(|d| { let leaf = self.context.resume_period.as_deref()?; crate::session_events::list_periods(std::path::Path::new(d), usize::MAX).ok()?.into_iter().find(|r| r.period_id == leaf).and_then(|r| r.conversation_id) }); let card = match cid { Some(cid) => self.memory.conversation_card(&cid).await.ok().flatten(), None => None }; let (job, coord) = (self.context.period_id.clone().unwrap_or_default(), self.context.resume_period.clone().unwrap_or_default()); self.context.assembled = self.memory.assemble_context(&self.context.user_input, &job, 0, "", &coord, card.as_deref()).await.ok(); /* G3-2 */
                     self.context.suggested_actions = result.suggested_actions;
                     // P10a (helix-mind:ADR-0031): on-demand cognitive craft —
                     // deterministic zero-token orchestration BEFORE the

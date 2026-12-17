@@ -55,11 +55,11 @@ impl GrpcMindAdapter {
 
 #[async_trait]
 impl MemoryAdapter for GrpcMindAdapter {
-    async fn assemble_context(&self, query: &str, job_id: &str, budget_tier: i32, stable_head: &str, snapshot_coord: &str) -> Result<crate::adapters::AssembledContext, String> {
+    async fn assemble_context(&self, query: &str, job_id: &str, budget_tier: i32, stable_head: &str, snapshot_coord: &str, card: Option<&str>) -> Result<crate::adapters::AssembledContext, String> {
         let req = crate::helix_mind_api::AssembleContextRequest {
             query: query.to_string(), job_id: job_id.to_string(), budget_tier,
             budget_chars: 0, stable_head: stable_head.to_string(), snapshot_coord: snapshot_coord.to_string(),
-            traceparent: generate_traceparent(),
+            traceparent: generate_traceparent(), card: card.unwrap_or("").to_string(),
         };
         match self.client.clone().assemble_context(req).await {
             Ok(r) => { let a = r.into_inner(); let b = a.budget_report.unwrap_or_default();

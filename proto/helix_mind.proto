@@ -294,6 +294,7 @@ message AssembleContextRequest {
   string stable_head = 5;      // 稳定前缀头；空 ⇒ 默认
   string snapshot_coord = 6;   // 快照坐标；空 ⇒ 用 trace_id
   string traceparent = 7;      // 透传（不生成）
+  string card = 8;             // optional: bound current card; Mind reads its lodes inside the same budget
 }
 message AssembleDropped { string id = 1; string reason = 2; uint32 chars = 3; }
 message AssembleBudgetReport {

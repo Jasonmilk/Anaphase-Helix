@@ -118,7 +118,7 @@ pub trait MemoryAdapter: Send + Sync {
     async fn query(&self, query: &str, include_recessive: bool) -> Result<QueryResult, String>;
     /// **G3-2 最后一跳**（2026-12-15）：Mind 侧结构化组装（`AssembleContext`，只读、零 LLM）。
     /// 默认不可用 ⇒ 调用方按"没有组装结果"降级（enhancement，不是依赖）。
-    async fn assemble_context(&self, _query: &str, _job_id: &str, _budget_tier: i32, _stable_head: &str, _snapshot_coord: &str) -> Result<AssembledContext, String> {
+    async fn assemble_context(&self, _query: &str, _job_id: &str, _budget_tier: i32, _stable_head: &str, _snapshot_coord: &str, _card: Option<&str>) -> Result<AssembledContext, String> {
         Err("assemble unavailable".to_string())
     }
     /// Write an episodic note and return the id Mind assigned to it.
