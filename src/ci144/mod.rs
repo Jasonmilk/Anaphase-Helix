@@ -190,7 +190,7 @@ pub const HEARTBEAT_INTERVAL_SECS: u64 = 19;
 
 /// Encode a message as a length-prefixed MessagePack frame (LE u32 + payload).
 pub fn encode_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>, std::io::Error> {
-    let payload = rmp_serde::to_vec(msg)
+    let payload = rmp_serde::to_vec_named(msg)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let mut out = Vec::with_capacity(4 + payload.len());
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());

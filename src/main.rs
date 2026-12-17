@@ -1276,7 +1276,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                                 recoverable: true,
                             };
                         }
-                        let text = a.context.reasoning_output.clone();
+                        let text = a.context.reasoning_output.clone(); a.note_action_turn(&message).await;
                         ActionResponse::Success { message: text }
                     }
                     Err(_) => ActionResponse::Failure {

@@ -304,6 +304,26 @@ async fn write_request<W: AsyncWriteExt + Unpin>(
     writer.flush().await.unwrap();
 }
 
+/// A Snapshot carrying the conversation tail must stay decodable by Cellrix's
+/// `Incoming` untagged enum (array-form rmp fails once a 9th optional field is
+/// present). 2026-12-17 measured failure -> map-form (`to_vec_named`).
+#[test]
+fn snapshot_with_conversation_survives_the_wire() {
+    let agent = make_agent();
+    let mut snap = agent.capture();
+    snap.conversation = Some(serde_json::json!({
+        "entries": [{"seq": 1, "role": "driver", "text": "hello"}],
+        "as_of_seq": 1, "has_more": false
+    }));
+    let event = AgentEvent::Snapshot(project_snapshot(&snap, 42));
+    let bytes = encode_frame(&event).unwrap();
+    let (decoded, _) = anaphase::ci144::decode_frame::<AgentEvent>(&bytes).unwrap();
+    match decoded {
+        AgentEvent::Snapshot(s) => assert_eq!(s.conversation.as_ref().unwrap()["entries"][0]["text"], "hello"),
+        other => panic!("expected Snapshot, got {}", tag_of(&other)),
+    }
+}
+
 /// Pin the vendored types' serde shape against Cellrix's contract: the
 /// MessagePack bytes we emit must decode with the exact tags Cellrix uses.
 #[test]
