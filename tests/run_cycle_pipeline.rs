@@ -884,7 +884,7 @@ mod lodestone_binding {
     }
 
     #[tokio::test]
-    async fn a_turn_using_one_card_binds_it_to_the_conversation() {
+    async fn a_turn_using_one_theme_card_does_not_set_the_experience_card() {
         let memory = Arc::new(ConversationMemory::default());
         let mut agent = base_agent(Arc::new(OnceLodestone));
         agent.memory = memory.clone();
@@ -896,6 +896,6 @@ mod lodestone_binding {
         agent.session_events_dir = Some(dir);
 
         agent.run_cycle_continued("read this card").await.unwrap();
-        assert_eq!(memory.cards.lock().unwrap()[0].as_deref(), Some("sessions/c1.md"));
+        assert_eq!(memory.cards.lock().unwrap()[0], None, "experience identity is the conversation, not the theme card a tool touched");
     }
 }

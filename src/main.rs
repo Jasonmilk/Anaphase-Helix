@@ -1191,7 +1191,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
     // LLM reasoning, Tentacle pipeline, rails, judge, mode — the cockpit
     // talks to the exact same Helix as the HTTP daemon.
     let config = config::load_config()?;
-    let mut built = build_agent(&config).await; built.agent.resume_last_conversation().await;
+    let built = build_agent(&config).await;
     let agent = std::sync::Arc::new(tokio::sync::Mutex::new(built.agent));
 
     eprintln!("Anaphase CI-144 transport mode active (ADR-0017): full stack assembled (mind+tentacle+pipeline+rails)");
