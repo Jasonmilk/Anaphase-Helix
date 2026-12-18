@@ -1,7 +1,7 @@
 //! CI-144 agent-side event loop (ADR-0017 D3/D5).
 //!
 //! Sequence: handshake -> Manifest (first frame) -> Snapshot push loop
-//! (configurable cadence) + ActionRequest handling. The clock is injected
+//! (configurable cadence) + BIND-19 heartbeat (19s) + ActionRequest handling. The clock is injected
 //! (deterministic), the snapshot provider is a closure (projection only —
 //! no second source of truth).
 
@@ -105,6 +105,7 @@ where
     //    deterministic ordering (BIND-19 heartbeat interval constant lives
     //    at the caller; push cadence is the argument).
     let mut ticker = tokio::time::interval(push_interval);
+    let hb_every = Duration::from_secs(super::HEARTBEAT_INTERVAL_SECS); let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + hb_every, hb_every);
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     loop {
         let mut len_buf = [0u8; 4];
@@ -121,6 +122,10 @@ where
                 {
                     return Err("snapshot write failed".to_string());
                 }
+            }
+            _ = heartbeat.tick() => {
+                let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0); let frame = encode_frame(&AgentEvent::Heartbeat { epoch }).map_err(|e| format!("heartbeat encode failed: {e}"))?;
+                if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() { return Err("heartbeat write failed".to_string()); }
             }
             res = reader.read_exact(&mut len_buf) => {
                 match res {
@@ -165,9 +170,6 @@ where
     H: Fn(&ActionRequest) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = ActionResponse> + Send,
 {
-    let stdin = tokio::io::stdin();
-    let stdout = tokio::io::stdout();
-    let reader = BufReader::new(stdin);
-    let writer = BufWriter::new(stdout);
+    let stdin = tokio::io::stdin(); let stdout = tokio::io::stdout(); let reader = BufReader::new(stdin); let writer = BufWriter::new(stdout);
     run_loop(reader, writer, snapshot, handle_action, push_interval).await
 }
