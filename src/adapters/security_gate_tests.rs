@@ -135,6 +135,16 @@ async fn the_door_keepers_decisions_map_onto_the_local_verdicts() {
     );
 }
 
+/// 2026-12-19: Tuck's fail-closed gate=none response (`decision=reject`, `observe_only=false`)
+/// must arrive as a non-permitting verdict — never `Observed` (which permits).
+#[tokio::test]
+async fn empty_gate_rejection_is_not_observed() {
+    let body = r#"{"decision":"reject","effect":"None","observe_only":false,"reason":"gate=none — 未装配任何准入表；fail-closed 拒绝"}"#;
+    let verdict = verdict_from(200, body).await;
+    assert!(matches!(verdict, GateVerdict::Reject(_)), "got {verdict:?}");
+    assert!(!verdict.permits(), "gate=none must not permit: {verdict:?}");
+}
+
 /// Non-vacuity: the decision must be about **this** call, so the tool name and the job
 /// id have to be on the wire, and the configured URL must be the one used. A gate
 /// consulted with an empty body would still "return Pass" against any mock.
