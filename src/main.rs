@@ -1207,7 +1207,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
-                anaphase::ci144::project_snapshot(&snap, clock)
+                anaphase::ci144::with_experiences(anaphase::ci144::project_snapshot(&snap, clock), &a.experience_rows())
             }
             Err(_) => anaphase::ci144::project_snapshot(
                 &agent_offline_snapshot(),
@@ -1231,7 +1231,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
         // Clone owned inputs before the async block: the future must not
         // borrow the request reference (lifetime must outlive Fn).
         let action_id = req.action_id.clone();
-        let message = req.parameters["message"].as_str().unwrap_or("").to_string();
+        let message = req.parameters["message"].as_str().unwrap_or("").to_string(); let conversation_id = req.parameters["conversation_id"].as_str().unwrap_or("").to_string();
         /* PER CALL, BEFORE THE ASYNC BLOCK (Cellrix:ADR-0048 §206): capturing the Arc INTO the async
          * block demotes this closure to `FnOnce` (measured E0525); cloning here keeps it `Fn`. */
         let gate_cfg = gate_cfg.clone();
@@ -1284,6 +1284,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 }
             }
+            "resume_session" => match act.try_lock() { Ok(mut a) => match a.select_experience(&conversation_id).await { Ok(()) => ActionResponse::Success { message: "experience selected".to_string() }, Err(e) => ActionResponse::Failure { error: e, recoverable: true } }, Err(_) => ActionResponse::Failure { error: "agent busy".to_string(), recoverable: true } },
             "status" => {
                 let guard = act.try_lock();
                 match guard {

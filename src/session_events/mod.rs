@@ -42,7 +42,7 @@ pub use pins::{
     check_owner, declared_owners, orphan_pins, pin, release_orphan_owner, replay as replay_pins, unpin,
 };
 pub use query::{
-    count_tombstoned, list_periods, list_periods_with_total, read_period, read_summary, tombstone_period, PeriodSummary,
+    count_tombstoned, group_into_conversations, list_periods, list_periods_with_total, read_period, read_summary, tombstone_period, PeriodSummary,
 };
 pub use refs::{
     check_retention_covers_grace, delete_ref, list_refs, read_ref, read_ref_log, release_stale_writer,

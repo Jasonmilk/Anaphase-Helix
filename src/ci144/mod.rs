@@ -375,6 +375,16 @@ pub fn project_snapshot(
     }
 }
 
+/// Step 1 (2026-12-18): the UI's `sessions` node is a read-only view of
+/// conversation roots. `conversation_ids` is parallel to `branches` so a
+/// selection sends the stable root id (never an index). Empty id = new.
+pub fn with_experiences(mut snap: SemanticSnapshot, rows: &[(String, String)]) -> SemanticSnapshot {
+    if rows.is_empty() { return snap; }
+    let mut branches = vec!["＋ 新会话".to_string()]; branches.extend(rows.iter().map(|(_, t)| t.clone())); let mut ids = vec![String::new()]; ids.extend(rows.iter().map(|(i, _)| i.clone()));
+    snap.semantic_tree.push(SemanticNode { id: "sessions".into(), node_type: NodeType::StateTree, label: "经历".into(), content: serde_json::json!({"branches": branches, "conversation_ids": ids}), slot_binding: Some("sidebar".into()), focused: false });
+    snap
+}
+
 pub use band::{collapse_band, gated_text, history_panel};
 
 /// The default snapshot push cadence (configurable via config, ADR-0017 D3).
