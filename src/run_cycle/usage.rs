@@ -31,4 +31,5 @@ pub(super) async fn record_conversation_turn(agent: &mut AgentLoop, input: &str,
     if appended.is_err() && card.is_some() { appended = agent.memory.conversation_append(&conversation_id, &turn_key, &entries, None).await; }
     if appended.is_err() { return; }
     if let Ok(tail) = agent.memory.conversation_tail(&conversation_id, 50).await { agent.context.conversation = Some(tail); }
-}
+} pub(super) async fn resume_latest_conversation(agent: &mut AgentLoop) { let Some(dir) = agent.session_events_dir.clone() else { return; }; let rows = crate::session_events::list_periods(std::path::Path::new(&dir), usize::MAX).unwrap_or_default(); let Some(row) = rows.iter().find(|r| r.conversation_id.is_some()) else { return; }; let Some(cid) = row.conversation_id.as_ref() else { return; }; if let Ok(tail) = agent.memory.conversation_tail(cid, 50).await { agent.context.conversation = Some(tail); if agent.context.resume_period.is_none() { agent.context.resume_period = Some(row.period_id.clone()); } } }
+// Reopen the latest conversation on a fresh stdio start: TUI/Web restart must not lose the previous thread.
