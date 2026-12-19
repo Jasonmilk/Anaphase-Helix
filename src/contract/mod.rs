@@ -240,14 +240,15 @@ pub fn digits_only(s: &str) -> String {
 pub fn contradicts_evidence(tool_return: &str, reply: &str) -> Option<String> {
     let authoritative = authoritative_result(tool_return)?;
     let want = digits_only(&authoritative);
-    if want.is_empty() {
-        return None;
-    }
-    if digits_only(reply).contains(&want) {
-        None
-    } else {
-        Some(authoritative)
-    }
+    if want.is_empty() { return None; }
+    if digits_only(reply).contains(&want) && !denies_scalar(reply, &want) { None } else { Some(authoritative) }
+}
+
+/// A reply can mention the authoritative number while explicitly saying it is wrong
+/// (`calc 返回的 912 是错的，正确是 78`). Mere substring containment would accept that.
+/// This is a deliberately narrow phrase check, not an NLU claim.
+fn denies_scalar(reply: &str, want: &str) -> bool {
+    reply.split(|c: char| "。！？!?\n".contains(c)).any(|s| digits_only(s).contains(want) && { let t = s.to_lowercase().replace("没错", "").replace("没有错", "").replace("不错", "").replace("无误", ""); ["错", "不对", "有误", "不准确", "wrong", "incorrect", "不是"].iter().any(|w| t.contains(w)) || t.contains("not correct") || t.contains("not right") })
 }
 
 /// 解析 ```json 围栏里包着的**计划对象**（`{"calls":[...]}` 或数组）。
@@ -744,7 +745,7 @@ mod tests {
             Some("35184372088832")
         );
         // 2026-12-19 measured: the 4-digit exemption let calc 912 vs reply 78 pass.
-        assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"912"}"#, "77 + 1 = 78"), Some("912".into())); assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"12"}"#, "twelve"), Some("12".into()));
+        assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"912"}"#, "77 + 1 = 78"), Some("912".into())); assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"12"}"#, "twelve"), Some("12".into())); assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"912"}"#, "你最喜欢的数字是 77，77+1=78。calc 返回的 912 是错的。").as_deref(), Some("912")); assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"912"}"#, "答案不是 912，而是 78"), Some("912".into())); assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"912"}"#, "912 没错，77+1=78。"), None); assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"912"}"#, "912 是正确结果。"), None); assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"912"}"#, "The tool said 912; that is incorrect."), Some("912".into()));
     }
 
 }
