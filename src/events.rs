@@ -53,25 +53,13 @@ impl EventRing {
 
     /// Append one event. Refused (counted) when the ring is full.
     pub fn emit(&mut self, ts: &str, trace_id: &str, stage: u8, phase: &str, detail: &str) {
-        if self.events.len() >= self.cap {
-            self.dropped += 1;
-            return;
-        }
+        if self.events.len() >= self.cap { self.dropped += 1; return; }
         self.seq += 1;
-        self.events.push(StageEvent {
-            seq: self.seq,
-            ts: ts.to_string(),
-            trace_id: trace_id.to_string(),
-            stage,
-            phase: phase.to_string(),
-            detail: detail.to_string(),
-        });
+        self.events.push(StageEvent { seq: self.seq, ts: ts.to_string(), trace_id: trace_id.to_string(), stage, phase: phase.to_string(), detail: detail.to_string() });
     }
 
     /// All events in append order.
-    pub fn events(&self) -> &[StageEvent] {
-        &self.events
-    }
+    pub fn events(&self) -> &[StageEvent] { &self.events }
 
     /// Incremental pull: everything after the given cursor (0 = all).
     pub fn after(&self, seq: u64) -> Vec<StageEvent> {
@@ -79,19 +67,13 @@ impl EventRing {
     }
 
     /// Number of events refused since creation (capacity saturation).
-    pub fn dropped(&self) -> u64 {
-        self.dropped
-    }
+    pub fn dropped(&self) -> u64 { self.dropped }
 
     /// Capacity (the codex-contract source; read-only, no mutation).
-    pub fn cap(&self) -> usize {
-        self.cap
-    }
+    pub fn cap(&self) -> usize { self.cap }
 
     /// Last sequence number (0 = empty) — the cursor a consumer would keep.
-    pub fn last_seq(&self) -> u64 {
-        self.seq
-    }
+    pub fn last_seq(&self) -> u64 { self.seq }
 
     /// Deterministic JSONL dump (replay / audit trail).
     pub fn to_jsonl(&self) -> String {
@@ -219,4 +201,22 @@ mod tests {
             "history longer than cap is refused (config mismatch surfaced)"
         );
     }
+}
+
+
+/// Human-readable current activity, derived only from the last stage event.
+/// None after `end` (idle). This is a projection, not a second stage machine.
+pub fn activity_text(ring: &EventRing) -> Option<String> {
+    let e = ring.events().last()?;
+    if e.phase == "end" { return None; }
+    let to = serde_json::from_str::<serde_json::Value>(&e.detail).ok()
+        .and_then(|v| v.get("to").and_then(|t| t.as_str()).map(str::to_string));
+    Some(match e.phase.as_str() {
+        "begin" => "Perception".to_string(),
+        "state" => to.unwrap_or_else(|| "state".to_string()),
+        "tool" => "tool".to_string(),
+        "hitl" => "HITL".to_string(),
+        "refused" => "refused".to_string(),
+        other => other.to_string(),
+    })
 }

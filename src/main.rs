@@ -618,6 +618,9 @@ use axum::{
                         // full reply + done flag. The cycle itself is untouched
                         // — streaming is transport only (judgement still runs
                         // on the complete text).
+                        let activity_ring = built.events.clone();
+                        let (activity_tx, activity_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                        tokio::spawn(async move { let mut last = String::new(); loop { let now = activity_ring.as_ref().and_then(|r| anaphase::events::activity_text(&r.lock().unwrap())).unwrap_or_default(); if now != last { last = now.clone(); if activity_tx.send(now).is_err() { break; } } tokio::time::sleep(std::time::Duration::from_millis(200)).await; } });
                         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::adapters::StreamDelta>();
                         built.agent.stream_tx = Some(tx);
                         let mut agent = built.agent;
@@ -669,14 +672,15 @@ use axum::{
                         // final `done`/`error` line. The client always sees
                         // events before the verdict, in order.
                         let body = axum::body::Body::from_stream(futures_util::stream::unfold(
-                            (rx, Some(done_rx), None, anaphase::contract::derive_job_id(&msg)),
-                            |(mut rx, mut done, pending, job_id)| async move {
+                            (rx, Some(done_rx), None, anaphase::contract::derive_job_id(&msg), activity_rx),
+                            |(mut rx, mut done, pending, job_id, mut act)| async move {
                                 let pending = match pending {
                                     Some(p) => p,
                                     None => tokio::select! {
+                                        Some(a) = act.recv() => { let line = format!("data: {}\n\n", serde_json::json!({"activity": a})); return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, None, job_id, act))); }
                                         Some(d) = rx.recv() => {
                                             let line = format!("data: {}\n\n", serde_json::json!({"delta": d.content, "think": d.thinking}));
-                                            return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, None, job_id)));
+                                            return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, None, job_id, act)));
                                         }
                                         r = async {
                                             match done.as_mut() {
@@ -697,7 +701,7 @@ use axum::{
                                 // Draining: flush buffered deltas first.
                                 if let Some(d) = rx.recv().await {
                                     let line = format!("data: {}\n\n", serde_json::json!({"delta": d.content, "think": d.thinking}));
-                                    return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, Some(pending), job_id)));
+                                    return Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, Some(pending), job_id, act)));
                                 }
                                 // Channel drained: emit the terminal line once.
                                 // job_id anchors the continuation thread: the
@@ -717,7 +721,7 @@ use axum::{
                                     ), None),
                                     (Err(e), _, _, _) => (format!("data: {}\n\n", serde_json::json!({"error": e})), None),
                                 };
-                                Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, next, job_id)))
+                                Some((Ok::<_, std::convert::Infallible>(axum::body::Bytes::from(line)), (rx, done, next, job_id, act)))
                             },
                         ));
                         return (
@@ -796,9 +800,7 @@ use axum::{
     // someone happens to poll /v1/health. `gate_ok` treats an unconfigured Tuck
     // as "nothing to gate" by design, so before this line the only way to learn
     // that the audit path was absent was to go looking for it.
-    if let Some(warning) = anaphase::governance::warning(&config.anaphase) {
-        eprintln!("⚠️  {warning}");
-    }
+    if let Some(warning) = anaphase::governance::warning(&config.anaphase) { eprintln!("⚠️  {warning}"); }
     println!("CAP HTTP endpoint: http://0.0.0.0:{}", config.anaphase.cap_http_port);
 
     // P10c T1：纪元开始 → 强制苏醒（跨纪元认知重载，读取上一纪元认知脱水简报）
@@ -1054,9 +1056,7 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
             config.anaphase.mind.skilled_len,
             config.anaphase.mind.anchor_len,
         );
-        if let Some(w) = judge_warn {
-            eprintln!("[Judge] warning: {}", w);
-        }
+        if let Some(w) = judge_warn { eprintln!("[Judge] warning: {}", w); }
         agent.judge = judge;
         // ADR-0006: the interaction mode is the semantic record carried through
         // the loop; physical Mind participation is decided by resolve_memory_adapter
@@ -1066,9 +1066,7 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
          * agent must hold SOME value to run, but a missing config must NOT become a claim. Only an explicit
          * `Some` is copied, and the payload reads the config's `Option` directly — so "undeclared" stays
          * undeclared all the way into the event. */
-        if let Some(m) = config.anaphase.run_cycle.mode {
-            agent.mode = m;
-        }
+        if let Some(m) = config.anaphase.run_cycle.mode { agent.mode = m; }
         /* THE DECLARATION TRAVELS SEPARATELY (Cellrix:ADR-0048 §346.3 ③): the effective value above and the declared
          * one here are two facts — the payload reports the second, so "undeclared" can reach the event. */
         agent.context.declared_mode = config.anaphase.run_cycle.mode;
@@ -1435,9 +1433,7 @@ When you need a tool, end your reply with ONLY: {{\"calls\":[{{\"tool\":\"NAME\"
     // ---- runtime environment: physical facts of the machine I run on ----
     // (0 tokens, probed once at startup — survival knowledge, not a guess).
     let mut env_lines: Vec<String> = Vec::new();
-    if let Some(h) = sysinfo::System::host_name() {
-        env_lines.push(format!("host: {}", h));
-    }
+    if let Some(h) = sysinfo::System::host_name() { env_lines.push(format!("host: {}", h)); }
     if let Some(os) = sysinfo::System::long_os_version() {
         env_lines.push(format!("os: {}", os));
     }
