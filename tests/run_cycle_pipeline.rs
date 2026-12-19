@@ -940,10 +940,6 @@ async fn resume_from_kth_period_makes_the_next_period_its_child() {
     let mut agent = base_agent(Arc::new(FinalOnly));
     agent.memory = Arc::new(ConversationMemory::default());
     agent.session_events_dir = Some(dir.clone());
-    let rows = agent.experience_rows();
-    assert_eq!(rows.len(), 4, "one root row + three turn rows (flat, named)");
-    assert!(rows.iter().any(|(c, p, l)| c.as_str() == pids[0] && p.is_empty() && l == "q0"), "root row keeps old resume-last semantics (empty period)");
-    assert!(rows.iter().any(|(c, p, l)| c.as_str() == pids[0] && p == pids[1] && l.contains("q1")), "turn 2 row carries the real 2nd period id");
     // the same selected-turn contract must hold in all three declared modes.
     for mode in [anaphase::config::Mode::Drive, anaphase::config::Mode::Partner, anaphase::config::Mode::Survive] {
         let mut m = base_agent(Arc::new(FinalOnly)).with_mode(mode);

@@ -375,13 +375,13 @@ pub fn project_snapshot(
     }
 }
 
-/// The sessions node is a flat view of every period (root label + indented turns).
-/// `conversation_ids` and `period_ids` are parallel to `branches`; a selection sends
-/// the stable pair (never an index). Empty ids = new conversation.
-pub fn with_experiences(mut snap: SemanticSnapshot, rows: &[(String, String, String)]) -> SemanticSnapshot {
+/// Step 1 (2026-12-18): the UI's `sessions` node is a read-only view of
+/// conversation roots. `conversation_ids` is parallel to `branches` so a
+/// selection sends the stable root id (never an index). Empty id = new.
+pub fn with_experiences(mut snap: SemanticSnapshot, rows: &[(String, String)]) -> SemanticSnapshot {
     if rows.is_empty() { return snap; }
-    let mut branches = vec!["＋ 新会话".to_string()]; branches.extend(rows.iter().map(|(_, _, t)| t.clone())); let mut ids = vec![String::new()]; ids.extend(rows.iter().map(|(c, _, _)| c.clone())); let mut pids = vec![String::new()]; pids.extend(rows.iter().map(|(_, p, _)| p.clone()));
-    snap.semantic_tree.push(SemanticNode { id: "sessions".into(), node_type: NodeType::StateTree, label: "经历".into(), content: serde_json::json!({"branches": branches, "conversation_ids": ids, "period_ids": pids}), slot_binding: Some("sidebar".into()), focused: false });
+    let mut branches = vec!["＋ 新会话".to_string()]; branches.extend(rows.iter().map(|(_, t)| t.clone())); let mut ids = vec![String::new()]; ids.extend(rows.iter().map(|(i, _)| i.clone()));
+    snap.semantic_tree.push(SemanticNode { id: "sessions".into(), node_type: NodeType::StateTree, label: "经历".into(), content: serde_json::json!({"branches": branches, "conversation_ids": ids}), slot_binding: Some("sidebar".into()), focused: false });
     snap
 }
 
