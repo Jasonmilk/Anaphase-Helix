@@ -172,6 +172,7 @@ pub struct HttpSecurityGate {
 impl HttpSecurityGate {
     pub fn new(url: &str, timeout: Duration) -> Self {
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(timeout)
             .build()
             .expect("reqwest client build");
