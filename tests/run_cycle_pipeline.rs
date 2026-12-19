@@ -944,6 +944,14 @@ async fn resume_from_kth_period_makes_the_next_period_its_child() {
     assert_eq!(rows.len(), 4, "one root row + three turn rows (flat, named)");
     assert!(rows.iter().any(|(c, p, l)| c.as_str() == pids[0] && p.is_empty() && l == "q0"), "root row keeps old resume-last semantics (empty period)");
     assert!(rows.iter().any(|(c, p, l)| c.as_str() == pids[0] && p == pids[1] && l.contains("q1")), "turn 2 row carries the real 2nd period id");
+    // the same selected-turn contract must hold in all three declared modes.
+    for mode in [anaphase::config::Mode::Drive, anaphase::config::Mode::Partner, anaphase::config::Mode::Survive] {
+        let mut m = base_agent(Arc::new(FinalOnly)).with_mode(mode);
+        m.memory = Arc::new(ConversationMemory::default());
+        m.session_events_dir = Some(dir.clone());
+        m.select_experience_at(pids[0], pids[1]).await.unwrap();
+        assert_eq!(m.context.resume_period.as_deref(), Some(pids[1]), "same selected-period contract in every mode");
+    }
     // select the SECOND period (not the last): it must become the lineage parent.
     agent.select_experience_at(pids[0], pids[1]).await.unwrap();
     assert_eq!(agent.context.resume_period.as_deref(), Some(pids[1]));
