@@ -52,6 +52,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let built = build_agent(&config).await;
     let mut agent = built.agent;
     let shared_events = built.events;
+    // Startup smoke is not a human experience. When no explicit --input was asked for,
+    // keep its session events out of the real 经历 store (every daemon boot used to add
+    // a synthetic "Calculate 2 to the power of 10" root).
+    if cli_input.is_none() { agent.session_events_dir = None; }
 
     // Candidate G-T2: shared snapshot projection (None = HTTP disabled).
     // The endpoint serves it; the loop refreshes it after each cycle.
