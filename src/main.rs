@@ -1201,6 +1201,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
 
     // Snapshot provider: project the live agent state on each push tick.
     let snap_agent = std::sync::Arc::clone(&agent);
+    let last_projection = std::sync::Arc::new(std::sync::Mutex::new(None::<anaphase::ci144::SemanticSnapshot>));
     let snapshot = move || {
         let guard = snap_agent.try_lock();
         match guard {
@@ -1210,9 +1211,11 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
-                anaphase::ci144::with_experiences(anaphase::ci144::project_snapshot(&snap, clock), &a.experience_rows())
+                let s = anaphase::ci144::with_experiences(anaphase::ci144::project_snapshot(&snap, clock), &a.experience_rows());
+                *last_projection.lock().unwrap() = Some(s.clone());
+                s
             }
-            Err(_) => { let mut s = anaphase::ci144::project_snapshot(&agent_offline_snapshot(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()); if let Some(r) = activity_ring.as_ref() { if let Some(t) = anaphase::events::activity_text(&r.lock().unwrap()) { s.metrics["activity"] = serde_json::json!(t); } } s }
+            Err(_) => { let mut s = last_projection.lock().unwrap().clone().unwrap_or_else(|| anaphase::ci144::project_snapshot(&agent_offline_snapshot(), 0)); if let Some(r) = activity_ring.as_ref() { if let Some(t) = anaphase::events::activity_text(&r.lock().unwrap()) { s.metrics["activity"] = serde_json::json!(t); } } s }
         }
     };
 
