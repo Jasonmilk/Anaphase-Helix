@@ -240,7 +240,7 @@ pub fn digits_only(s: &str) -> String {
 pub fn contradicts_evidence(tool_return: &str, reply: &str) -> Option<String> {
     let authoritative = authoritative_result(tool_return)?;
     let want = digits_only(&authoritative);
-    if want.len() < 4 {
+    if want.is_empty() {
         return None;
     }
     if digits_only(reply).contains(&want) {
@@ -743,8 +743,8 @@ mod tests {
             contradicts_evidence(evidence, "The calculation is done.").as_deref(),
             Some("35184372088832")
         );
-        // Short numbers cannot produce a false accusation (a count, a year).
-        assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"12"}"#, "twelve"), None);
+        // 2026-12-19 measured: the 4-digit exemption let calc 912 vs reply 78 pass.
+        assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"912"}"#, "77 + 1 = 78"), Some("912".into())); assert_eq!(contradicts_evidence(r#"{"ok":true,"result":"12"}"#, "twelve"), Some("12".into()));
     }
 
 }
