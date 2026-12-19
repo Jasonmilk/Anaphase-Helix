@@ -960,3 +960,19 @@ async fn resume_from_kth_period_makes_the_next_period_its_child() {
     }
     assert!(found, "the new period must carry context/inject.resume_from = the selected 2nd period, not the last one");
 }
+
+#[tokio::test]
+async fn select_experience_at_does_not_require_mind_tail() {
+    let dir = std::env::temp_dir().join(format!("anaphase_kth_nomind_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pids = ["run-bbbbbbbbbbbbbbbb-p1111111111111111", "run-bbbbbbbbbbbbbbbb-p2222222222222222"];
+    for (i, pid) in pids.iter().enumerate() {
+        let mut rows = vec![serde_json::json!({"type":"turn/start","period_id":pid,"job_id":"run-bbbbbbbbbbbbbbbb","seq":0,"time":format!("2026-12-19T00:0{i}:00Z"),"data":{}}), serde_json::json!({"type":"user/message","period_id":pid,"job_id":"run-bbbbbbbbbbbbbbbb","seq":1,"time":format!("2026-12-19T00:0{i}:01Z"),"data":{"text":format!("q{i}")}})];
+        if i > 0 { rows.push(serde_json::json!({"type":"context/inject","period_id":pid,"job_id":"run-bbbbbbbbbbbbbbbb","seq":2,"time":format!("2026-12-19T00:0{i}:02Z"),"data":{"resume_from":pids[i-1]}})); }
+        std::fs::write(dir.join(format!("{pid}.events.jsonl")), rows.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    }
+    let mut agent = base_agent(Arc::new(FinalOnly)); // Noop memory: conversation_tail returns Err
+    agent.session_events_dir = Some(dir);
+    agent.select_experience_at(pids[0], pids[0]).await.expect("Mind tail failure must not block selecting an experience");
+    assert_eq!(agent.context.resume_period.as_deref(), Some(pids[0]));
+}
