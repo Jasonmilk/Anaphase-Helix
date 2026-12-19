@@ -214,9 +214,12 @@ pub fn activity_text(ring: &EventRing) -> Option<String> {
     Some(match e.phase.as_str() {
         "begin" => "Perception".to_string(),
         "state" => to.unwrap_or_else(|| "state".to_string()),
-        "tool" => "tool".to_string(),
+        "tool" => serde_json::from_str::<serde_json::Value>(&e.detail).ok().and_then(|v| v.get("tool").and_then(|t| t.as_str()).map(|t| format!("tool: {t}"))).unwrap_or_else(|| "tool".to_string()),
         "hitl" => "HITL".to_string(),
         "refused" => "refused".to_string(),
         other => other.to_string(),
     })
 }
+
+#[test]
+fn activity_text_names_the_current_tool() { let mut r = EventRing::new(8); r.emit("t", "x", 4, "tool", r#"{"tool":"calc","ok":true}"#); assert_eq!(activity_text(&r).as_deref(), Some("tool: calc")); r.emit("t", "x", 4, "end", "{}"); assert_eq!(activity_text(&r), None); }
