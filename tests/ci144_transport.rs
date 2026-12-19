@@ -269,7 +269,76 @@ async fn duplex_session_full_protocol() {
     assert!(result.is_ok(), "server exited with error: {:?}", result.err());
 }
 
+
+/// 2026-12-19: a slow action must not stop the CI-144 loop from emitting snapshots.
+/// Before the inner interleave change, these snapshots were queued only until the
+/// action returned (or, in the UI, until the ack), so "still working" had no wire.
+#[tokio::test]
+async fn snapshots_keep_ticking_while_a_slow_action_is_in_flight() {
+    let (client_side, server_side) = tokio::io::duplex(64 * 1024);
+    let (server_read, server_write) = tokio::io::split(server_side);
+    let (mut client_read, mut client_write) = tokio::io::split(client_side);
+    let mut client_read = BufReader::new(client_read);
+    let template = project_snapshot(&make_agent().capture(), 1700000001);
+    let snapshot = move || template.clone();
+    let handle_action = |_req: &ActionRequest| async move {
+        tokio::time::sleep(Duration::from_millis(240)).await;
+        ActionResponse::Success { message: "slow action done".to_string() }
+    };
+    let server_task = tokio::spawn(async move {
+        server::run_loop(
+            BufReader::new(server_read), server_write, snapshot, handle_action,
+            Duration::from_millis(20),
+        ).await
+    });
+
+    client_write.write_all(b"CIB/1.0 MSGPACK\n").await.unwrap();
+    client_write.flush().await.unwrap();
+    let mut ack = String::new();
+    client_read.read_line(&mut ack).await.unwrap();
+    assert_eq!(ack, "CIB/1.0 MSGPACK\n");
+    let (first, _) = read_event(&mut client_read).await;
+    assert!(matches!(first, AgentEvent::Manifest(_)));
+
+    write_request(&mut client_write, &ActionRequest {
+        action_id: "send_message".to_string(),
+        parameters: serde_json::json!({"message": "slow"}),
+        view_hash: None,
+    }).await;
+
+    let (response, snapshots) = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut snapshots = 0usize;
+        loop {
+            let mut len_buf = [0u8; 4];
+            client_read.read_exact(&mut len_buf).await.unwrap();
+            let len = u32::from_le_bytes(len_buf) as usize;
+            let mut payload = vec![0u8; len];
+            client_read.read_exact(&mut payload).await.unwrap();
+            match rmp_serde::from_slice::<ClientFrame>(&payload).unwrap() {
+                ClientFrame::Event(AgentEvent::Snapshot(_)) => snapshots += 1,
+                ClientFrame::Event(_) => {}
+                ClientFrame::Response(r) => break (r, snapshots),
+            }
+        }
+    }).await.expect("slow action must finish");
+    assert!(matches!(response, ActionResponse::Success { .. }));
+    assert!(snapshots >= 2, "slow action had only {snapshots} snapshot(s) before its response");
+
+    client_write.shutdown().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), server_task)
+        .await.expect("server loop must finish after EOF").expect("server task must not panic");
+    assert!(result.is_ok(), "server exited with error: {:?}", result.err());
+}
+
 // --- client-side framing helpers (LE u32 + MessagePack) ---
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ClientFrame {
+    Event(AgentEvent),
+    Response(ActionResponse),
+}
+
 
 async fn read_event<R: AsyncReadExt + Unpin>(
     reader: &mut R,
@@ -286,13 +355,18 @@ async fn read_event<R: AsyncReadExt + Unpin>(
 async fn read_response<R: AsyncReadExt + Unpin>(
     reader: &mut R,
 ) -> (ActionResponse, Vec<u8>) {
-    let mut len_buf = [0u8; 4];
-    reader.read_exact(&mut len_buf).await.unwrap();
-    let len = u32::from_le_bytes(len_buf) as usize;
-    let mut payload = vec![0u8; len];
-    reader.read_exact(&mut payload).await.unwrap();
-    let resp = rmp_serde::from_slice(&payload).unwrap();
-    (resp, payload)
+    loop {
+        let mut len_buf = [0u8; 4];
+        reader.read_exact(&mut len_buf).await.unwrap();
+        let len = u32::from_le_bytes(len_buf) as usize;
+        let mut payload = vec![0u8; len];
+        reader.read_exact(&mut payload).await.unwrap();
+        match rmp_serde::from_slice::<ClientFrame>(&payload).unwrap() {
+            ClientFrame::Response(resp) => return (resp, payload),
+            // The server now pushes snapshots while an action is in flight.
+            ClientFrame::Event(_) => continue,
+        }
+    }
 }
 
 async fn write_request<W: AsyncWriteExt + Unpin>(

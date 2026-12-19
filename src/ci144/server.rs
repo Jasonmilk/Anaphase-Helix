@@ -133,7 +133,19 @@ where
                     Err(e) => return Err(format!("action request decode failed: {e}")),
                 };
 
-                let response = handle_action(&request).await;
+                /* While a cognitive period is running the outer select is parked in this
+                 * branch; keep the snapshot timer alive so "still working" has a wire. */
+                let mut action = Box::pin(handle_action(&request));
+                let response = loop {
+                    tokio::select! {
+                        _ = ticker.tick() => {
+                            let frame = encode_frame(&AgentEvent::Snapshot(snapshot())).map_err(|e| format!("snapshot encode failed: {e}"))?;
+                            writer.write_all(&frame).await.map_err(|e| format!("snapshot write failed: {e}"))?;
+                            writer.flush().await.map_err(|e| format!("snapshot flush failed: {e}"))?;
+                        }
+                        response = &mut action => break response,
+                    }
+                };
                 let frame = match encode_frame(&response) {
                     Ok(f) => f,
                     Err(e) => return Err(format!("response encode failed: {e}")),
