@@ -918,3 +918,45 @@ mod lodestone_binding {
         assert_eq!(memory.cards.lock().unwrap()[0], None, "experience identity is the conversation, not the theme card a tool touched");
     }
 }
+
+#[tokio::test]
+async fn resume_from_kth_period_makes_the_next_period_its_child() {
+    let dir = std::env::temp_dir().join(format!("anaphase_kth_resume_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pids = [
+        "run-aaaaaaaaaaaaaaaa-p1111111111111111",
+        "run-aaaaaaaaaaaaaaaa-p2222222222222222",
+        "run-aaaaaaaaaaaaaaaa-p3333333333333333",
+    ];
+    for (i, pid) in pids.iter().enumerate() {
+        let mut rows = vec![
+            serde_json::json!({"type":"turn/start","period_id":pid,"job_id":"run-aaaaaaaaaaaaaaaa","seq":0,"time":format!("2026-12-19T00:0{i}:00Z"),"data":{}}),
+            serde_json::json!({"type":"user/message","period_id":pid,"job_id":"run-aaaaaaaaaaaaaaaa","seq":1,"time":format!("2026-12-19T00:0{i}:01Z"),"data":{"text":format!("q{i}")}}),
+        ];
+        if i > 0 { rows.push(serde_json::json!({"type":"context/inject","period_id":pid,"job_id":"run-aaaaaaaaaaaaaaaa","seq":2,"time":format!("2026-12-19T00:0{i}:02Z"),"data":{"resume_from":pids[i-1]}})); }
+        rows.push(serde_json::json!({"type":"assistant/reply","period_id":pid,"job_id":"run-aaaaaaaaaaaaaaaa","seq":3,"time":format!("2026-12-19T00:0{i}:03Z"),"data":{"text":format!("a{i}")}}));
+        std::fs::write(dir.join(format!("{pid}.events.jsonl")), rows.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    }
+    let mut agent = base_agent(Arc::new(FinalOnly));
+    agent.memory = Arc::new(ConversationMemory::default());
+    agent.session_events_dir = Some(dir.clone());
+    let rows = agent.experience_rows();
+    assert_eq!(rows.len(), 4, "one root row + three turn rows (flat, named)");
+    assert!(rows.iter().any(|(c, p, l)| c.as_str() == pids[0] && p.is_empty() && l == "q0"), "root row keeps old resume-last semantics (empty period)");
+    assert!(rows.iter().any(|(c, p, l)| c.as_str() == pids[0] && p == pids[1] && l.contains("q1")), "turn 2 row carries the real 2nd period id");
+    // select the SECOND period (not the last): it must become the lineage parent.
+    agent.select_experience_at(pids[0], pids[1]).await.unwrap();
+    assert_eq!(agent.context.resume_period.as_deref(), Some(pids[1]));
+    agent.run_cycle("next").await.unwrap();
+    let mut found = false;
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".events.jsonl") || pids.iter().any(|p| name == format!("{p}.events.jsonl")) { continue; }
+        for line in std::fs::read_to_string(e.path()).unwrap().lines() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                if v["type"] == "context/inject" && v["data"]["resume_from"] == pids[1] { found = true; }
+            }
+        }
+    }
+    assert!(found, "the new period must carry context/inject.resume_from = the selected 2nd period, not the last one");
+}
