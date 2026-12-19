@@ -844,6 +844,7 @@ impl ReasoningAdapter for FinalOnly {
 async fn completed_turn_is_recorded_as_conversation_tail() {
     let memory = Arc::new(ConversationMemory::default());
     let mut agent = base_agent(Arc::new(FinalOnly));
+    agent = agent.with_events(std::sync::Arc::new(std::sync::Mutex::new(anaphase::events::EventRing::new(128))));
     agent.memory = memory.clone();
     let dir = std::env::temp_dir().join(format!("anaphase_conversation_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -866,6 +867,8 @@ async fn completed_turn_is_recorded_as_conversation_tail() {
         .collect();
     assert!(events.contains("\"memory_impasse_level\":2"), "{events}");
     assert!(events.contains("\"memory_effective_mode\":\"Anchor\""), "{events}");
+    assert!(events.contains("\"type\":\"activity\""), "session stream must carry Activity for 经历 replay: {events}");
+    assert!(events.contains("\"steps\":[\"Perception\""), "activity steps must carry ordered labels: {events}");
 }
 
 #[tokio::test]

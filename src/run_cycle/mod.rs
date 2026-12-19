@@ -737,8 +737,7 @@ impl AgentLoop {
     /// 与 emit_cycle 的那行同源同值：只是多了一个**会落盘**的去处。
     /// 无 session_events ⇒ 什么也不做（read-only 构建合法），不制造空文件。
     fn mirror_hitl_line(&mut self) {
-        let c = self.hitl.counters();
-        let s = c.snapshot();
+        let c = self.hitl.counters(); let s = c.snapshot();
         let kinds: serde_json::Map<String, serde_json::Value> = c
             .unavailable_kinds()
             .into_iter()
@@ -752,9 +751,9 @@ impl AgentLoop {
         if let Some(ev) = self.session_events.as_mut() {
             let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());
             let _ = ev.emit(&ts, crate::session_events::types_and_stream::EventType::Check, detail);
+            if let Some(pid) = self.context.period_id.clone() { let labels = self.events.as_ref().map(|r| crate::events::activity_timeline(&r.lock().unwrap(), &pid)).unwrap_or_default(); if !labels.is_empty() { let _ = ev.emit(&ts, crate::session_events::EventType::Activity, serde_json::json!({"steps": labels})); } }
         }
     }
-
 
     /// ⚠️ SUPERSEDED BY §208: this entry is a SECOND NAME for one guard, and the sink into
     /// `run_cycle` itself (with a CACHED probe) is the prescribed shape — measured, `gate_ok` is

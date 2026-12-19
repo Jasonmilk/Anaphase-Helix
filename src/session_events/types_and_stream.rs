@@ -50,6 +50,7 @@ pub enum EventType {
     Usage,
     /// The period ended and returned to Perception.
     TurnEnd,
+    Activity,
     /// D0 — THE TOMBSTONE (Cellrix:ADR-0048 §311): the period is deleted AS A FACT, and the readers hide it,
     /// while every byte stays on disk. Deletion is three knobs, not one button: this is the first
     /// (`D1` GC and `D2` content destruction are separate and later). A tombstone is an EVENT because
@@ -68,18 +69,17 @@ pub enum EventType {
 impl EventType {
     pub fn as_str(&self) -> &'static str {
         match self {
-            EventType::TurnStart => "turn/start",
-            EventType::UserMessage => "user/message",
+            EventType::TurnStart => "turn/start", EventType::UserMessage => "user/message",
             EventType::ContextInject => "context/inject",
             EventType::Attempt => "assistant/attempt",
             EventType::Think => "assistant/think",
-            EventType::ToolCall => "tool/call",
-            EventType::ToolResult => "tool/result",
+            EventType::ToolCall => "tool/call", EventType::ToolResult => "tool/result",
             EventType::Check => "check/status",
             EventType::Verdict => "verdict/status",
             EventType::AssistantReply => "assistant/reply",
             EventType::Usage => "assistant/usage",
             EventType::TurnEnd => "turn/end",
+            EventType::Activity => "activity",
             EventType::Tombstone => "period/tombstone",
             EventType::RefMove => "ref/move",
             EventType::Purge => "period/purge",
