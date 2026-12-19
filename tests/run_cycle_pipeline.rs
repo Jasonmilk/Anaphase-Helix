@@ -83,6 +83,16 @@ fn base_agent(reason: Arc<dyn ReasoningAdapter>) -> AgentLoop {
     )
 }
 
+/// Plan on the first call, natural answer on the finalize prompt. The full-chain
+/// acceptance tests must exercise the healthy finalize path, not the old evidence echo.
+struct WithFinalAnswer { output: String }
+#[async_trait::async_trait]
+impl ReasoningAdapter for WithFinalAnswer {
+    async fn reason(&self, prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
+        if prompt.contains("Original question:") { Ok("final answer".into()) } else { Ok(self.output.clone()) }
+    }
+}
+
 // ── full six-stage chain ───────────────────────────────────────────
 
 #[tokio::test]
@@ -93,7 +103,7 @@ async fn run_cycle_full_chain_met() {
     let cap = mock.captured_trace_ids.clone();
     let pl = build_pipeline(mock, 1000).await;
     let ring = pl.events.clone();   // ★ 与 cap 同一技巧：交给 agent 之前先留下观测点
-    let mut agent = base_agent(Arc::new(StructuredReasoning { output: output.into() }))
+    let mut agent = base_agent(Arc::new(WithFinalAnswer { output: output.into() }))
         .with_pipeline(pl);
 
     let out = agent.run_cycle("calculate").await.unwrap();
@@ -129,7 +139,7 @@ async fn run_cycle_full_chain_met() {
 async fn run_cycle_full_chain_unmet() {
     let output = r#"{"calls":[{"tool":"numbers","args":{},"expect":"numbers"}]}"#;
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0]}"#);
-    let mut agent = base_agent(Arc::new(StructuredReasoning { output: output.into() }))
+    let mut agent = base_agent(Arc::new(WithFinalAnswer { output: output.into() }))
         .with_pipeline(build_pipeline(mock, 1000).await);
 
     let out = agent.run_cycle("calculate").await.unwrap();
@@ -455,6 +465,7 @@ async fn finalize_never_leaks_a_tool_plan_as_the_reply() {
 
     let out = agent.run_cycle("calculate").await.unwrap();
     assert!(!out.success, "a fallback evidence echo is not a delivered answer");
+    assert!(matches!(out.ledger.last(), Some(LedgerRecord::Verdict { status: VerdictStatus::Unmet, .. })), "the last ledger verdict must be Unmet after finalize failure");
     let reply = &agent.context.reasoning_output;
     assert!(
         !reply.contains("\"calls\""),
