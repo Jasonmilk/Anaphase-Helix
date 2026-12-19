@@ -1190,6 +1190,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
     // talks to the exact same Helix as the HTTP daemon.
     let config = config::load_config()?;
     let built = build_agent(&config).await;
+    let activity_ring = built.events.clone();
     let agent = std::sync::Arc::new(tokio::sync::Mutex::new(built.agent));
 
     eprintln!("Anaphase CI-144 transport mode active (ADR-0017): full stack assembled (mind+tentacle+pipeline+rails)");
@@ -1207,13 +1208,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                     .as_secs();
                 anaphase::ci144::with_experiences(anaphase::ci144::project_snapshot(&snap, clock), &a.experience_rows())
             }
-            Err(_) => anaphase::ci144::project_snapshot(
-                &agent_offline_snapshot(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-            ),
+            Err(_) => { let mut s = anaphase::ci144::project_snapshot(&agent_offline_snapshot(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()); if let Some(r) = activity_ring.as_ref() { if let Some(t) = anaphase::events::activity_text(&r.lock().unwrap()) { s.metrics["activity"] = serde_json::json!(t); } } s }
         }
     };
 
