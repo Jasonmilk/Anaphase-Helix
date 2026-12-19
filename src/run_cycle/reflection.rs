@@ -272,8 +272,8 @@ impl AgentLoop {
                             );
                         }
                         None => {
-                            self.context.reasoning_output = format!("（工具已执行，但本轮未能生成可用的自然语言答复；以下是原始工具回执，仅供核对）\n{}", lines.join("\n"));
-                            info!("[Reflection] finalize degraded to evidence echo");
+                            self.context.reasoning_output = format!("（工具已执行，但本轮未能生成可用的自然语言答复；以下是原始工具回执，仅供核对）\n{}", lines.join("\n")); self.context.last_verdict = Some("Unmet".to_string());
+                            let reason = "finalize failed: no natural-language answer"; let job_id = self.context.job.as_ref().map(|j| j.job_id.clone()).unwrap_or_default(); let checks = self.context.evidence.len() + 1; let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now()); if let Some(ev) = self.session_events.as_mut() { let _ = ev.emit(&ts, crate::session_events::EventType::Check, serde_json::json!({"check": "answer.final", "passed": false, "judge": "rule", "gate": "hard", "expect": "natural answer", "reason": reason})); let _ = ev.emit(&ts, crate::session_events::EventType::Verdict, serde_json::json!({"job_id": job_id, "status": "Unmet", "reason": reason, "checks": checks})); } info!("[Reflection] finalize degraded to evidence echo; verdict Unmet");
                         }
                     }
                 } else {

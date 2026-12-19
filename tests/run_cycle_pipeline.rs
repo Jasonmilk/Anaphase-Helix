@@ -453,8 +453,8 @@ async fn finalize_never_leaks_a_tool_plan_as_the_reply() {
         .with_pipeline(build_pipeline(mock, 1000).await)
         .with_run_config(RunCycleConfig { tool_followup_rounds: 0, ..RunCycleConfig::default() });
 
-    agent.run_cycle("calculate").await.unwrap();
-
+    let out = agent.run_cycle("calculate").await.unwrap();
+    assert!(!out.success, "a fallback evidence echo is not a delivered answer");
     let reply = &agent.context.reasoning_output;
     assert!(
         !reply.contains("\"calls\""),
