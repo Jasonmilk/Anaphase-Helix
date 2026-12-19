@@ -156,6 +156,7 @@ impl AgentLoop {
                     // already in hand, the directive forbids further tools,
                     // and a model that still answers with a plan degrades to
                     // the honest evidence echo rather than leaking JSON.
+                    let history = self.session_events_dir.as_ref().and_then(|d| self.context.resume_period.as_deref().and_then(|leaf| crate::session_events::convergence::skeleton_for_prompt(d, leaf, &self.convergence, self.clock.now()))).map(|sk| format!("\n[conversation so far — one line per round, oldest first; `!body <id>` retrieves any round in full]\n{sk}")).or_else(|| self.context.resume.as_ref().map(|r| format!("\n[previous episode — true history of this conversation's last round]\n{r}"))); let history = history.as_deref().unwrap_or("");
                     let mut rounds = 0u32;
                     let mut accepted: Option<String> = None;
                     // Set when the reply contradicted a tool's own scalar
@@ -173,15 +174,15 @@ impl AgentLoop {
                                 None => String::new(),
                             };
                             format!(
-                                "Original question: {}\nTool results:\n{}\n\nThe tool calls above have ALREADY been executed. You cannot call a tool again. Answer the user's question now, in natural language, using only these results. If they are insufficient, say plainly what is missing. No JSON, no tool calls, no internal format.{}",
-                                self.context.user_input,
+                                "{}\nOriginal question: {}\nTool results:\n{}\n\nThe tool calls above have ALREADY been executed. You cannot call a tool again. Answer the user's question now, in natural language, using only these results. If they are insufficient, say plainly what is missing. No JSON, no tool calls, no internal format.{}",
+                                history, self.context.user_input,
                                 lines.join("\n"),
                                 must_use
                             )
                         } else {
                             format!(
-                                "Original question: {}\nTool results:\n{}\n\nAnswer the user's question directly in natural language, concise, no JSON, no internal format.",
-                                self.context.user_input,
+                                "{}\nOriginal question: {}\nTool results:\n{}\n\nAnswer the user's question directly in natural language, concise, no JSON, no internal format.",
+                                history, self.context.user_input,
                                 lines.join("\n")
                             )
                         };
@@ -271,7 +272,7 @@ impl AgentLoop {
                             );
                         }
                         None => {
-                            self.context.reasoning_output = lines.join("\n");
+                            self.context.reasoning_output = format!("（工具已执行，但本轮未能生成可用的自然语言答复；以下是原始工具回执，仅供核对）\n{}", lines.join("\n"));
                             info!("[Reflection] finalize degraded to evidence echo");
                         }
                     }

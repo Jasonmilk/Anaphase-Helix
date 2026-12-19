@@ -668,10 +668,15 @@ async fn continued_loop_feeds_tool_results_into_one_more_reasoning_round() {
     let reason: Arc<dyn ReasoningAdapter> =
         Arc::new(ContinueOnce { seen: seen.clone() });
     let mut agent = base_agent(reason).with_pipeline(build_pipeline(mock, 1000).await);
+    agent.context.resume = Some("earlier: user said their favourite colour is cyan".to_string());
 
     let out = agent.run_cycle_continued("compute").await.unwrap();
     assert!(out.done && !out.impasse, "loop should close normally: {out:?}");
     let prompts = seen.lock().unwrap();
+    let finalizes: Vec<&String> = prompts.iter().filter(|p| p.contains("Original question:")).collect();
+    assert!(!finalizes.is_empty());
+    assert!(finalizes.iter().any(|p| p.contains("favourite colour is cyan")),
+        "finalize prompt must carry the previous episode context so 'that question' can be resolved");
     let continuations = prompts
         .iter()
         .filter(|p| p.contains("继续上一目标") && !p.contains("Original question:"))
