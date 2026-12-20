@@ -63,7 +63,7 @@ pub enum EventType {
     /// D1 — THE PURGE FACT (Cellrix:ADR-0048 §329): a physical delete HAPPENED. Without this row a replay would
     /// revive the object (measured in the reviewer's sandbox: [4,5,6] came back), so the fact is an event in
     /// the SAME stream as the object, under the same writer lock as every other append.
-    Purge,
+    Purge, FrameworkNote,
 }
 
 impl EventType {
@@ -82,7 +82,7 @@ impl EventType {
             EventType::Activity => "activity",
             EventType::Tombstone => "period/tombstone",
             EventType::RefMove => "ref/move",
-            EventType::Purge => "period/purge",
+            EventType::Purge => "period/purge", EventType::FrameworkNote => "framework/note",
         }
     }
 }
