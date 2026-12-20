@@ -32,6 +32,7 @@ use crate::states::HelixState;
 use std::sync::Arc;
 use std::collections::{BTreeMap, HashMap};
 use tracing::{debug, info, trace, warn};
+mod model_route;
 
 /// State transition conditions
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -91,6 +92,9 @@ pub struct AgentSnapshot {
     pub ledger: Vec<crate::ledger::LedgerRecord>,
     /// Ecosystem component lights (O-1): what the body has in hand.
     pub ecosystem: Vec<crate::gloves::GloveInfo>, pub conversation: Option<serde_json::Value>, pub context_budget: Option<crate::context_budget::ContextBudgetView>,
+    #[serde(default)] pub conversation_root: Option<String>,
+    #[serde(default)] pub model_preference: Option<crate::model_preference::PreferenceRecord>,
+    #[serde(default)] pub active_model: Option<crate::model_routing::ActiveModel>,
 }
 
 /// Episode shape for the snapshot (id / anchor / progress).
@@ -243,6 +247,9 @@ pub struct AgentLoop {
     pub session_events_redact: crate::trace::Redaction,
     /// The open per-period stream (rebuilt each period).
     pub session_events: Option<crate::session_events::SessionEventStream>,
+    /// Optional model-routing wiring (contract endpoint + single credential fact).
+    pub route_config: Option<crate::config::AnaphaseConfig>,
+    pub route_slot: Option<crate::model_routing::RouteSlot>,
 }
 
 /// Fold memory nodes into a bounded injection string (O-5, ADR-0023).
@@ -379,7 +386,13 @@ pub struct AgentContext {
     pub amygdala_vector: (f64, f64, f64),  // (heliotropism, pulse, vigilance)
     pub memory_nodes: Vec<MemoryNode>, pub memory_edges: Option<Vec<crate::adapters::MemoryEdge>>, pub memory_trace_id: Option<String>, pub memory_latency_ms: Option<u64>, pub memory_is_partial: Option<bool>, pub memory_exhaustion_reason: Option<String>, pub memory_keywords: Option<Vec<String>>,
     /// **G3-2**：Mind 的结构化组装结果（`AssembleContext`）。`None` = 未取到（降级，不注入）。
-    pub assembled: Option<crate::adapters::AssembledContext>, pub auto_cards: Option<String>, pub identity_chars: usize, pub identity_tokens: u64, pub context_budget: Option<crate::context_budget::ContextBudgetView>, pub model_window_tokens: Option<u32>,
+    pub assembled: Option<crate::adapters::AssembledContext>, pub auto_cards: Option<String>, pub identity_chars: usize, pub identity_tokens: u64, pub context_budget: Option<crate::context_budget::ContextBudgetView>, pub model_window_tokens: Option<u32>, pub model_output_reserve_tokens: Option<u32>,
+    /// Conversation root (period id) for per-conversation model preference;
+    /// None on a brand-new conversation until its first period is allocated.
+    pub conversation_root: Option<String>,
+    pub model_preference: Option<crate::model_preference::PreferenceRecord>,
+    pub active_model: Option<crate::model_routing::ActiveModel>,
+    pub turn_route_resolved: bool,
     /// Explicit continuation (2026-09-07): when the panel asks to resume a
     /// previous experience (`job_id`), the last round's summary is injected
     /// here as true history — the new period opens as a continuation, not a
@@ -550,7 +563,16 @@ impl AgentLoop {
             session_events_dir: None,
             session_events_redact: crate::trace::Redaction::default(),
             session_events: None,
+            route_config: None,
+            route_slot: None,
         }
+    }
+
+    /// Wire FlowModus-backed per-Turn model routing and the adapter slot it pins.
+    pub fn with_model_routing(mut self, config: crate::config::AnaphaseConfig, slot: crate::model_routing::RouteSlot) -> Self {
+        self.route_config = Some(config);
+        self.route_slot = Some(slot);
+        self
     }
 
     /// Configure the real tool name resolved for Execution (M1.5-T6).
@@ -626,6 +648,7 @@ impl AgentLoop {
                 step: e.step,
             }),
             ecosystem: self.context.ecosystem.list(), conversation: self.context.conversation.clone(), context_budget: self.context.context_budget.clone(),
+            conversation_root: self.context.conversation_root.clone(), model_preference: self.context.model_preference.clone(), active_model: self.context.active_model.clone(),
             ledger: self
                 .pipeline
                 .as_ref()
@@ -812,6 +835,27 @@ impl AgentLoop {
                     dir, &pid, &job, self.session_events_redact.clone()).ok();
             }
         }
+        // Resolve the conversation root before the first LLM Step: an existing
+        // conversation keeps its root; a brand-new conversation uses the first
+        // period id and adopts the pending `_new.json` draft preference.
+        if self.context.conversation_root.is_none() {
+            let mut root = None;
+            if let (Some(dir), Some(rp)) = (self.session_events_dir.as_deref(), self.context.resume_period.as_deref()) {
+                let rows = crate::session_events::list_periods(std::path::Path::new(dir), usize::MAX).unwrap_or_default();
+                root = rows.iter().find(|r| r.period_id == rp).map(|r| r.conversation_id.clone().unwrap_or_else(|| rp.to_string()));
+            }
+            let adopted_new = root.is_none();
+            if root.is_none() { root = self.context.period_id.clone(); }
+            if let Some(root) = root {
+                let pref = self.session_events_dir.as_deref().and_then(|dir| {
+                    if adopted_new { crate::model_preference::adopt_draft(std::path::Path::new(dir), &root).ok().flatten() }
+                    else { crate::model_preference::load(std::path::Path::new(dir), Some(&root)).ok().flatten() }
+                });
+                self.context.conversation_root = Some(root);
+                self.context.model_preference = pref;
+            }
+        }
+        self.context.turn_route_resolved = false;
         /* THE SINK （原引 ADR-0048 的 §233–§236 在工作区任何 ADR 里都不存在（Cellrix 索引 232→237 跳号），见 DEBTS d-adr0048-233-236）: every path that reaches reasoning asks the judge HERE, so the
          * check cannot be forgotten by a caller — §206 measured that a declaration enforced at two
          * of four call sites is fail-closed only "where someone remembered". The cost model is the

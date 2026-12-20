@@ -17,6 +17,7 @@ fn node(id: &str, when: Option<&str>) -> MemoryNode {
         activation: 1.0,
         phase: "liquid".into(),
         recessive: false,
+        abstract_provenance: String::new(),
     }
 }
 

@@ -316,6 +316,7 @@ pub fn project_snapshot(
                     "state": state_str,
                     "episode_step": episode_step,
                     "ledger_entries": ledger_len, "context_budget": snap.context_budget.clone(),
+                    "conversation_root": snap.conversation_root, "model_preference": snap.model_preference, "active_model": snap.active_model,
                 }),
                 slot_binding: Some("sidebar".into()),
                 focused: false,

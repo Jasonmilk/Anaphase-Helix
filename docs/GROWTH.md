@@ -1,3 +1,18 @@
+## [2026-12-21] 模型选择端到端接线：会话偏好 + FlowModus 纯路由 + 窗口扣输出预留（ADR-0056）
+
+- **Anaphase**：新增 `model_preference.rs`（按 conversation root 原子持久化，新会话草稿 `_new.json` → 采纳）、
+  `model_routing.rs`（contract/route 客户端；单凭据 supplier 推导与 `allowed_supplier_ids` 硬约束；
+  digest/supplier/endpoint 校验；能力窗口解析）、`run_cycle/model_route.rs`（Turn 首次推理前锁定 RouteSlot，
+  发 `assistant/model_route` 审计；失败具名阻断不 fallback）；CAP 增 `set_model_preference`；
+  快照暴露 `conversation_root/model_preference/active_model` 与窗口/输出预留；窗口剩余扣 `max_output_tokens`。
+- **启动链**：`up` 按 `ecosystem/chain.json` 的 `flowmodus-serve` 声明（端口/健康路径）拉起/探活 FlowModus，
+  并注入 `ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT` / `FLOWMODUS_CONTRACT_ENDPOINT`；修 Mind 从配置目录启动（相对 sqlite 路径）。
+- **验证**：Anaphase `cargo test --all-targets` 全绿（含行预算棘轮）；live 手工轮 manual agnes-ai/agnes-3.0-flash
+  实测 `assistant/model_route` ok、`assistant/usage.model=agnes-3-0-flash`、窗口 524288 / 预留 65536 / 剩余 456753；
+  未知组与不存在模型均显式失败且无上游调用；`up` 冷启动自动拉起 FlowModus。
+- **文档**：新增 Anaphase ADR-0056、Cellrix ADR-0051、两仓 AGENTS.md；Cellrix README 重写为指针；
+  Cellrix `/api/llm-options` 契约桥与模型选择栏，窗口未知显示「窗口未知」。
+
 ## [2026-10-09] 身份通道打通（proto `system=5`）+ 陷阱第 22–26 条
 
 ### 症状与根因

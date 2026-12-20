@@ -217,7 +217,7 @@ fn every_option_config_field_is_classified() {
         // is adding one without deciding.
         "cellrix_endpoint", "mind_endpoint", "tentacle_endpoint",
         // Reasoning configuration: a model choice, not a guarantee.
-        "reasoning_api_key", "reasoning_endpoint", "reasoning_max_tokens", "reasoning_model",
+        "reasoning_api_key", "reasoning_endpoint", "reasoning_max_tokens", "reasoning_model", "reasoning_supplier_id",
         "reasoning_redact_patterns", "reasoning_route_tier", "reasoning_trace_max_chars",
         "judge_endpoint", "judge_model",
         // Local paths: data placement, not governance authority.

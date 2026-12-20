@@ -274,3 +274,10 @@ recorded = "2026-12-11"
 summary  = "上游 `chat/completions` **发送失败**（代理下 TLS 偶发 `SSL_ERROR_SYSCALL`）时，`reasoning_output` 被清空 ⇒ 发布点兜底说出\"模型可能把预算花在推理上\"——**错误归因**，会把人引去调 `max_tokens`。且发送失败**没有任何重试**，与\"空回复\"混在同一处判断"
 status   = "fixed"
 fix      = "① 失败原因具名写入 `reasoning_output`（端点/网络，不是预算）；② 新增 `send_error_retries`（默认 1，有界）与空回复预算**分开**；③ 撤销此前无证据的 `max_tokens 2048→8192` 改动"
+
+[[pit]]
+id       = "K16-M16"
+recorded = "2026-12-21"
+summary  = "Cellrix 的模型选择无处落地：Anaphase 只有启动期固定 reasoning_model，没有会话级偏好、没有消费 FlowModus 纯路由裁决、也没有把 context_window/max_output_tokens 接入窗口读数；`up` 未按 chain.json 拉起 flowmodus-serve，刷新/重启后选择不可恢复"
+status   = "fixed"
+fix      = "Anaphase：conversation-root 偏好持久化 + `set_model_preference` CAP + Turn 首锁 RouteSlot + 单凭据 allowed_supplier_ids 硬约束 + `assistant/model_route` 审计 + 窗口扣输出预留 + ADR-0056；Cellrix 后端 `/api/llm-options` 契约桥与模型选择器；`up` 按 chain.json 拉起 flowmodus-serve 并注入端点"

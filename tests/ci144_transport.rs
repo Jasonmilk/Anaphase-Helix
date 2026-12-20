@@ -148,6 +148,7 @@ async fn duplex_session_full_protocol() {
                     ledger: vec![],
                     ecosystem: vec![],
                     conversation: None,
+                    context_budget: None, conversation_root: None, model_preference: None, active_model: None,
                 },
                 1700000001,
             ),

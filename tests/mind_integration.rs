@@ -65,6 +65,7 @@ fn mock_node(content: &str) -> Node {
         subject_dependency: "low".into(),
         concentration: "medium".into(),
         tension: 0.0,
+        abstract_provenance: String::new(),
     }
 }
 

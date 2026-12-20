@@ -11,7 +11,7 @@ fn ev(tool: &str, ok: bool, ms: u64, data: &str) -> EvidenceRecord {
 }
 
 fn node(c: &str) -> MemoryNode {
-    MemoryNode { content: "x".into(), concentration: c.into(), when: Some("2026-12-06T03:00:00Z".into()), id: "n1".into(), tier: "L3".into(), activation: 1.0, phase: "liquid".into(), recessive: false }
+    MemoryNode { content: "x".into(), concentration: c.into(), when: Some("2026-12-06T03:00:00Z".into()), id: "n1".into(), tier: "L3".into(), activation: 1.0, phase: "liquid".into(), recessive: false, abstract_provenance: String::new() }
 }
 
 #[test]

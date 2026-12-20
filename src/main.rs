@@ -967,13 +967,18 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         .unwrap_or(false);
     let memory: Arc<dyn MemoryAdapter> = resolve_memory_adapter(&config.anaphase).await;
 
-        // Priority 1: Use HTTP LLM reasoning adapter first
+        // Priority 1: Use HTTP LLM reasoning adapter first. The route slot is
+        // pinned once per Turn by run_cycle/model_route and read here.
+        let route_slot: anaphase::model_routing::RouteSlot =
+            std::sync::Arc::new(std::sync::RwLock::new(None));
         let reason: Arc<dyn ReasoningAdapter> = if let Some(endpoint) = &config.anaphase.reasoning_endpoint {
             if endpoint.is_empty() {
                 Arc::new(NoopReasoningAdapter)
             } else {
-                // Simplified type name
-                Arc::new(HttpReasoningAdapter::new(&config.anaphase, Some(identity_system)))
+                Arc::new(
+                    HttpReasoningAdapter::new(&config.anaphase, Some(identity_system))
+                        .with_route_slot(route_slot.clone()),
+                )
             }
         }
         // M5（center:CONVERGENCE M5）：FlowModus gRPC 转发面已**整体退役** —— 适配器、
@@ -990,7 +995,8 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
 
 let reflex = ReflexArc::with_default_rules(); let model_window_tokens = match config.anaphase.flowmodus_contract_endpoint.as_deref() { Some(ep) => anaphase::context_budget::fetch_context_window(ep, config.anaphase.reasoning_model.as_deref().unwrap_or("")).await, None => None };
 
-        let mut agent = AgentLoop::new(memory, reason, tool, safety, ui, fear, reflex);
+        let mut agent = AgentLoop::new(memory, reason, tool, safety, ui, fear, reflex)
+            .with_model_routing(config.anaphase.clone(), route_slot);
         /* INJECT THE JUDGE （原引 ADR-0048 的 §233–§236 在工作区任何 ADR 里都不存在（Cellrix 索引 232→237 跳号），见 DEBTS d-adr0048-233-236）: the engine now carries a Gate built from CONFIG —
          * a breaker when a Tuck endpoint is configured, `Unconfigured` (announced-ungoverned) when it
          * is not, so an unconfigured deployment behaves exactly as before. The judge is asked at the
@@ -1203,11 +1209,13 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
     // Snapshot provider: project the live agent state on each push tick.
     let snap_agent = std::sync::Arc::clone(&agent);
     let last_projection = std::sync::Arc::new(std::sync::Mutex::new(None::<anaphase::ci144::SemanticSnapshot>));
+    let pref_events_dir = config.anaphase.session_events_path.as_ref().map(std::path::PathBuf::from);
     let snapshot = move || {
         let guard = snap_agent.try_lock();
         match guard {
             Ok(a) => {
-                let snap = a.capture();
+                let mut snap = a.capture();
+                anaphase::model_routing::attach_preference_to_snapshot(&mut snap, pref_events_dir.as_deref());
                 let clock = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -1227,6 +1235,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
      * outside this `move` closure, so the path had no gate not from intent but from capture.
      * Arc ⇒ the closure stays `Fn`; it is cloned per call (below), before the async block. */
     let gate_cfg = std::sync::Arc::new(config.anaphase.clone());
+    let events_dir_for_action = config.anaphase.session_events_path.clone();
     let (live_evt_tx, live_evt_rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::ci144::AgentEvent>();
     let live_tx_for_action = live_evt_tx.clone();
     let steer_for_action = steer_inbox.clone();
@@ -1236,9 +1245,14 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
         // borrow the request reference (lifetime must outlive Fn).
         let action_id = req.action_id.clone();
         let message = req.parameters["message"].as_str().unwrap_or("").to_string(); let conversation_id = req.parameters["conversation_id"].as_str().unwrap_or("").to_string(); let period_id = req.parameters["period_id"].as_str().unwrap_or("").to_string();
+        let pref_mode = req.parameters["mode"].as_str().unwrap_or("").to_string();
+        let pref_supplier = req.parameters["supplier_id"].as_str().unwrap_or("").to_string();
+        let pref_model = req.parameters["model_id"].as_str().unwrap_or("").to_string();
+        let pref_group = req.parameters["group_id"].as_str().unwrap_or("").to_string();
         /* PER CALL, BEFORE THE ASYNC BLOCK (Cellrix:ADR-0048 §206): capturing the Arc INTO the async
          * block demotes this closure to `FnOnce` (measured E0525); cloning here keeps it `Fn`. */
         let gate_cfg = gate_cfg.clone();
+        let events_dir_for_action = events_dir_for_action.clone();
         let live_tx = live_tx_for_action.clone(); let steer_inbox = steer_for_action.clone();
         async move {
         use anaphase::ci144::ActionResponse;
@@ -1282,6 +1296,62 @@ a.stream_tx = Some(delta_tx); a.agent_events = Some(live_tx.clone());
             }
             "steer_message" => { if act.try_lock().is_err() { steer_inbox.lock().unwrap().push(message); ActionResponse::Success { message: "steer accepted for next Step".to_string() } } else { ActionResponse::Failure { error: "no active turn".to_string(), recoverable: true } } }
             "resume_session" => match act.try_lock() { Ok(mut a) => match a.select_experience_at(&conversation_id, &period_id).await { Ok(()) => ActionResponse::Success { message: "experience selected".to_string() }, Err(e) => ActionResponse::Failure { error: e, recoverable: true } }, Err(_) => ActionResponse::Failure { error: "agent busy".to_string(), recoverable: true } },
+            "set_model_preference" => {
+                let Some(dir) = events_dir_for_action.as_deref().filter(|d| !d.trim().is_empty()) else {
+                    return ActionResponse::Failure { error: "session_events_path not configured; model preference cannot be persisted".into(), recoverable: true };
+                };
+                let root: Option<String> = if !conversation_id.trim().is_empty() {
+                    let root = conversation_id.trim().to_string();
+                    let rows = anaphase::session_events::list_periods(std::path::Path::new(dir), usize::MAX).unwrap_or_default();
+                    let exists = anaphase::session_events::group_into_conversations(rows).iter().any(|g| g.root.as_deref() == Some(root.as_str()));
+                    if !exists { return ActionResponse::Failure { error: format!("unknown conversation: {root}"), recoverable: true }; }
+                    Some(root)
+                } else {
+                    match act.try_lock() {
+                        Ok(a) => a.context.conversation_root.clone(),
+                        Err(_) => return ActionResponse::Failure { error: "agent busy: conversation_id required to change preference mid-Turn".into(), recoverable: true },
+                    }
+                };
+                let pref = match pref_mode.as_str() {
+                    "default" => None,
+                    "auto" => Some(anaphase::model_preference::ModelPreference::Auto),
+                    "manual" => {
+                        if pref_supplier.trim().is_empty() || pref_model.trim().is_empty() {
+                            return ActionResponse::Failure { error: "invalid_parameters: manual mode requires supplier_id and model_id".into(), recoverable: true };
+                        }
+                        Some(anaphase::model_preference::ModelPreference::Manual { supplier_id: pref_supplier.trim().to_string(), model_id: pref_model.trim().to_string() })
+                    }
+                    "group" => {
+                        if pref_group.trim().is_empty() {
+                            return ActionResponse::Failure { error: "invalid_parameters: group mode requires group_id".into(), recoverable: true };
+                        }
+                        Some(anaphase::model_preference::ModelPreference::Group { group_id: pref_group.trim().to_string() })
+                    }
+                    other => return ActionResponse::Failure { error: format!("invalid_mode: `{other}` (expected auto|manual|group|default)"), recoverable: true },
+                };
+                let saved = match pref {
+                    None => {
+                        if let Err(e) = anaphase::model_preference::clear(std::path::Path::new(dir), root.as_deref()) {
+                            return ActionResponse::Failure { error: format!("model_preference_write_failed: {e}"), recoverable: true };
+                        }
+                        None
+                    }
+                    Some(pref) => match anaphase::model_preference::save(std::path::Path::new(dir), root.as_deref(), pref, &anaphase::model_preference::now_rfc3339()) {
+                        Ok(rec) => Some(rec),
+                        Err(e) => return ActionResponse::Failure { error: format!("model_preference_write_failed: {e}"), recoverable: true },
+                    },
+                };
+                if let Ok(mut a) = act.try_lock() {
+                    if a.context.conversation_root.as_deref() == root.as_deref() {
+                        a.context.model_preference = saved.clone();
+                    }
+                }
+                let msg = match &saved {
+                    Some(rec) => format!("model preference saved: {}; effective at next Turn (updated_at={})", rec.summary(), rec.updated_at),
+                    None => "model preference cleared (configured default model); effective at next Turn".to_string(),
+                };
+                ActionResponse::Success { message: msg }
+            }
             "status" => {
                 let guard = act.try_lock();
                 match guard {
@@ -1334,6 +1404,7 @@ fn agent_offline_snapshot() -> anaphase::run_cycle::AgentSnapshot {
         episode: None,
         ledger: vec![],
         ecosystem: vec![], conversation: None, context_budget: None,
+        conversation_root: None, model_preference: None, active_model: None,
     }
 }
 

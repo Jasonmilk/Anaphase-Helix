@@ -105,6 +105,11 @@ pub struct AnaphaseConfig {
     // New: LLM HTTP reasoning fields
     pub reasoning_endpoint: Option<String>, pub flowmodus_contract_endpoint: Option<String>,
     pub reasoning_model: Option<String>,
+    /// Supplier id that owns `reasoning_api_key` (single-credential boundary).
+    /// Optional: when absent, Anaphase resolves it only if exactly one supplier
+    /// in the FlowModus contract declares the configured `reasoning_endpoint`.
+    #[serde(default)]
+    pub reasoning_supplier_id: Option<String>,
     pub reasoning_api_key: Option<String>,
     /// Tuck multi-upstream route tier (`X-Route-Tier` header). Empty = default
     /// upstream (paid/单上游兼容). e.g. "free" for the free API pool.
@@ -400,6 +405,7 @@ impl Default for AnaphaseConfig {
 
             reasoning_endpoint: None, flowmodus_contract_endpoint: None,
             reasoning_model: None,
+            reasoning_supplier_id: None,
             reasoning_api_key: None,
             reasoning_route_tier: None,
             reasoning_max_tokens: None,
@@ -501,6 +507,9 @@ fn apply_env_overrides(mut config: Config) -> Config {
     // a declarable surface for the same reason every endpoint does: config.toml
     // is gitignored, and a rebuilt machine silently loses the field.
     take(&mut cfg.reasoning_model, "ANAPHASE_REASONING_MODEL");
+    take(&mut cfg.reasoning_supplier_id, "ANAPHASE_REASONING_SUPPLIER_ID");
+    take(&mut cfg.reasoning_api_key, "ANAPHASE_REASONING_API_KEY");
+    take(&mut cfg.flowmodus_contract_endpoint, "ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT");
     config
 }
 
@@ -520,6 +529,7 @@ mod tests {
                 cap_http_port: 50061,
                 reasoning_endpoint: None, flowmodus_contract_endpoint: None,
                 reasoning_model: None,
+                reasoning_supplier_id: None,
                 reasoning_api_key: None,
                 reasoning_route_tier: None,
                 reasoning_max_tokens: None,

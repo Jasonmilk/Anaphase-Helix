@@ -9,7 +9,7 @@ use anaphase::run_cycle::fold_memory_nodes;
 
 fn node(id: &str, body: &str) -> MemoryNode {
     MemoryNode { concentration: "Dissolved".into(),
-        content: format!("node {id}: {body}"),  when: None, id: id.into(), tier: "L3".into(), activation: 1.0, phase: "liquid".into(), recessive: false }
+        content: format!("node {id}: {body}"),  when: None, id: id.into(), tier: "L3".into(), activation: 1.0, phase: "liquid".into(), recessive: false, abstract_provenance: String::new() }
 }
 
 #[test]

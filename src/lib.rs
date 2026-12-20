@@ -4,6 +4,8 @@ pub mod adapters;
 pub mod judge;
 pub mod run_cycle;
 pub mod context_budget;
+pub mod model_preference;
+pub mod model_routing;
 pub mod ci144;
 pub mod states;
 pub mod reflex;

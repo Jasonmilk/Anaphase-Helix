@@ -7,7 +7,7 @@ use anaphase::adapters::MemoryNode;
 use anaphase::run_cycle::memory_status_line_with_time;
 
 fn n(id: &str, c: &str) -> MemoryNode {
-    MemoryNode { content: String::new(), concentration: c.into(), when: None, id: id.into(), tier: "L3".into(), activation: 1.0, phase: "liquid".into(), recessive: false }
+    MemoryNode { content: String::new(), concentration: c.into(), when: None, id: id.into(), tier: "L3".into(), activation: 1.0, phase: "liquid".into(), recessive: false, abstract_provenance: String::new() }
 }
 
 #[test]

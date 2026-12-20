@@ -8,7 +8,7 @@ use anaphase::run_cycle::AgentLoop;
 
 fn n(id: &str, tier: &str, a: f64) -> MemoryNode {
     MemoryNode { concentration: "Dissolved".into(),
-        content: String::new(),  when: None, id: id.into(), tier: tier.into(), activation: a, phase: "liquid".into(), recessive: false }
+        content: String::new(),  when: None, id: id.into(), tier: tier.into(), activation: a, phase: "liquid".into(), recessive: false, abstract_provenance: String::new() }
 }
 
 #[test]

@@ -48,6 +48,9 @@ pub enum EventType {
     /// for criteria. The token-budget circuit breaker (DNA principle 7) reads
     /// `EnergyContext.token_budget` — a different data path, not this event.
     Usage,
+    /// Per-Turn model route audit (FlowModus decision + single-credential
+    /// boundary). Never contains API keys; records success or a named error.
+    ModelRoute,
     /// The period ended and returned to Perception.
     TurnEnd,
     Activity,
@@ -78,6 +81,7 @@ impl EventType {
             EventType::Verdict => "verdict/status",
             EventType::AssistantReply => "assistant/reply",
             EventType::Usage => "assistant/usage",
+            EventType::ModelRoute => "assistant/model_route",
             EventType::TurnEnd => "turn/end",
             EventType::Activity => "activity",
             EventType::Tombstone => "period/tombstone",

@@ -35,6 +35,9 @@ pub struct HttpReasoningAdapter {
     /// ADR-0038 usage): captured from the response, shared across the
     /// buffered and streaming paths, read by run_cycle via `last_meta()`.
     last_meta: std::sync::Arc<std::sync::Mutex<UpstreamMeta>>,
+    /// Pinned route for the current Turn (set by run_cycle before the first
+    /// reasoning call; read-only for the adapter). None = configured default.
+    route_slot: Option<crate::model_routing::RouteSlot>,
 }
 
 impl HttpReasoningAdapter {
@@ -47,6 +50,7 @@ impl HttpReasoningAdapter {
             max_tokens: config.reasoning_max_tokens.unwrap_or(2048),
             system_prompt,
             last_meta: std::sync::Arc::new(std::sync::Mutex::new(UpstreamMeta::default())),
+            route_slot: None,
             // No idle connection reuse: a gateway-closed keep-alive makes the
             // second call fail with EAGAIN (os error 35). Fresh connect per
             // call is deterministic — the cheap local-LLM path pays no TLS,
@@ -56,6 +60,22 @@ impl HttpReasoningAdapter {
                 .build()
                 .expect("reqwest client build"),
         }
+    }
+
+    pub fn with_route_slot(mut self, slot: crate::model_routing::RouteSlot) -> Self {
+        self.route_slot = Some(slot);
+        self
+    }
+
+    /// Current endpoint/model for this Turn: pinned route if present, otherwise
+    /// the configured fixed model (preference-free behavior unchanged).
+    fn active_endpoint_model(&self) -> (String, String) {
+        if let Some(slot) = &self.route_slot {
+            if let Some(active) = slot.read().unwrap().clone() {
+                return (active.endpoint, active.model);
+            }
+        }
+        (self.endpoint.clone(), self.model.clone())
     }
 
     /// Begin a round trip: the previous round trip's accounting has been
@@ -99,13 +119,14 @@ impl HttpReasoningAdapter {
         trace_id: &str,
         stream: bool,
     ) -> Result<reqwest::Response, String> {
+        let (endpoint, model) = self.active_endpoint_model();
         let body = serde_json::json!({
-            "model": self.model,
+            "model": model,
             "messages": messages_with_system(self.system_prompt.as_deref(), prompt),
             "max_tokens": self.max_tokens,
             "stream": stream
         });
-        let url = format!("{}/chat/completions", self.endpoint.trim_end_matches('/'));
+        let url = format!("{}/chat/completions", endpoint.trim_end_matches('/'));
         let mut req = self.client.post(&url).json(&body);
         // Carry the derived trace id to the gateway: the Tuck audit chain
         // records it as the trace_id, so chain + body trace + ledger share

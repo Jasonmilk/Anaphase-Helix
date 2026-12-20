@@ -111,6 +111,26 @@ fn fetch_snapshot(port: u16) -> Option<serde_json::Value> {
     serde_json::from_str(body).ok()
 }
 
+/// Read one component declaration from `ecosystem/chain.json` (the wiring
+/// single source; `HELIX_CHAIN_FILE` overrides the path for tests/ops).
+fn chain_component(cwd: &Path, name: &str) -> Option<serde_json::Value> {
+    let path = std::env::var("HELIX_CHAIN_FILE").ok().filter(|v| !v.is_empty())
+        .map(PathBuf::from).unwrap_or_else(|| cwd.join("ecosystem/chain.json"));
+    let text = std::fs::read_to_string(path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v.get("components")?.as_array()?.iter().find(|c| c.get("name").and_then(|n| n.as_str()) == Some(name)).cloned()
+}
+
+/// Physical readiness probe for an HTTP endpoint on loopback (small GET, no
+/// new dependency): true only when the port answers with a 2xx status line.
+fn http_probe_ok(port: u16, path: &str) -> bool {
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else { return false; };
+    let _ = write!(stream, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let mut buf = String::new();
+    let _ = stream.read_to_string(&mut buf);
+    buf.lines().next().is_some_and(|l| l.contains(" 2"))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // -- welcome ----------------------------------------------------------
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
@@ -233,6 +253,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .arg("-c")
             .arg(&mind_cfg)
             .arg("run")
+            .current_dir(mind_cfg.parent().unwrap_or_else(|| Path::new(".")))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
@@ -248,6 +269,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // wiring, no per-command env copies.
     if mind.is_some() {
         std::env::set_var("ANAPHASE_MIND_ENDPOINT", format!("http://127.0.0.1:{mind_port}"));
+    }
+
+    // 5c. FlowModus read surface (flowmodus-serve). Port/health come from
+    //     ecosystem/chain.json — never a fourth hardcoded port. Fail-open but
+    //     explicit: if it cannot be reached, Anaphase/Cellrix still start and
+    //     report "窗口未知/无路由" instead of pretending a window exists.
+    let mut flowmodus: Option<Child> = None;
+    if let Some(fm) = chain_component(&cwd, "flowmodus-serve") {
+        if let Some(port) = fm.get("port").and_then(|v| v.as_u64()).and_then(|p| u16::try_from(p).ok()) {
+            let health_path = fm.get("health_path").and_then(|v| v.as_str()).unwrap_or("/api/status");
+            let base = format!("http://127.0.0.1:{port}");
+            let fm_dir = std::env::var("FLOWMODUS_DIR").ok().filter(|v| !v.is_empty())
+                .map(PathBuf::from).unwrap_or_else(|| workspace_root.join("FlowModus/flowmodus-rs"));
+            let fm_bin = std::env::var("FLOWMODUS_BIN").ok().filter(|v| !v.is_empty())
+                .map(PathBuf::from).unwrap_or_else(|| fm_dir.join("target/debug/flowmodus"));
+            if http_probe_ok(port, health_path) {
+                println!("  [ok] FlowModus 读面已在运行: {base}");
+            } else if fm_bin.exists() && fm_dir.exists() {
+                match Command::new(&fm_bin).args(["serve", "--port", &port.to_string()]).current_dir(&fm_dir)
+                    .stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                    Ok(child) => {
+                        flowmodus = Some(child);
+                        match wait_for_port(port, "flowmodus serve") {
+                            Ok(()) => println!("  [ok] FlowModus 读面就绪: {base}"),
+                            Err(e) => println!("  [warn] FlowModus 读面未就绪（{e}）→ 模型窗口未知/无路由（不假装有模型窗口）"),
+                        }
+                    }
+                    Err(e) => println!("  [warn] FlowModus 启动失败: {e} → 模型窗口未知/无路由（不假装有模型窗口）"),
+                }
+            } else {
+                println!("  [warn] FlowModus 未找到（{}）→ 模型窗口未知/无路由（不假装有模型窗口）", fm_bin.display());
+            }
+            std::env::set_var("ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT", &base);
+            std::env::set_var("FLOWMODUS_CONTRACT_ENDPOINT", &base);
+        } else {
+            println!("  [warn] ecosystem/chain.json 的 flowmodus-serve 未声明有效 port → 模型窗口未知/无路由");
+        }
+    } else {
+        println!("  [warn] ecosystem/chain.json 未声明 flowmodus-serve → 模型窗口未知/无路由");
+        std::env::remove_var("ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT");
+        std::env::remove_var("FLOWMODUS_CONTRACT_ENDPOINT");
     }
 
     // 6. Start Anaphase with the endpoints injected via env.
@@ -315,6 +377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 9. Down: drop children in reverse order.
     drop(anaphase);
+    if let Some(mut f) = flowmodus { let _ = f.kill(); }
     if let Some(mut t) = tuck { let _ = t.kill(); }
     if let Some(mut t) = web { let _ = t.kill(); }
     if let Some(mut t) = tentacle {

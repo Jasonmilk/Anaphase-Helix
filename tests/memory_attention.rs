@@ -17,6 +17,7 @@ fn node(text: &str) -> MemoryNode {
         activation: 1.0,
         phase: "liquid".into(),
         recessive: false,
+        abstract_provenance: String::new(),
     }
 }
 

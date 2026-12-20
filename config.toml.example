@@ -7,7 +7,6 @@
 # Service endpoints for external components
 # Empty value = Auto-use Noop adapter (offline mode)
 mind_endpoint = ""
-flowmodus_endpoint = ""
 tentacle_endpoint = ""
 tuck_endpoint = ""
 callosum_endpoint = ""
@@ -22,7 +21,12 @@ cap_http_port = 50061
 # reasoning_endpoint = "http://your-llm-host:port/v1"
 # reasoning_model = "your-model-name"
 # reasoning_api_key = "sk-your-api-key"
+# reasoning_supplier_id = "your-supplier-id"   # optional; disambiguates supplier in FlowModus contract
 # reasoning_max_tokens = 2048
+
+# FlowModus read-only contract endpoint (decision + capabilities; NOT a gateway).
+# Optional: unset = legacy fixed-model behavior without routing groups/window readout.
+# flowmodus_contract_endpoint = "http://127.0.0.1:60053"
 
 [cognitive]
 # AI Model configuration for cognitive modules
