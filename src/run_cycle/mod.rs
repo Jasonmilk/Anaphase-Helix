@@ -1358,7 +1358,7 @@ impl AgentLoop {
                 // executed call (redacted on write). The evidence rows carry
                 // tool, args shape, result and duration — the turn timeline
                 // renders execution from this single source.
-                if let Some(ev) = self.session_events.as_mut() {
+                let args_list: Vec<serde_json::Value> = self.context.calls.iter().map(|c| serde_json::json!(c.args)).collect(); if let Some(ev) = self.session_events.as_mut() {
                     let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());
                     for r in &records {
                         let _ = ev.emit(
@@ -1367,7 +1367,7 @@ impl AgentLoop {
                             serde_json::json!({
                                 "tool": r.tool,
                                 "index": r.call_index,
-                                "expect": r.expect,
+                                "expect": r.expect, "args": args_list.get(r.call_index as usize).cloned().unwrap_or(serde_json::Value::Null),
                             }),
                         );
                         let _ = ev.emit(
@@ -1395,13 +1395,13 @@ impl AgentLoop {
                 /* B1-zf（2026-11-20 · gardener 授权令）：执行段失败原**不写 tape** = 证轨静默
                  * （现场：工具不在清单 ⇒ 日志 NotFound、tape 无 tool/result）。只做一件事：
                  * 把"计划过的调用 + 它的失败"按既有类型写进 tape，标来源、不猜 verdict、失败不写成 ok=true。 */
-                let calls: Vec<(usize, String)> =
-                    self.context.calls.iter().enumerate().map(|(i, c)| (i, c.tool.clone())).collect();
+                let calls: Vec<(usize, String, serde_json::Value)> =
+                    self.context.calls.iter().enumerate().map(|(i, c)| (i, c.tool.clone(), serde_json::json!(c.args))).collect();
                 let out = serde_json::json!({"ok": false, "error": e.to_string(), "source": "execution-pipeline"}).to_string(); if let Some(tx) = &self.agent_events { for (i, _) in self.context.calls.iter().enumerate() { let _ = tx.send(crate::ci144::AgentEvent::ToolCallEnd { call_id: format!("tool#{i}"), ok: false }); } }
                 if let Some(ev) = self.session_events.as_mut() {
                     let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());
-                    for (i, tool) in calls {
-                        let _ = ev.emit(&ts, crate::session_events::EventType::ToolCall, serde_json::json!({"tool": tool, "index": i}));
+                    for (i, tool, args) in calls {
+                        let _ = ev.emit(&ts, crate::session_events::EventType::ToolCall, serde_json::json!({"tool": tool, "index": i, "args": args}));
                         let _ = ev.emit(&ts, crate::session_events::EventType::ToolResult, serde_json::json!({"tool": tool, "index": i, "ok": false, "outcome": out, "outcome_sha": crate::trace::short_sha(&out), "source": "execution-pipeline"}));
                     }
                 }
