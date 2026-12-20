@@ -253,6 +253,7 @@ impl AgentLoop {
             loop {
                 let streamed = match &self.stream_tx {
                     Some(tx) => {
+                        let _ = tx.send(crate::adapters::StreamDelta { reset: true, ..Default::default() });
                         self.reason
                             .reason_stream(
                                 &effective_prompt,

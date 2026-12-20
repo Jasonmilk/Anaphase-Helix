@@ -186,14 +186,8 @@ impl AgentLoop {
                                 lines.join("\n")
                             )
                         };
-                        let finalized = self
-                            .reason
-                            .reason(
-                                &finalize_prompt,
-                                &self.run_config.reasoning_mode,
-                                &self.context.job.as_ref().map(|j| j.job_id.clone()).unwrap_or_default(),
-                            )
-                            .await;
+                        let trace_id = self.context.job.as_ref().map(|j| j.job_id.clone()).unwrap_or_default(); let sink = std::sync::Mutex::new(String::new());
+                        let finalized = if let Some(tx) = &self.stream_tx { let _ = tx.send(crate::adapters::StreamDelta { reset: true, ..Default::default() }); self.reason.reason_stream(&finalize_prompt, &self.run_config.reasoning_mode, &trace_id, tx.clone(), &sink).await } else { self.reason.reason(&finalize_prompt, &self.run_config.reasoning_mode, &trace_id).await };
                         // ADR-0038: the finalize call is a second upstream
                         // round trip inside the same period — meter it too,
                         // or its cost vanishes from the period total.

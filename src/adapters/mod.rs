@@ -232,8 +232,10 @@ pub async fn resolve_memory_adapter(config: &crate::config::AnaphaseConfig) -> A
 /// judgement — the cycle always runs on the full content).
 #[derive(Debug, Clone, Default)]
 pub struct StreamDelta {
-    pub content: String,
-    pub thinking: String,
+    pub content: String, pub thinking: String,
+    /// Attempt boundary for a live transport: reset its answer/plan gate so a tool-plan attempt's
+    /// JSON is not shown as answer text, while the next (post-tool) attempt can stream its answer.
+    pub reset: bool,
 }
 
 // The reasoning adapter's data shapes live in `usage` (ADR-0038): the
@@ -287,7 +289,7 @@ pub trait ReasoningAdapter: Send + Sync {
         let out = self.reason(prompt, model, trace_id).await?;
         let _ = deltas.send(StreamDelta {
             content: out.clone(),
-            thinking: String::new(),
+            thinking: String::new(), ..Default::default()
         });
         Ok(out)
     }

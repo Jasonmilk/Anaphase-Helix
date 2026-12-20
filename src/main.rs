@@ -1247,8 +1247,8 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(mut a) => {
                         let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::adapters::StreamDelta>();
                         let ev_tx = live_tx.clone();
-                        let bridge = tokio::spawn(async move { while let Some(d) = delta_rx.recv().await { if !d.content.is_empty() { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent { message_id: "stream".to_string(), delta: d.content }); } if !d.thinking.is_empty() { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent { message_id: "thinking".to_string(), delta: d.thinking }); } } });
-                        a.stream_tx = Some(delta_tx);
+                        let bridge = tokio::spawn(async move { let mut gate = 0u8; while let Some(d) = delta_rx.recv().await { if d.reset { gate = 0; continue; } if !d.thinking.is_empty() { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent { message_id: "thinking".to_string(), delta: d.thinking }); } if !d.content.is_empty() { if gate == 0 { let t = d.content.trim_start(); if t.is_empty() { continue; } gate = if t.starts_with('{') { 1 } else { 2 }; } if gate == 2 { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent { message_id: "stream".to_string(), delta: d.content }); } } } });
+                        a.stream_tx = Some(delta_tx); a.agent_events = Some(live_tx.clone());
                         let result = async {
                             let cap = a.run_config.cycle_cap; if a.context.period_id.is_some() { a.context.resume_period = a.context.period_id.clone(); a.session_events = None; } let mut completed = false;
                             for _ in 0..cap {
@@ -1265,7 +1265,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                             let text = a.context.reasoning_output.clone(); a.note_action_turn(&message).await;
                             ActionResponse::Success { message: text }
                         }.await;
-                        a.stream_tx = None;
+                        a.stream_tx = None; a.agent_events = None;
                         let _ = bridge.await;
                         let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "stream".to_string() });
                         let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "thinking".to_string() });

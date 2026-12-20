@@ -184,8 +184,7 @@ impl ReasoningAdapter for HttpReasoningAdapter {
                 *thinking.lock().unwrap() = think.clone();
             }
             let _ = deltas.send(crate::adapters::StreamDelta {
-                content: full.clone(),
-                thinking: think,
+                content: full.clone(), thinking: think, ..Default::default()
             });
             return Ok(full);
         }
@@ -220,8 +219,7 @@ impl ReasoningAdapter for HttpReasoningAdapter {
                                     thinking.lock().unwrap().push_str(think);
                                 }
                                 let _ = deltas.send(crate::adapters::StreamDelta {
-                                    content: content.to_string(),
-                                    thinking: think.to_string(),
+                                    content: content.to_string(), thinking: think.to_string(), ..Default::default()
                                 });
                             }
                         }

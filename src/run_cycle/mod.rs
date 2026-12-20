@@ -149,7 +149,7 @@ pub struct AgentLoop {
     pub context: AgentContext,
     /// Optional streaming deltas sink (SSE chat): when set, the reasoning
     /// adapter emits content deltas here instead of buffering silently.
-    pub stream_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::adapters::StreamDelta>>,
+    pub stream_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::adapters::StreamDelta>>, pub agent_events: Option<tokio::sync::mpsc::UnboundedSender<crate::ci144::AgentEvent>>,
     /// HITL 人在回路审批通道（P10b T3，执行闸；默认 fail-closed）
     pub hitl: HITLApprover,
     /// THE JUDGE THE ENGINE ASKS AT ITS ENTRY （原引 ADR-0048 的 §233–§236 在工作区任何 ADR 里都不存在（Cellrix 索引 232→237 跳号），见 DEBTS d-adr0048-233-236）: `Unconfigured` by DEFAULT, which is
@@ -519,7 +519,7 @@ impl AgentLoop {
             transitions,
             current_state: HelixState::Perception,
             context: AgentContext::default(),
-            stream_tx: None,
+            stream_tx: None, agent_events: None,
             hitl: HITLApprover::default(),
             gate: crate::gate::Gate::default(),
             tool_command: None,
@@ -1351,9 +1351,9 @@ impl AgentLoop {
         let Some(pipeline) = self.pipeline.as_mut() else {
             warn!("[Execution] Structured path without wired pipeline");
             return Ok(TransitionCondition::Failure);
-        };
+        }; if let Some(tx) = &self.agent_events { for (i, c) in self.context.calls.iter().enumerate() { let _ = tx.send(crate::ci144::AgentEvent::ToolCallStart { call_id: format!("tool#{i}"), tool: c.tool.clone() }); } }
         match { pipeline.memory_index = self.context.memory_nodes.iter().map(|n| (n.id.clone(), n.when.clone(), n.content.chars().take(40).collect::<String>())).collect(); pipeline.lodestone = Some(memory_for_tools); pipeline.execute_calls(&job, &labels).await } {
-            Ok(records) => {
+            Ok(records) => { if let Some(tx) = &self.agent_events { for r in &records { let _ = tx.send(crate::ci144::AgentEvent::ToolCallEnd { call_id: format!("tool#{}", r.call_index), ok: r.ok }); } }
                 // Session events: one tool/call + tool/result pair per
                 // executed call (redacted on write). The evidence rows carry
                 // tool, args shape, result and duration — the turn timeline
@@ -1397,7 +1397,7 @@ impl AgentLoop {
                  * 把"计划过的调用 + 它的失败"按既有类型写进 tape，标来源、不猜 verdict、失败不写成 ok=true。 */
                 let calls: Vec<(usize, String)> =
                     self.context.calls.iter().enumerate().map(|(i, c)| (i, c.tool.clone())).collect();
-                let out = serde_json::json!({"ok": false, "error": e.to_string(), "source": "execution-pipeline"}).to_string();
+                let out = serde_json::json!({"ok": false, "error": e.to_string(), "source": "execution-pipeline"}).to_string(); if let Some(tx) = &self.agent_events { for (i, _) in self.context.calls.iter().enumerate() { let _ = tx.send(crate::ci144::AgentEvent::ToolCallEnd { call_id: format!("tool#{i}"), ok: false }); } }
                 if let Some(ev) = self.session_events.as_mut() {
                     let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());
                     for (i, tool) in calls {
