@@ -96,7 +96,7 @@ use axum::{
         use axum::extract::Query;
         use std::collections::HashMap;
 
-        let app = Router::new()
+let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clone(); move |Query(params): Query<HashMap<String, String>>| { let mem = mem.clone(); async move { let card = params.get("card").cloned().unwrap_or_default(); let out = if card.is_empty() { match mem.lodestone(&serde_json::json!({"op":"list"})).await { Ok(v) => { let cards = v.get("cards").and_then(|x| x.as_array()).cloned().unwrap_or_default(); let mut rows = Vec::new(); for c in cards { let Some(card) = c.as_str() else { continue }; match mem.lodestone(&serde_json::json!({"op":"read","card":card,"depth":"lodes"})).await { Ok(r) => rows.push(serde_json::json!({"card":card,"read":r})), Err(e) => rows.push(serde_json::json!({"card":card,"error":e})) } } serde_json::json!({"ok":true,"cards":rows}) }, Err(e) => serde_json::json!({"ok":false,"error":e,"cards":[]}) } } else { let depth = params.get("depth").cloned().unwrap_or_else(|| "body".to_string()); let slug = params.get("slug").cloned().unwrap_or_default(); match mem.lodestone(&serde_json::json!({"op":"read","card":card,"depth":depth,"slug":slug})).await { Ok(v) => serde_json::json!({"ok":true,"read":v}), Err(e) => serde_json::json!({"ok":false,"error":e}) } }; Json(out) } } }))
             .route("/v1/agent/snapshot", get({
                 let shared = shared.clone();
                 move || async move {
@@ -1417,7 +1417,7 @@ vendor. If you do not know something, say so honestly.",
                         // 内置工具与 tentacle 清单**同一次拼装**（一处描述），执行不跳 tentacle。
                         lines.push("builtin: memory_when(ids:[...]) → 每条记忆的发生时间；**用户问\"什么时候/何时\"时必须先调用它**，不要猜（时间不在你的上下文里）。它只覆盖**本轮检索命中**的记忆：返回空时只能说\"本轮没检索到\"，**不得**说\"你没说过\"".to_string());
                         if config.anaphase.mind_endpoint.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
-                            lines.push("builtin: lodestone(op, card, ...) → 你的 Lodestone 卡当前态（不是聊天史）。每个调用的 args 必须带 card；op=list 只列卡名；op=read depth=lodes|lode|body [slug,anchor] 读卡的概览/片（要读状态、概览必须用 read，不要用 list；lodes 另回 slugs、handles（短引用 @r1…，和 slugs 同序）；读深不是记忆层 L0-L3）；op=add_lode(title,text) / absorb(slug,text) / converge(slug) / self_sign(slug,signer=helix,reason) / compress(slug,text=summary) / move_pointer(topic,slug) 为确定性写入（add_lode 回 slug+handle；absorb 回 accepted_revisions，只是提示不是门）。后续的 slug/topic 可直接原样填 handle（工具会解析回真 slug），不用记长 slug。先 list/read 再决定；状态机与合法性由工具校验，拒绝就照实说。".to_string());
+                            lines.push("builtin: lodestone(op, card, ...) → 你的 Lodestone 卡当前态（不是聊天史）。op=list 不需要 card、只列卡路径；其他 op 的 args 必须带 card；op=read depth=lodes|lode|body [slug,anchor] 读卡的概览/片（要读状态、概览必须用 read，不要用 list；lodes 另回 slugs、handles（短引用 @r1…，和 slugs 同序）；读深不是记忆层 L0-L3）；op=create_card(card,title,text) 新建主题卡（card 用稳定相对 .md 路径如 themes/jason.md；空库不用先 read；写后 read depth=lodes 验读）/ op=add_lode(title,text) / absorb(slug,text) / converge(slug) / self_sign(slug,signer=helix,reason) / compress(slug,text=summary) / move_pointer(topic,slug) 为确定性写入（add_lode 回 slug+handle；absorb 回 accepted_revisions，只是提示不是门）。后续的 slug/topic 可直接原样填 handle（工具会解析回真 slug），不用记长 slug。用户明确要建主题卡而 list 为空时，必须尝试 create_card，不能只用聊天回复代替落盘。先 list/read 再决定；状态机与合法性由工具校验，拒绝就照实说。".to_string());
                         }
                         parts.push(format!(
                             "[tools available — use them before guessing; 0-token tools first, then few-token, then big LLM]\n{}\n\
