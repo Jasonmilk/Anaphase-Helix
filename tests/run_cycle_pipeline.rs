@@ -798,7 +798,7 @@ struct ConversationMemory {
 #[async_trait::async_trait]
 impl MemoryAdapter for ConversationMemory {
     async fn query(&self, _query: &str, _include_recessive: bool) -> Result<QueryResult, String> {
-        Ok(QueryResult { nodes: vec![], impasse_level: 2, suggested_actions: vec![], provenance: Some(MindProvenance { suggested_mode: "Skilled".into(), effective_mode: "Anchor".into(), negotiation: "mock".into() }) })
+        Ok(QueryResult { nodes: vec![], impasse_level: 2, suggested_actions: vec![], provenance: Some(MindProvenance { suggested_mode: "Skilled".into(), effective_mode: "Anchor".into(), negotiation: "mock".into() }), ..Default::default() })
     }
 
     async fn remember(&self, _content: &str, _parent_ids: &[String]) -> Result<String, String> {

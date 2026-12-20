@@ -65,6 +65,7 @@ use std::sync::Arc;
                 impasse_level: 0,
                 suggested_actions: vec![],
                 provenance: None,
+                ..Default::default()
             })
         }
         async fn remember(&self, _c: &str, _p: &[String]) -> Result<String, String> {
@@ -501,6 +502,36 @@ use std::sync::Arc;
                 section.chars().count()
             );
         }
+    }
+
+    #[test]
+    fn retrieval_detail_carries_nodes_edges_and_trace() {
+        let mut a = base();
+        a.context.memory_nodes = vec![mn("first"), mn("second")];
+        a.context.memory_edges = Some(vec![MemoryEdge { source_id: "n-test".into(), target_id: "n-second".into(), weight: 0.75, relation_type: "Semantic".into(), is_soft: false }]);
+        a.context.memory_trace_id = Some("trace-1".into());
+        a.context.memory_latency_ms = Some(12);
+        a.context.memory_is_partial = Some(false);
+        let d = a.memory_choice_detail().expect("detail");
+        let r = &d["memory_retrieval"];
+        assert_eq!(r["nodes"].as_array().unwrap().len(), 2, "all returned nodes, not just top 3");
+        assert_eq!(r["edges"][0]["source_id"], "n-test");
+        assert_eq!(r["edges"][0]["relation_type"], "Semantic");
+        assert_eq!(r["edges_absent"], false);
+        assert_eq!(r["trace_id"], "trace-1");
+        assert_eq!(r["latency_ms"], 12);
+        assert_eq!(r["is_partial"], false);
+        assert_eq!(r["nodes_returned"], 2);
+    }
+
+    #[test]
+    fn retrieval_detail_marks_edges_absent() {
+        let mut a = base();
+        a.context.memory_nodes = vec![mn("only")];
+        a.context.memory_edges = None;
+        let d = a.memory_choice_detail().expect("detail");
+        assert_eq!(d["memory_retrieval"]["edges"], serde_json::Value::Null);
+        assert_eq!(d["memory_retrieval"]["edges_absent"], true);
     }
 
 #[cfg(test)]

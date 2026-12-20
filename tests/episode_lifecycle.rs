@@ -40,6 +40,7 @@ impl MemoryAdapter for RecordingMemory {
             impasse_level: 0,
             suggested_actions: vec![],
             provenance: None,
+            ..Default::default()
         })
     }
     async fn remember(&self, content: &str, _parent_ids: &[String]) -> Result<String, String> {

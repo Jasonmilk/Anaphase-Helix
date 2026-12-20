@@ -21,7 +21,7 @@ use tracing::{debug, info, trace, warn};
 impl AgentLoop {
     /// One entry in the state machine: MemoryRetrieval.
     pub(super) async fn arm_memory_retrieval(&mut self) -> Result<TransitionCondition, String> {
-            info!("[MemoryRetrieval] Querying memory: {}", self.context.user_input); self.context.memory_impasse_level = 0; self.context.memory_provenance = None;
+            info!("[MemoryRetrieval] Querying memory: {}", self.context.user_input); self.context.memory_impasse_level = 0; self.context.memory_provenance = None; self.context.memory_edges = None; self.context.memory_trace_id = None; self.context.memory_latency_ms = None; self.context.memory_is_partial = None; self.context.memory_exhaustion_reason = None;
             // Rails branch (ADR-0018): external human asset, read-only,
             // deterministic. When the query lands on a rail, verbatim
             // nodes are injected and the citation contract (rail_mode)
@@ -59,7 +59,7 @@ impl AgentLoop {
             }
             match self.memory.query(&self.context.user_input, false).await {
                 Ok(result) => {
-                    self.context.memory_impasse_level = result.impasse_level; self.context.memory_provenance = result.provenance.clone(); self.context.memory_nodes = result.nodes; /* nodes */                    let cid = self.session_events_dir.as_ref().and_then(|d| { let leaf = self.context.resume_period.as_deref()?; crate::session_events::list_periods(std::path::Path::new(d), usize::MAX).ok()?.into_iter().find(|r| r.period_id == leaf).and_then(|r| r.conversation_id) }); let card = match cid { Some(cid) => self.memory.conversation_card(&cid).await.ok().flatten(), None => None }; let (job, coord) = (self.context.period_id.clone().unwrap_or_default(), self.context.resume_period.clone().unwrap_or_default()); self.context.assembled = self.memory.assemble_context(&self.context.user_input, &job, 0, "", &coord, card.as_deref()).await.ok(); /* G3-2 */
+                    self.context.memory_impasse_level = result.impasse_level; self.context.memory_provenance = result.provenance.clone(); self.context.memory_nodes = result.nodes; self.context.memory_edges = result.edges; self.context.memory_trace_id = result.trace_id; self.context.memory_latency_ms = result.latency_ms; self.context.memory_is_partial = result.is_partial; self.context.memory_exhaustion_reason = result.exhaustion_reason; /* nodes */                    let cid = self.session_events_dir.as_ref().and_then(|d| { let leaf = self.context.resume_period.as_deref()?; crate::session_events::list_periods(std::path::Path::new(d), usize::MAX).ok()?.into_iter().find(|r| r.period_id == leaf).and_then(|r| r.conversation_id) }); let card = match cid { Some(cid) => self.memory.conversation_card(&cid).await.ok().flatten(), None => None }; let (job, coord) = (self.context.period_id.clone().unwrap_or_default(), self.context.resume_period.clone().unwrap_or_default()); self.context.assembled = self.memory.assemble_context(&self.context.user_input, &job, 0, "", &coord, card.as_deref()).await.ok(); /* G3-2 */
                     self.context.suggested_actions = result.suggested_actions;
                     // P10a (helix-mind:ADR-0031): on-demand cognitive craft —
                     // deterministic zero-token orchestration BEFORE the

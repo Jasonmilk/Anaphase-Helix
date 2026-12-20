@@ -377,7 +377,7 @@ pub struct AgentContext {
     /// `ledger::unix_secs_to_rfc3339` (one time source, one format).
     pub input_at: u64,
     pub amygdala_vector: (f64, f64, f64),  // (heliotropism, pulse, vigilance)
-    pub memory_nodes: Vec<MemoryNode>,
+    pub memory_nodes: Vec<MemoryNode>, pub memory_edges: Option<Vec<crate::adapters::MemoryEdge>>, pub memory_trace_id: Option<String>, pub memory_latency_ms: Option<u64>, pub memory_is_partial: Option<bool>, pub memory_exhaustion_reason: Option<String>,
     /// **G3-2**：Mind 的结构化组装结果（`AssembleContext`）。`None` = 未取到（降级，不注入）。
     pub assembled: Option<crate::adapters::AssembledContext>,
     /// Explicit continuation (2026-09-07): when the panel asks to resume a
@@ -462,7 +462,7 @@ impl AgentLoop {
 
     fn memory_choice_detail(&self) -> Option<serde_json::Value> {
         if self.context.memory_nodes.is_empty() && self.context.memory_provenance.is_none() && self.context.memory_impasse_level == 0 { return None; }
-        let mut v = Self::choice_detail(&self.context.memory_nodes); v["memory_impasse_level"] = serde_json::json!(self.context.memory_impasse_level); if let Some(p) = &self.context.memory_provenance { v["memory_effective_mode"] = serde_json::json!(p.effective_mode); v["memory_suggested_mode"] = serde_json::json!(p.suggested_mode); } Some(v)
+        let mut v = Self::choice_detail(&self.context.memory_nodes); v["memory_impasse_level"] = serde_json::json!(self.context.memory_impasse_level); if let Some(p) = &self.context.memory_provenance { v["memory_effective_mode"] = serde_json::json!(p.effective_mode); v["memory_suggested_mode"] = serde_json::json!(p.suggested_mode); } v["memory_retrieval"] = serde_json::json!({"query": self.context.user_input, "trace_id": self.context.memory_trace_id, "latency_ms": self.context.memory_latency_ms, "is_partial": self.context.memory_is_partial, "exhaustion_reason": self.context.memory_exhaustion_reason, "edges": self.context.memory_edges, "edges_absent": self.context.memory_edges.is_none(), "nodes_returned": self.context.memory_nodes.len(), "nodes": self.context.memory_nodes, "assembly": self.context.assembled.as_ref().map(|a| serde_json::json!({"nodes_total": a.nodes_total, "nodes_kept": a.nodes_kept, "nodes_dropped": a.nodes_dropped, "budget_chars": a.budget_chars, "used_chars": a.used_chars, "budget_full": a.budget_full, "stripped_ids": a.stripped_ids})), "injected_chars": self.memory_inject_chars}); Some(v)
     }
 
     /// Create a new cognitive loop engine with Noop adapters as default

@@ -57,6 +57,7 @@ impl MemoryAdapter for WakeupMemory {
             impasse_level: 0,
             suggested_actions: vec![],
             provenance: None,
+            ..Default::default()
         })
     }
     async fn remember(&self, _content: &str, _parent_ids: &[String]) -> Result<String, String> {

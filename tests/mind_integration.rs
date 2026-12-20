@@ -89,7 +89,7 @@ impl HelixMind for MockMind {
             effective_mode: overridden,
             mode_negotiation: "mock override: body suggested a cheaper mode".into(),
             nodes: vec![mock_node("test-node-content")],
-            edges: vec![],
+            edges: vec![anaphase::helix_mind_api::Edge { source_id: "n1".into(), target_id: "n2".into(), weight: 0.75, relation_type: "Semantic".into(), is_soft: false }],
             trace_id: "mock-trace".into(),
             latency_ms: 1,
             tokens_consumed: 10,
@@ -472,6 +472,21 @@ async fn normal_closed_loop_returns_nodes() {
     assert_eq!(result.nodes[0].phase, "liquid");
     assert_eq!(result.nodes[0].activation, 0.5);
     assert_eq!(result.nodes[0].id, "n1");
+}
+
+#[tokio::test]
+async fn query_result_carries_mind_edges_and_trace_meta() {
+    let (endpoint, _, _tx, _handle) = spawn_mock_mind().await;
+    let adapter = GrpcMindAdapter::new(&endpoint, Default::default()).await.unwrap();
+    let r = adapter.query("查询", false).await.unwrap();
+    let edges = r.edges.as_ref().expect("edges reported by this adapter");
+    assert_eq!(edges.len(), 1);
+    assert_eq!((edges[0].source_id.as_str(), edges[0].target_id.as_str()), ("n1", "n2"));
+    assert_eq!(edges[0].relation_type, "Semantic");
+    assert!((edges[0].weight - 0.75).abs() < f64::EPSILON);
+    assert_eq!(r.trace_id.as_deref(), Some("mock-trace"));
+    assert_eq!(r.latency_ms, Some(1));
+    assert_eq!(r.is_partial, Some(false));
 }
 
 #[tokio::test]

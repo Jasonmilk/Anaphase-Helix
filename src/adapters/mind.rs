@@ -105,7 +105,7 @@ impl MemoryAdapter for GrpcMindAdapter {
                     .iter()
                     .map(|a| (a.node_id.clone(), a.activation))
                     .collect();
-                Ok(QueryResult {
+                Ok(QueryResult { edges: Some(inner.edges.iter().map(|e| crate::adapters::MemoryEdge { source_id: e.source_id.clone(), target_id: e.target_id.clone(), weight: e.weight, relation_type: e.relation_type.clone(), is_soft: e.is_soft }).collect()), trace_id: (!inner.trace_id.is_empty()).then(|| inner.trace_id.clone()), latency_ms: Some(inner.latency_ms), is_partial: Some(inner.is_partial), exhaustion_reason: (!inner.exhaustion_reason.is_empty()).then(|| inner.exhaustion_reason.clone()),
                     nodes: inner
                         .nodes
                         .into_iter()

@@ -75,11 +75,12 @@ pub struct AssembledContext {
     pub mind_llm_calls: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)] pub struct MemoryEdge { pub source_id: String, pub target_id: String, pub weight: f64, pub relation_type: String, pub is_soft: bool }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueryResult {
-    pub nodes: Vec<MemoryNode>,
-    pub impasse_level: u8,
-    pub suggested_actions: Vec<String>,
+    pub nodes: Vec<MemoryNode>, pub impasse_level: u8, pub suggested_actions: Vec<String>,
+    pub edges: Option<Vec<MemoryEdge>>, pub trace_id: Option<String>, pub latency_ms: Option<u64>, pub is_partial: Option<bool>, pub exhaustion_reason: Option<String>,
     /// `None` means **this adapter does not report provenance** (Noop, test doubles) —
     /// which is a different fact from "Mind reported no negotiation". Collapsing the two
     /// is the same defect as `security_gate: None` (B7) and `last_reflex_block: Option`.
@@ -186,7 +187,7 @@ impl MemoryAdapter for NoopMemoryAdapter {
             suggested_actions: vec![],
             // Noop has no provenance to report — which is NOT the same as
             // "Mind reported no negotiation".
-            provenance: None,
+            provenance: None, ..Default::default()
         })
     }
     async fn remember(&self, _content: &str, _parent_ids: &[String]) -> Result<String, String> {
