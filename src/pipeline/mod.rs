@@ -19,8 +19,7 @@ use crate::contract::{derive_seen_bloom, parse_llm_calls, Call, TtJob};
 use crate::criteria::{run_for_expect, CheckReport, RuleParams};
 use crate::evidence::{EvidenceRecord, EvidenceStore};
 use crate::ledger::{Clock, Ledger, LedgerRecord, SystemClock, VerdictStatus};
-use crate::security::{GateCheck, GateVerdict, SecurityGate};
-use crate::adapters::tentacle::GrpcTentacleAdapter;
+use crate::security::{GateCheck, GateVerdict, SecurityGate}; use crate::adapters::tentacle::GrpcTentacleAdapter;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -216,6 +215,7 @@ impl Pipeline {
              * The transport is the MemoryAdapter; no new port or tool registry
              * entry is needed. Errors are normal evidence (ok=false), so the
              * model can see and correct a refused transition. */
+            if call.tool == "memory_search" { let started = std::time::Instant::now(); let outcome = match self.lodestone.clone() { Some(m) => m.memory_search(&serde_json::json!(call.args)).await, None => Err("memory_search unavailable: no memory adapter on this pipeline".to_string()) }; let (ok, data) = match outcome { Ok(v) => (true, v.to_string()), Err(e) => (false, serde_json::json!({ "error": e }).to_string()) }; records.push(EvidenceRecord::new(&job.job_id, i as u32, "memory_search", call.expect.clone().unwrap_or(crate::contract::Expect::Ok), ok, &data, started.elapsed().as_millis() as u64)); self.emit_event(&job.job_id, 3, "end", &format!("memory_search {}", if ok { "ok" } else { "err" })); continue; }
             if call.tool == "lodestone" { let started = std::time::Instant::now(); let outcome = match self.lodestone.clone() { Some(m) => m.lodestone(&serde_json::json!(call.args)).await, None => Err("lodestone unavailable: no memory adapter on this pipeline".to_string()) }; let (ok, data) = match outcome { Ok(v) => (true, v.to_string()), Err(e) => (false, serde_json::json!({ "error": e }).to_string()) }; records.push(EvidenceRecord::new(&job.job_id, i as u32, "lodestone", call.expect.clone().unwrap_or(crate::contract::Expect::Ok), ok, &data, started.elapsed().as_millis() as u64)); self.emit_event(&job.job_id, 3, "end", &format!("lodestone {}", if ok { "ok" } else { "err" })); continue; }
 
             // Security gate before execution (ADR-0008 D'-2). Reject/HITL
