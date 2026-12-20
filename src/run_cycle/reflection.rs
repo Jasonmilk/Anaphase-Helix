@@ -262,6 +262,7 @@ impl AgentLoop {
                     match accepted {
                         Some(answer) => {
                             self.context.reasoning_output = answer;
+                            self.context.calls.clear();
                             info!(
                                 "[Reflection] finalize ok: chars={}",
                                 self.context.reasoning_output.chars().count()

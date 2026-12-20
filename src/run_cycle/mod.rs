@@ -341,7 +341,7 @@ fn remember_parents(context: &AgentContext) -> Vec<String> {
 /// Context data flowing through the cognitive cycle
 #[derive(Debug, Clone, Default)]
 pub struct AgentContext {
-    pub user_input: String, pub conversation: Option<serde_json::Value>, pub conversation_turn_key: Option<String>, pub memory_impasse_level: u8, pub memory_provenance: Option<crate::adapters::MindProvenance>,
+    pub user_input: String, pub conversation: Option<serde_json::Value>, pub conversation_turn_key: Option<String>, pub memory_impasse_level: u8, pub memory_provenance: Option<crate::adapters::MindProvenance>, pub turn_started: bool, pub turn_tool_history: String,
     /// THE DECLARATION, BESIDE THE EFFECTIVE VALUE (Cellrix:ADR-0048 §346.3 ③). `AgentLoop.mode` is what the cycle
     /// RUNS with (it must hold some value to run); this is what the config DECLARED — and it stays `None`
     /// when the config said nothing, so the event payload can carry an ABSENCE instead of a default posing as
@@ -504,7 +504,9 @@ impl AgentLoop {
         // 没有这条边，`every_returned_condition_has_a_rule` 会说
         // 「Execution can return … but the table has no edge for it」（它正是这么抓到的）。
         transitions.insert((HelixState::Execution, TransitionCondition::ExecutionRefused), HelixState::Reflection);
-        transitions.insert((HelixState::Execution, TransitionCondition::Success), HelixState::Reflection);
+        // After a successful tool batch, return to Reasoning as the NEXT Step;
+        // Reflection is for finalizing a no-tool answer (or a blocked/failed step).
+        transitions.insert((HelixState::Execution, TransitionCondition::Success), HelixState::Reasoning);
         transitions.insert((HelixState::Execution, TransitionCondition::Failure), HelixState::Reflection);
         transitions.insert((HelixState::Reflection, TransitionCondition::Success), HelixState::Perception);
 
@@ -835,7 +837,7 @@ impl AgentLoop {
             );
             return Err(format!("TUCK-GATE-REFUSED: {reason}"));
         }
-        self.context.user_input = user_input.to_string();
+        self.context.turn_started = false; self.context.turn_tool_history.clear(); self.context.user_input = user_input.to_string();
         // Time anchor (2026-09-09): the user-message arrival instant, read
         // from the single injected clock — physical fact, zero tokens.
         self.context.input_at = self.clock.now();
@@ -881,7 +883,7 @@ impl AgentLoop {
         // its doc comment advertised "finished via an impasse condition". A
         // model answering `{"impasse": true}` was reported as `done, success`.
         let mut seen_impasse = false;
-        for _ in 0..HelixState::ALL.len() {
+        let max_visits = HelixState::ALL.len() + 3 * self.run_config.cycle_cap.max(1); for _ in 0..max_visits {
             let condition = self.execute_current_state().await?;
             if condition == TransitionCondition::Impass {
                 seen_impasse = true;
@@ -1385,7 +1387,7 @@ impl AgentLoop {
                     }
                 }
                 pipeline.record_evidence(records.clone());
-                let ids: Vec<String> = records.iter().map(|r| r.evidence_id.clone()).collect();
+                let ids: Vec<String> = records.iter().map(|r| r.evidence_id.clone()).collect(); for r in &records { self.context.turn_tool_history.push_str(&format!("{} [{}]: {}\n", r.tool, if r.ok { "ok" } else { "error" }, r.data)); }
                 self.context.evidence = records;
                 info!("[Execution] Pipeline executed {} call(s): {:?}", ids.len(), ids);
                 Ok(TransitionCondition::Success)

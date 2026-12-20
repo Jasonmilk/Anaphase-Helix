@@ -108,8 +108,8 @@ impl AgentLoop {
                  * 生命周期行是「这一轮发生过」的证据，不因**谁**回答而缺席 ⇒ 早退前补写同一行。
                  * `injected_chars` 传 `None`：本路径尚未组装 prompt，**不测量 ≠ 0**。 */
                 let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());
-                let detail = self.memory_choice_detail();
-                if let Some(ev) = self.session_events.as_mut() {
+                let first = std::mem::replace(&mut self.context.turn_started, true); let detail = self.memory_choice_detail();
+                if let Some(ev) = self.session_events.as_mut().filter(|_| first) {
                     let _ = ev.emit_period_start(
                         &ts,
                         &self.context.user_input,
@@ -200,8 +200,9 @@ impl AgentLoop {
 \n[think-first (deterministic, 0 tokens)]\n{}", prompt, note.synthesis),
                 None => prompt,
             };
-            let detail = self.memory_choice_detail();
-            if let Some(ev) = self.session_events.as_mut() {
+            let prompt = if self.context.turn_tool_history.is_empty() { prompt } else { let results=self.context.turn_tool_history.chars().take(12000).collect::<String>(); format!("{}\n[tool results so far in this Turn — already executed; decide the next tool call or answer]\n{}", prompt, results) };
+            let first = std::mem::replace(&mut self.context.turn_started, true); let detail = self.memory_choice_detail();
+            if let Some(ev) = self.session_events.as_mut().filter(|_| first) {
                 let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());
                 // resume_from = machine-readable parent job id when this
                 // period continues a previous one (ProveTrack threading).

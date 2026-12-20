@@ -603,7 +603,8 @@ fn the_transition_table_has_exactly_these_edges() {
         (S::Reasoning, C::Failure, S::Reflection),
         (S::ReflexCheck, C::ReflexPassed, S::Execution),
         (S::ReflexCheck, C::ReflexBlocked, S::Reflection),
-        (S::Execution, C::Success, S::Reflection),
+        // 2026-12-20：成功工具结果不能直接 Reflection 定稿，要回到 Reasoning 形成下一步（Step）。
+        (S::Execution, C::Success, S::Reasoning),
         (S::Execution, C::Failure, S::Reflection),
         // 2026-10-28「停 = 执行点」：拒绝转 Reflection（降级只读，不是循环结束）
         (S::Execution, C::ExecutionRefused, S::Reflection),
