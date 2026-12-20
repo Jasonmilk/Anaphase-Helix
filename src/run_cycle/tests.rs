@@ -344,6 +344,7 @@ use std::sync::Arc;
             activation: 1.0,
             phase: "liquid".to_string(),
             recessive: false,
+            abstract_provenance: String::new(),
         }
     }
 
@@ -547,7 +548,7 @@ mod remember_parents_tests {
             tier: "L3".into(),
             activation: 0.5,
             phase: "liquid".into(),
-            recessive: false,
+            recessive: false, abstract_provenance: String::new(),
         }
     }
 

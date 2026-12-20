@@ -39,7 +39,7 @@ pub struct MemoryNode {
     /// Phase state: "gas"|"liquid"|"crystal" (SA-Core phase semantics).
     pub phase: String,
     /// Recessive (隐性) flag — surfaced but never injected by default.
-    pub recessive: bool,
+    pub recessive: bool, #[serde(default)] pub abstract_provenance: String,
 }
 
 /// What Mind **actually did**, and why — the part this side used to drop.

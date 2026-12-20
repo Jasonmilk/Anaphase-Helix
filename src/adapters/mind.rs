@@ -127,7 +127,7 @@ impl MemoryAdapter for GrpcMindAdapter {
                                 tier: n.node_type,
                                 activation,
                                 phase: n.phase_state,
-                                recessive: n.is_recessive,
+                                recessive: n.is_recessive, abstract_provenance: n.abstract_provenance,
                             }
                         })
                         .collect(),
