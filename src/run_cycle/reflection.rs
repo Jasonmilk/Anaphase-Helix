@@ -192,6 +192,8 @@ impl AgentLoop {
                         // round trip inside the same period — meter it too,
                         // or its cost vanishes from the period total.
                         usage::emit_usage(self);
+                        let final_think = sink.lock().unwrap().clone();
+                        if !final_think.trim().is_empty() { if let Some(ev) = self.session_events.as_mut() { let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now()); let _ = ev.emit(&ts, crate::session_events::EventType::Think, serde_json::json!({"text": final_think})); } }
                         let Ok(answer) = finalized else { break };
                         if answer.trim().is_empty() {
                             break;
