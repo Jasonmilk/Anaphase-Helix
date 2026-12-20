@@ -168,7 +168,7 @@ impl AgentLoop {
                     let mut ground_truth: Option<String> = None;
                     loop {
                         let strict = rounds > 0;
-                        if strict { if let Some(ev) = self.session_events.as_mut() { let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now()); let _ = ev.emit(&ts, crate::session_events::EventType::FrameworkNote, serde_json::json!({"kind":"finalize_forbid_tools","text":format!("框架复问（第 {} 轮）：禁止再调用工具，只能基于已有结果作答。", rounds)})); } }
+                        if strict { if let Some(ev) = self.session_events.as_mut() { let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now()); let _ = ev.emit(&ts, crate::session_events::EventType::FrameworkNote, serde_json::json!({"kind":"finalize_forbid_tools","text":format!("运行器复问（第 {} 轮）：禁止再调用工具，只能基于已有结果作答。", rounds)})); } }
                         let finalize_prompt = if strict {
                             let must_use = match &ground_truth {
                                 Some(v) => format!(
