@@ -988,7 +988,7 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         let ui: Arc<dyn UiAdapter> = Arc::new(NoopUiAdapter);
         let fear: Arc<dyn FearAdapter> = Arc::new(NoopFearAdapter);
 
-        let reflex = ReflexArc::with_default_rules();
+let reflex = ReflexArc::with_default_rules(); let model_window_tokens = match config.anaphase.flowmodus_contract_endpoint.as_deref() { Some(ep) => anaphase::context_budget::fetch_context_window(ep, config.anaphase.reasoning_model.as_deref().unwrap_or("")).await, None => None };
 
         let mut agent = AgentLoop::new(memory, reason, tool, safety, ui, fear, reflex);
         /* INJECT THE JUDGE （原引 ADR-0048 的 §233–§236 在工作区任何 ADR 里都不存在（Cellrix 索引 232→237 跳号），见 DEBTS d-adr0048-233-236）: the engine now carries a Gate built from CONFIG —
@@ -1010,7 +1010,7 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         agent.run_config = config.anaphase.run_cycle.clone();
         // O-5 (ADR-0023): cognitive-injection budget from config (protocol
         // default 800 lives in config.rs, not here).
-        agent.memory_inject_chars = config.anaphase.memory_inject_chars; agent.context.identity_chars = identity_chars; agent.context.identity_tokens = identity_tokens; agent.context_envelope_tokens = config.anaphase.context_envelope_tokens; agent.context_warn_percent = config.anaphase.context_warn_percent;
+        agent.memory_inject_chars = config.anaphase.memory_inject_chars; agent.context.identity_chars = identity_chars; agent.context.identity_tokens = identity_tokens; agent.context_envelope_tokens = config.anaphase.context_envelope_tokens; agent.context_warn_percent = config.anaphase.context_warn_percent; agent.context.model_window_tokens = model_window_tokens;
         agent.convergence =
             anaphase::session_events::ConvergenceConfig::from_config(&config.anaphase);
         agent.trace = config

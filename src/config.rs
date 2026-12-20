@@ -103,7 +103,7 @@ pub struct AnaphaseConfig {
     pub cap_http_port: u16,
 
     // New: LLM HTTP reasoning fields
-    pub reasoning_endpoint: Option<String>,
+    pub reasoning_endpoint: Option<String>, pub flowmodus_contract_endpoint: Option<String>,
     pub reasoning_model: Option<String>,
     pub reasoning_api_key: Option<String>,
     /// Tuck multi-upstream route tier (`X-Route-Tier` header). Empty = default
@@ -398,7 +398,7 @@ impl Default for AnaphaseConfig {
             cap_http_enabled: false,
             cap_http_port: 50061,
 
-            reasoning_endpoint: None,
+            reasoning_endpoint: None, flowmodus_contract_endpoint: None,
             reasoning_model: None,
             reasoning_api_key: None,
             reasoning_route_tier: None,
@@ -518,7 +518,7 @@ mod tests {
                 cellrix_endpoint: None,
                 cap_http_enabled: true,
                 cap_http_port: 50061,
-                reasoning_endpoint: None,
+                reasoning_endpoint: None, flowmodus_contract_endpoint: None,
                 reasoning_model: None,
                 reasoning_api_key: None,
                 reasoning_route_tier: None,

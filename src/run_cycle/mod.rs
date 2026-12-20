@@ -379,7 +379,7 @@ pub struct AgentContext {
     pub amygdala_vector: (f64, f64, f64),  // (heliotropism, pulse, vigilance)
     pub memory_nodes: Vec<MemoryNode>, pub memory_edges: Option<Vec<crate::adapters::MemoryEdge>>, pub memory_trace_id: Option<String>, pub memory_latency_ms: Option<u64>, pub memory_is_partial: Option<bool>, pub memory_exhaustion_reason: Option<String>, pub memory_keywords: Option<Vec<String>>,
     /// **G3-2**：Mind 的结构化组装结果（`AssembleContext`）。`None` = 未取到（降级，不注入）。
-    pub assembled: Option<crate::adapters::AssembledContext>, pub auto_cards: Option<String>, pub identity_chars: usize, pub identity_tokens: u64, pub context_budget: Option<crate::context_budget::ContextBudgetView>,
+    pub assembled: Option<crate::adapters::AssembledContext>, pub auto_cards: Option<String>, pub identity_chars: usize, pub identity_tokens: u64, pub context_budget: Option<crate::context_budget::ContextBudgetView>, pub model_window_tokens: Option<u32>,
     /// Explicit continuation (2026-09-07): when the panel asks to resume a
     /// previous experience (`job_id`), the last round's summary is injected
     /// here as true history — the new period opens as a continuation, not a
