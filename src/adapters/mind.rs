@@ -90,7 +90,7 @@ impl MemoryAdapter for GrpcMindAdapter {
         ));
         match self.client.clone().helix_query(request).await {
             Ok(response) => {
-                let inner = response.into_inner();
+                let inner = response.into_inner(); let keywords = self.client.clone().query_keywords(tonic::Request::new(crate::helix_mind_api::QueryKeywordsRequest { query: query.to_string() })).await.ok().map(|r| r.into_inner().keywords);
                 // ADR-0042 T6: the white-box must report what SA-Core actually
                 // computed this cycle (`activation_vector`, proto field 13). The
                 // vector was reserved and wired end-to-end in ADR-0042, but nothing
@@ -144,7 +144,7 @@ impl MemoryAdapter for GrpcMindAdapter {
                         suggested_mode: suggested_mode.as_str_name().to_string(),
                         effective_mode: mode_name(inner.effective_mode),
                         negotiation: inner.mode_negotiation,
-                    }),
+                    }), retrieval_keywords: keywords,
                 })
             }
             Err(e) => {

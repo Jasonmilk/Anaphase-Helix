@@ -84,7 +84,7 @@ pub struct QueryResult {
     /// `None` means **this adapter does not report provenance** (Noop, test doubles) —
     /// which is a different fact from "Mind reported no negotiation". Collapsing the two
     /// is the same defect as `security_gate: None` (B7) and `last_reflex_block: Option`.
-    pub provenance: Option<MindProvenance>,
+    pub provenance: Option<MindProvenance>, pub retrieval_keywords: Option<Vec<String>>,
 }
 
 /// Cognitive craft outcome (P10a, helix-mind:ADR-0031): the deterministic orchestration

@@ -19,7 +19,7 @@ use anaphase::helix_mind_api::{
     AdvancedQueryRequest, AlarmDue, CognitiveMode, ForgetRequest, ForgetResponse,
     HelixConsolidateRequest, HelixConsolidateResult, HelixCraftRequest, HelixCraftResult,
     HelixQueryRequest, HelixQueryResult, Node,
-    QueryRequest, QueryResponse, ReloadGeneLockRequest, ReloadGeneLockResponse, RememberRequest,
+    QueryKeywordsRequest, QueryKeywordsResponse, QueryRequest, QueryResponse, ReloadGeneLockRequest, ReloadGeneLockResponse, RememberRequest,
     RememberResponse, SuggestedAction, SyncHumanViewRequest, SyncHumanViewResponse,
     TriggerReincarnationRequest, TriggerReincarnationResponse,
 };
@@ -130,6 +130,7 @@ impl HelixMind for MockMind {
             // provenance path runs through.
             effective_mode: CognitiveMode::Skilled as i32,
             mode_negotiation: "".into(),
+            retrieval_keywords: vec![],
         }))
     }
     async fn advanced_query(
@@ -147,6 +148,7 @@ impl HelixMind for MockMind {
             // provenance path runs through.
             effective_mode: CognitiveMode::Skilled as i32,
             mode_negotiation: "".into(),
+            retrieval_keywords: vec![],
         }))
     }
     async fn forget(
@@ -154,6 +156,12 @@ impl HelixMind for MockMind {
         _request: Request<ForgetRequest>,
     ) -> Result<Response<ForgetResponse>, Status> {
         Ok(Response::new(ForgetResponse { success: true }))
+    }
+    async fn query_keywords(
+        &self,
+        _request: Request<QueryKeywordsRequest>,
+    ) -> Result<Response<QueryKeywordsResponse>, Status> {
+        Ok(Response::new(QueryKeywordsResponse { keywords: vec!["test-keyword".into()] }))
     }
     async fn helix_consolidate(
         &self,
@@ -472,6 +480,7 @@ async fn normal_closed_loop_returns_nodes() {
     assert_eq!(result.nodes[0].phase, "liquid");
     assert_eq!(result.nodes[0].activation, 0.5);
     assert_eq!(result.nodes[0].id, "n1");
+    assert_eq!(result.retrieval_keywords.as_deref(), Some(&["test-keyword".to_string()][..]), "Mind QueryKeywords RPC result is carried, not recomputed in Anaphase");
 }
 
 #[tokio::test]

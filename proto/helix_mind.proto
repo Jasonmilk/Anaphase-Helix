@@ -46,6 +46,8 @@ message QueryResponse {
   // **A fact Mind computes and does not send is indistinguishable from one it never had.**
   CognitiveMode effective_mode = 7;
   string mode_negotiation = 8;  // why this mode; empty = no negotiation happened
+  // Actual FTS tokens produced by Mind retrieval tokenizer (append-only field 9).
+  repeated string retrieval_keywords = 9;
 }
 
 message RememberRequest {
@@ -106,6 +108,9 @@ message SuggestedAction {
   string parameters = 2;     // JSON parameters conforming to CIS intent format
   string reason = 3;         // why this action is suggested
 }
+
+message QueryKeywordsRequest { string query = 1; }
+message QueryKeywordsResponse { repeated string keywords = 1; }
 
 message HelixQueryRequest {
   string query = 1;
@@ -337,6 +342,7 @@ service HelixMind {
 
   // Layer 3
   rpc HelixQuery(HelixQueryRequest) returns (HelixQueryResult);
+  rpc QueryKeywords(QueryKeywordsRequest) returns (QueryKeywordsResponse); // exact FTS tokens for display
   rpc HelixConsolidate(HelixConsolidateRequest) returns (HelixConsolidateResult);
   rpc HelixCraft(HelixCraftRequest) returns (HelixCraftResult); // P10 (ADR-0031)
   rpc AnaWakeup(AnaWakeupRequest) returns (AnaWakeupResult); // P10d (ADR-0032)
