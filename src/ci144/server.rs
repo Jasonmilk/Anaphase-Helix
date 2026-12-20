@@ -9,8 +9,7 @@ use super::{
     ActionRequest, ActionResponse, AgentEvent, CapabilityManifest, SemanticSnapshot,
     encode_frame, handshake_response,
 };
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
-use tokio::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter}; use tokio::time::Duration;
 
 
 /// Build the capability manifest for this agent (ADR-0017 D3).
@@ -57,7 +56,7 @@ pub async fn run_loop<R, W, F, H, Fut>(
     mut writer: W,
     snapshot: F,
     handle_action: H,
-    push_interval: Duration,
+    push_interval: Duration, mut outbound: Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>,
 ) -> Result<(), String>
 where
     R: AsyncReadExt + AsyncBufReadExt + Unpin,
@@ -93,10 +92,8 @@ where
     //    ActionRequests when a frame arrives. One task, no Send gymnastics,
     //    deterministic ordering (BIND-19 heartbeat interval constant lives
     //    at the caller; push cadence is the argument).
-    let mut ticker = tokio::time::interval(push_interval);
-    let hb_every = Duration::from_secs(super::HEARTBEAT_INTERVAL_SECS); let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + hb_every, hb_every);
-    let mut buf: Vec<u8> = Vec::with_capacity(4096);
-    loop {
+    let mut ticker = tokio::time::interval(push_interval); let hb_every = Duration::from_secs(super::HEARTBEAT_INTERVAL_SECS); let mut heartbeat = tokio::time::interval_at(tokio::time::Instant::now() + hb_every, hb_every);
+    let mut buf: Vec<u8> = Vec::with_capacity(4096); loop {
         let mut len_buf = [0u8; 4];
         tokio::select! {
             biased;
@@ -116,6 +113,7 @@ where
                 let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0); let frame = encode_frame(&AgentEvent::Heartbeat { epoch }).map_err(|e| format!("heartbeat encode failed: {e}"))?;
                 if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() { return Err("heartbeat write failed".to_string()); }
             }
+            ev = async { match outbound.as_mut() { Some(r) => r.recv().await, None => None } }, if outbound.is_some() => { if let Some(ev) = ev { let frame = encode_frame(&ev).map_err(|e| format!("event encode failed: {e}"))?; if writer.write_all(&frame).await.is_err() || writer.flush().await.is_err() { return Err("event write failed".to_string()); } } else { outbound = None; } }
             res = reader.read_exact(&mut len_buf) => {
                 match res {
                     Ok(_) => {}
@@ -143,9 +141,11 @@ where
                             writer.write_all(&frame).await.map_err(|e| format!("snapshot write failed: {e}"))?;
                             writer.flush().await.map_err(|e| format!("snapshot flush failed: {e}"))?;
                         }
+                        ev = async { match outbound.as_mut() { Some(r) => r.recv().await, None => None } }, if outbound.is_some() => { if let Some(ev) = ev { let frame = encode_frame(&ev).map_err(|e| format!("event encode failed: {e}"))?; writer.write_all(&frame).await.map_err(|e| format!("event write failed: {e}"))?; writer.flush().await.map_err(|e| format!("event flush failed: {e}"))?; } else { outbound = None; } }
                         response = &mut action => break response,
                     }
                 };
+                if let Some(rx) = outbound.as_mut() { while let Ok(ev) = rx.try_recv() { let frame = encode_frame(&ev).map_err(|e| format!("event encode failed: {e}"))?; writer.write_all(&frame).await.map_err(|e| format!("event write failed: {e}"))?; } if writer.flush().await.is_err() { return Err("event flush failed".to_string()); } }
                 let frame = match encode_frame(&response) {
                     Ok(f) => f,
                     Err(e) => return Err(format!("response encode failed: {e}")),
@@ -164,7 +164,7 @@ where
 pub async fn run_stdio<F, H, Fut>(
     snapshot: F,
     handle_action: H,
-    push_interval: Duration,
+    push_interval: Duration, outbound: Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>,
 ) -> Result<(), String>
 where
     F: Fn() -> SemanticSnapshot + Send + Sync + 'static,
@@ -172,5 +172,5 @@ where
     Fut: std::future::Future<Output = ActionResponse> + Send,
 {
     let stdin = tokio::io::stdin(); let stdout = tokio::io::stdout(); let reader = BufReader::new(stdin); let writer = BufWriter::new(stdout);
-    run_loop(reader, writer, snapshot, handle_action, push_interval).await
+    run_loop(reader, writer, snapshot, handle_action, push_interval, outbound).await
 }

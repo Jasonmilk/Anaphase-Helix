@@ -1226,6 +1226,8 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
      * outside this `move` closure, so the path had no gate not from intent but from capture.
      * Arc ⇒ the closure stays `Fn`; it is cloned per call (below), before the async block. */
     let gate_cfg = std::sync::Arc::new(config.anaphase.clone());
+    let (live_evt_tx, live_evt_rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::ci144::AgentEvent>();
+    let live_tx_for_action = live_evt_tx.clone();
     let handle_action = move |req: &anaphase::ci144::ActionRequest| {
         let act = std::sync::Arc::clone(&act_agent);
         // Clone owned inputs before the async block: the future must not
@@ -1235,6 +1237,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
         /* PER CALL, BEFORE THE ASYNC BLOCK (Cellrix:ADR-0048 §206): capturing the Arc INTO the async
          * block demotes this closure to `FnOnce` (measured E0525); cloning here keeps it `Fn`. */
         let gate_cfg = gate_cfg.clone();
+        let live_tx = live_tx_for_action.clone();
         async move {
         use anaphase::ci144::ActionResponse;
         match action_id.as_str() {
@@ -1242,41 +1245,31 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
                 let guard = act.try_lock();
                 match guard {
                     Ok(mut a) => {
-                        let cap = a.run_config.cycle_cap; if a.context.period_id.is_some() { a.context.resume_period = a.context.period_id.clone(); a.session_events = None; } let mut completed = false;
-                        for _ in 0..cap {
-                            match a.run_cycle_gated(&message, &gate_cfg).await {
-                                Ok(out) if out.done => {
-                                    completed = true;
-                                    break;
-                                }
-                                Ok(_) => continue,
-                                Err(e) => {
-                                    return ActionResponse::Failure {
-                                        error: format!("cycle failed: {e}"),
-                                        recoverable: true,
-                                    };
+                        let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::adapters::StreamDelta>();
+                        let ev_tx = live_tx.clone();
+                        let bridge = tokio::spawn(async move { while let Some(d) = delta_rx.recv().await { if !d.content.is_empty() { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent { message_id: "stream".to_string(), delta: d.content }); } if !d.thinking.is_empty() { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent { message_id: "thinking".to_string(), delta: d.thinking }); } } });
+                        a.stream_tx = Some(delta_tx);
+                        let result = async {
+                            let cap = a.run_config.cycle_cap; if a.context.period_id.is_some() { a.context.resume_period = a.context.period_id.clone(); a.session_events = None; } let mut completed = false;
+                            for _ in 0..cap {
+                                match a.run_cycle_gated(&message, &gate_cfg).await {
+                                    Ok(out) if out.done => { completed = true; break; }
+                                    Ok(_) => continue,
+                                    Err(e) => { return ActionResponse::Failure { error: format!("cycle failed: {e}"), recoverable: true }; }
                                 }
                             }
-                        }
-                        // Reaching here means the loop ended with the cap
-                        // exhausted and `done` never true — an incomplete
-                        // period. Reporting Success for it is the same defect
-                        // the loop had, one layer up. The reason token is
-                        // carried so a caller can tell "out of budget" from
-                        // "the model was stuck", which are different problems.
-                        if !completed {
-                            let verdict = anaphase::run_cycle::PeriodVerdict::cap_exhausted();
-                            return ActionResponse::Failure {
-                                error: format!(
-                                    "cycle did not complete within {} cycles (reason={})",
-                                    a.run_config.cycle_cap,
-                                    verdict.reason_str()
-                                ),
-                                recoverable: true,
-                            };
-                        }
-                        let text = a.context.reasoning_output.clone(); a.note_action_turn(&message).await;
-                        ActionResponse::Success { message: text }
+                            if !completed {
+                                let verdict = anaphase::run_cycle::PeriodVerdict::cap_exhausted();
+                                return ActionResponse::Failure { error: format!("cycle did not complete within {} cycles (reason={})", a.run_config.cycle_cap, verdict.reason_str()), recoverable: true };
+                            }
+                            let text = a.context.reasoning_output.clone(); a.note_action_turn(&message).await;
+                            ActionResponse::Success { message: text }
+                        }.await;
+                        a.stream_tx = None;
+                        let _ = bridge.await;
+                        let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "stream".to_string() });
+                        let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "thinking".to_string() });
+                        result
                     }
                     Err(_) => ActionResponse::Failure {
                         error: "agent busy".to_string(),
@@ -1318,6 +1311,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
         snapshot,
         handle_action,
         anaphase::ci144::SNAPSHOT_PUSH_INTERVAL,
+        Some(live_evt_rx),
     )
     .await
     .map_err(|e| std::io::Error::other(e))?;

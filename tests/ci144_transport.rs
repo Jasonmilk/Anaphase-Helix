@@ -194,6 +194,7 @@ async fn duplex_session_full_protocol() {
             snapshot,
             handle_action,
             Duration::from_millis(50),
+            None,
         )
         .await
     });
@@ -288,7 +289,7 @@ async fn snapshots_keep_ticking_while_a_slow_action_is_in_flight() {
     let server_task = tokio::spawn(async move {
         server::run_loop(
             BufReader::new(server_read), server_write, snapshot, handle_action,
-            Duration::from_millis(20),
+            Duration::from_millis(20), None,
         ).await
     });
 
@@ -328,6 +329,47 @@ async fn snapshots_keep_ticking_while_a_slow_action_is_in_flight() {
     let result = tokio::time::timeout(Duration::from_secs(5), server_task)
         .await.expect("server loop must finish after EOF").expect("server task must not panic");
     assert!(result.is_ok(), "server exited with error: {:?}", result.err());
+}
+
+#[tokio::test]
+async fn live_stream_event_precedes_action_response() {
+    let (server_side, client_side) = tokio::io::duplex(64 * 1024);
+    let (server_read, mut server_write) = tokio::io::split(server_side);
+    let (mut client_read, mut client_write) = tokio::io::split(client_side);
+    let mut client_read = BufReader::new(client_read);
+    let template = project_snapshot(&make_agent().capture(), 1700000001);
+    let snapshot = move || template.clone();
+    let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
+    let handle_action = move |_req: &ActionRequest| {
+        let tx = ev_tx.clone();
+        async move {
+            let _ = tx.send(AgentEvent::TextMessageContent { message_id: "stream".into(), delta: "li".into() });
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            ActionResponse::Success { message: "done".to_string() }
+        }
+    };
+    let server_task = tokio::spawn(async move {
+        server::run_loop(BufReader::new(server_read), server_write, snapshot, handle_action, Duration::from_millis(20), Some(ev_rx)).await
+    });
+    client_write.write_all(b"CIB/1.0 MSGPACK\n").await.unwrap(); client_write.flush().await.unwrap();
+    let mut ack = String::new(); client_read.read_line(&mut ack).await.unwrap();
+    let (first, _) = read_event(&mut client_read).await; assert!(matches!(first, AgentEvent::Manifest(_)));
+    write_request(&mut client_write, &ActionRequest { action_id: "send_message".into(), parameters: serde_json::json!({"message":"x"}), view_hash: None }).await;
+    let mut saw_content = false; let mut order = Vec::new();
+    let response = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let mut len_buf = [0u8; 4]; client_read.read_exact(&mut len_buf).await.unwrap();
+            let len = u32::from_le_bytes(len_buf) as usize; let mut payload = vec![0u8; len]; client_read.read_exact(&mut payload).await.unwrap();
+            match rmp_serde::from_slice::<ClientFrame>(&payload).unwrap() {
+                ClientFrame::Event(AgentEvent::TextMessageContent { message_id, delta }) => { assert_eq!(message_id, "stream"); assert_eq!(delta, "li"); saw_content = true; order.push("content"); }
+                ClientFrame::Event(AgentEvent::Snapshot(_)) => {}
+                ClientFrame::Event(_) => {}
+                ClientFrame::Response(r) => { order.push("response"); break r; }
+            }
+        }
+    }).await.expect("action response");
+    assert!(saw_content, "live delta was never written"); assert_eq!(order, vec!["content", "response"]); assert!(matches!(response, ActionResponse::Success { .. }));
+    client_write.shutdown().await.unwrap(); let _ = tokio::time::timeout(Duration::from_secs(3), server_task).await;
 }
 
 // --- client-side framing helpers (LE u32 + MessagePack) ---
