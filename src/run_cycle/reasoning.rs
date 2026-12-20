@@ -392,7 +392,7 @@ impl AgentLoop {
                     let planned = match &plan {
                         Ok(sig) => sig.calls.iter().map(|c| c.tool.as_str()).collect::<Vec<_>>().join(", "),
                         Err(_) => String::new(),
-                    };
+                    }; let said = match &plan { Ok(sig) if !sig.calls.is_empty() => { let (t, _) = super::plan_extract::strip_plan(&output); t.trim().to_string() }, _ => String::new() };
                     if let Some(ev) = self.session_events.as_mut() {
                         let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());
                         // 诊断（仅日志，不进事件契约）：解析出 0 个调用时，把 output 的头露出来 ——
@@ -416,7 +416,7 @@ impl AgentLoop {
                                 // empty (model refused/starved); the
                                 // client renders a clear hint instead of
                                 // pretending a blank line is an answer.
-                                "empty": output.trim().is_empty(),
+                                "empty": output.trim().is_empty(), "say": said.clone(),
                             }),
                         );
                     }
@@ -428,7 +428,7 @@ impl AgentLoop {
                         Ok(sig) => {
                             self.context.reasoning_output = output;
                             self.context.calls = sig.calls.clone();
-                            if !sig.calls.is_empty() {
+                            if !sig.calls.is_empty() { if !said.is_empty() { self.context.turn_tool_history.push_str(&format!("[assistant visible text before tool call]\n{}\n", said)); }
                                 // stage 2 (Reasoning tail): assemble the
                                 // deterministic tt_job envelope when a
                                 // pipeline is wired (job_id derived from
