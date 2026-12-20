@@ -3,6 +3,7 @@ pub mod irreversible;
 pub mod adapters;
 pub mod judge;
 pub mod run_cycle;
+pub mod context_budget;
 pub mod ci144;
 pub mod states;
 pub mod reflex;

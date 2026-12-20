@@ -766,3 +766,10 @@ target = "src/config.rs"
 cap    = 15
 k_id   = "K16-M13,K16-M15"
 reason = "codex 契约默认位置从「CWD 相对一条路」改为「CWD → 可执行文件附近」：换个目录启动不再让每个工具计划被 REFUSED（先记坑后修复）"
+
+[[seed]]
+target = "src/context_budget.rs"
+ncloc  = 33
+counter = 2
+adr = "JW-Zen/PLAN-whitebox-memory-retrieval §7.5"
+reason = "owner 2026-12-20 要求可见上下文剩余与告警：新增只读预算读模型（不新建事实源）"

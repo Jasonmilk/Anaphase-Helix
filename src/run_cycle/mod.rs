@@ -90,7 +90,7 @@ pub struct AgentSnapshot {
     /// Live ledger entries, newest first (projection, capped).
     pub ledger: Vec<crate::ledger::LedgerRecord>,
     /// Ecosystem component lights (O-1): what the body has in hand.
-    pub ecosystem: Vec<crate::gloves::GloveInfo>, pub conversation: Option<serde_json::Value>,
+    pub ecosystem: Vec<crate::gloves::GloveInfo>, pub conversation: Option<serde_json::Value>, pub context_budget: Option<crate::context_budget::ContextBudgetView>,
 }
 
 /// Episode shape for the snapshot (id / anchor / progress).
@@ -219,7 +219,7 @@ pub struct AgentLoop {
     /// only what this round needs". 0 = no injection (pure stateless).
     /// Source: config `[anaphase] memory_inject_chars` (protocol default
     /// const below, ADR-0023); main overrides from config.
-    pub memory_inject_chars: usize,
+    pub memory_inject_chars: usize, pub context_envelope_tokens: usize, pub context_warn_percent: u8,
     /// ADR-0049 D6: 会话收敛的旋钮（状态/骨架/下钻）。**缺省 = 协议默认**，
     /// main 从 `[anaphase]` 覆盖。`enabled=false` = 回到旧行为。
     pub convergence: crate::session_events::ConvergenceConfig,
@@ -379,7 +379,7 @@ pub struct AgentContext {
     pub amygdala_vector: (f64, f64, f64),  // (heliotropism, pulse, vigilance)
     pub memory_nodes: Vec<MemoryNode>, pub memory_edges: Option<Vec<crate::adapters::MemoryEdge>>, pub memory_trace_id: Option<String>, pub memory_latency_ms: Option<u64>, pub memory_is_partial: Option<bool>, pub memory_exhaustion_reason: Option<String>, pub memory_keywords: Option<Vec<String>>,
     /// **G3-2**：Mind 的结构化组装结果（`AssembleContext`）。`None` = 未取到（降级，不注入）。
-    pub assembled: Option<crate::adapters::AssembledContext>, pub auto_cards: Option<String>,
+    pub assembled: Option<crate::adapters::AssembledContext>, pub auto_cards: Option<String>, pub identity_chars: usize, pub identity_tokens: u64, pub context_budget: Option<crate::context_budget::ContextBudgetView>,
     /// Explicit continuation (2026-09-07): when the panel asks to resume a
     /// previous experience (`job_id`), the last round's summary is injected
     /// here as true history — the new period opens as a continuation, not a
@@ -536,7 +536,7 @@ impl AgentLoop {
             clock: std::sync::Arc::new(crate::ledger::SystemClock),
             rails: None,
             rails_config: crate::config::RailsConfig::default(),
-            memory_inject_chars: DEFAULT_INJECT_CHARS,
+            memory_inject_chars: DEFAULT_INJECT_CHARS, context_envelope_tokens: crate::config::DEFAULT_CONTEXT_ENVELOPE_TOKENS, context_warn_percent: crate::config::DEFAULT_CONTEXT_WARN_PERCENT,
             convergence: crate::session_events::ConvergenceConfig::default(),
             judge: std::sync::Arc::new(crate::judge::RulesJudge {
                 // config source, not literals (DNA principle 11 / ADR-0002):
@@ -625,7 +625,7 @@ impl AgentLoop {
                 first_input: e.first_input.clone(),
                 step: e.step,
             }),
-            ecosystem: self.context.ecosystem.list(), conversation: self.context.conversation.clone(),
+            ecosystem: self.context.ecosystem.list(), conversation: self.context.conversation.clone(), context_budget: self.context.context_budget.clone(),
             ledger: self
                 .pipeline
                 .as_ref()

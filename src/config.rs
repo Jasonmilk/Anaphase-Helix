@@ -67,7 +67,7 @@ pub struct Config {
 /// O-5 (ADR-0023): cognitive-injection budget protocol default — single
 /// source for both `Default` and serde-deserialization paths.
 pub const DEFAULT_MEMORY_INJECT_CHARS: usize = 800;
-fn default_memory_inject_chars() -> usize { DEFAULT_MEMORY_INJECT_CHARS }
+fn default_memory_inject_chars() -> usize { DEFAULT_MEMORY_INJECT_CHARS } pub const DEFAULT_CONTEXT_ENVELOPE_TOKENS: usize = 32000; pub const DEFAULT_CONTEXT_WARN_PERCENT: u8 = 80; fn default_context_envelope_tokens() -> usize { DEFAULT_CONTEXT_ENVELOPE_TOKENS } fn default_context_warn_percent() -> u8 { DEFAULT_CONTEXT_WARN_PERCENT }
 
 /// ADR-0049 D6: session-convergence defaults. `7 天归档隐性 / 半年压缩留存` are the
 /// user's stated defaults (intent, not a guess); `enabled` is the OFF SWITCH —
@@ -145,7 +145,7 @@ pub struct AnaphaseConfig {
     /// the Reasoning prompt, capped at this many chars. 0 = no injection
     /// (pure stateless). Protocol default 800 (ADR-0023).
     #[serde(default = "default_memory_inject_chars")]
-    pub memory_inject_chars: usize,
+    pub memory_inject_chars: usize, #[serde(default = "default_context_envelope_tokens")] pub context_envelope_tokens: usize, #[serde(default = "default_context_warn_percent")] pub context_warn_percent: u8,
     /// ADR-0049 D6: 会话收敛开关。false = 回到"只注入上一轮"（旧行为）。
     #[serde(default = "default_converge_enabled")]
     pub converge_enabled: bool,
@@ -411,7 +411,7 @@ impl Default for AnaphaseConfig {
             reasoning_redact_patterns: None,
             session_events_path: None,
             gene_lock_path: None,
-            memory_inject_chars: DEFAULT_MEMORY_INJECT_CHARS,
+            memory_inject_chars: DEFAULT_MEMORY_INJECT_CHARS, context_envelope_tokens: DEFAULT_CONTEXT_ENVELOPE_TOKENS, context_warn_percent: DEFAULT_CONTEXT_WARN_PERCENT,
             converge_enabled: DEFAULT_CONVERGE_ENABLED,
             converge_hide_after_days: DEFAULT_CONVERGE_HIDE_AFTER_DAYS,
             converge_compress_after_days: DEFAULT_CONVERGE_COMPRESS_AFTER_DAYS,
@@ -530,7 +530,7 @@ mod tests {
                 reasoning_redact_patterns: None,
                 session_events_path: None,
                 gene_lock_path: None,
-                memory_inject_chars: DEFAULT_MEMORY_INJECT_CHARS,
+                memory_inject_chars: DEFAULT_MEMORY_INJECT_CHARS, context_envelope_tokens: DEFAULT_CONTEXT_ENVELOPE_TOKENS, context_warn_percent: DEFAULT_CONTEXT_WARN_PERCENT,
             converge_enabled: DEFAULT_CONVERGE_ENABLED,
             converge_hide_after_days: DEFAULT_CONVERGE_HIDE_AFTER_DAYS,
             converge_compress_after_days: DEFAULT_CONVERGE_COMPRESS_AFTER_DAYS,

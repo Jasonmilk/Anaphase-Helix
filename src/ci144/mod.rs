@@ -315,7 +315,7 @@ pub fn project_snapshot(
                     "mode": mode_str,
                     "state": state_str,
                     "episode_step": episode_step,
-                    "ledger_entries": ledger_len,
+                    "ledger_entries": ledger_len, "context_budget": snap.context_budget.clone(),
                 }),
                 slot_binding: Some("sidebar".into()),
                 focused: false,

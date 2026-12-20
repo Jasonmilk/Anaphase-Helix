@@ -959,7 +959,7 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
 
         // 记忆适配器：DNA 铁律 6 fail-open 降级（空→Noop；连接失败→warn+Noop；成功→GrpcMindAdapter）
         /* 声明过 vs 没声明：两者都可能是"0 条"，但**不是同一件事**（见 `AgentContext::memory_configured`）。 */
-    let memory_configured = config
+    let identity_chars = identity_system.chars().count(); let identity_tokens = anaphase::context_budget::estimate_tokens(&identity_system); let memory_configured = config
         .anaphase
         .mind_endpoint
         .as_deref()
@@ -1010,7 +1010,7 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         agent.run_config = config.anaphase.run_cycle.clone();
         // O-5 (ADR-0023): cognitive-injection budget from config (protocol
         // default 800 lives in config.rs, not here).
-        agent.memory_inject_chars = config.anaphase.memory_inject_chars;
+        agent.memory_inject_chars = config.anaphase.memory_inject_chars; agent.context.identity_chars = identity_chars; agent.context.identity_tokens = identity_tokens; agent.context_envelope_tokens = config.anaphase.context_envelope_tokens; agent.context_warn_percent = config.anaphase.context_warn_percent;
         agent.convergence =
             anaphase::session_events::ConvergenceConfig::from_config(&config.anaphase);
         agent.trace = config
@@ -1333,7 +1333,7 @@ fn agent_offline_snapshot() -> anaphase::run_cycle::AgentSnapshot {
         state: anaphase::states::HelixState::Perception,
         episode: None,
         ledger: vec![],
-        ecosystem: vec![], conversation: None,
+        ecosystem: vec![], conversation: None, context_budget: None,
     }
 }
 
