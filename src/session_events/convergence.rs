@@ -401,13 +401,7 @@ pub fn skeleton_rows(
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(p.preview.as_str());
-            let label: String = label
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(cfg.skeleton_line_chars)
-                .collect();
+            let label: String = format!("{} → {}", label.split_whitespace().collect::<Vec<_>>().join(" "), p.reply.split_whitespace().collect::<Vec<_>>().join(" ")).trim_end_matches(" → ").chars().take(cfg.skeleton_line_chars).collect();
             SkeletonRow {
                 id: p.period_id.clone(),
                 status,
