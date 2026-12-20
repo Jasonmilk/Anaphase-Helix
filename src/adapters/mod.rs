@@ -260,10 +260,9 @@ pub trait ReasoningAdapter: Send + Sync {
     /// (ADR-0036): the routed fact, not the config's declared name.
     /// A derived view over `last_meta()` — the ADR-0036 contract is unchanged
     /// (ADR-0038 D8).
-    fn last_model(&self) -> Option<String> {
-        self.last_meta().model
-    }
-
+    fn last_model(&self) -> Option<String> { self.last_meta().model }
+    /// New Turn boundary: clear prior served model before route/call.
+    fn begin_turn(&self) {}
     /// Run one reasoning round trip. `trace_id` is the derived job id —
     /// carried to the gateway (x-tuck-trace) so the Tuck audit chain, the
     /// Anaphase body trace and the ledger share one join key (ProveTrack).

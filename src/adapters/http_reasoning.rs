@@ -152,9 +152,8 @@ impl ReasoningAdapter for HttpReasoningAdapter {
     /// nothing else — an adapter must not carry it across calls (D12). An
     /// absent report stays absent rather than replaying the previous call's
     /// numbers.
-    fn last_meta(&self) -> UpstreamMeta {
-        self.last_meta.lock().unwrap().clone()
-    }
+    fn last_meta(&self) -> UpstreamMeta { self.last_meta.lock().unwrap().clone() }
+    fn begin_turn(&self) { let mut m = self.last_meta.lock().unwrap(); m.model = None; m.usage = None; }
 
     async fn reason(&self, prompt: &str, _mode_label: &str, trace_id: &str) -> Result<String, String> {
         self.begin_round_trip();
@@ -259,6 +258,7 @@ impl ReasoningAdapter for HttpReasoningAdapter {
 mod tests {
     use super::*;
 
+    #[test] fn new_turn_clears_previous_served_model() { let cfg = crate::config::AnaphaseConfig::default(); let a = HttpReasoningAdapter::new(&cfg, None); a.last_meta.lock().unwrap().model = Some("old-model".into()); assert_eq!(a.last_model().as_deref(), Some("old-model")); a.begin_turn(); assert!(a.last_model().is_none(), "failed new Turn must not inherit prior model"); }
     /// Deterministic fake gateway: answers a fixed SSE chat-completions
     /// stream so the parser contract is pinned byte-for-byte.
     struct FakeSseGateway {

@@ -44,6 +44,7 @@ pub(super) async fn ensure_turn_route(agent: &mut AgentLoop) -> bool {
     if agent.context.turn_route_resolved {
         return true;
     }
+    agent.reason.begin_turn();
     let Some(cfg) = agent.route_config.clone() else {
         // Routing not wired (unit/read-only builds): existing fixed-model behavior.
         agent.context.turn_route_resolved = true;
