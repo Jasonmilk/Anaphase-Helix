@@ -341,7 +341,7 @@ fn remember_parents(context: &AgentContext) -> Vec<String> {
 /// Context data flowing through the cognitive cycle
 #[derive(Debug, Clone, Default)]
 pub struct AgentContext {
-    pub user_input: String, pub conversation: Option<serde_json::Value>, pub conversation_turn_key: Option<String>, pub memory_impasse_level: u8, pub memory_provenance: Option<crate::adapters::MindProvenance>, pub turn_started: bool, pub turn_tool_history: String,
+    pub user_input: String, pub conversation: Option<serde_json::Value>, pub conversation_turn_key: Option<String>, pub memory_impasse_level: u8, pub memory_provenance: Option<crate::adapters::MindProvenance>, pub turn_started: bool, pub turn_tool_history: String, pub steer_inbox: Option<std::sync::Arc<std::sync::Mutex<Vec<String>>>>, pub steer_messages: Vec<String>,
     /// THE DECLARATION, BESIDE THE EFFECTIVE VALUE (Cellrix:ADR-0048 §346.3 ③). `AgentLoop.mode` is what the cycle
     /// RUNS with (it must hold some value to run); this is what the config DECLARED — and it stays `None`
     /// when the config said nothing, so the event payload can carry an ABSENCE instead of a default posing as
@@ -837,7 +837,7 @@ impl AgentLoop {
             );
             return Err(format!("TUCK-GATE-REFUSED: {reason}"));
         }
-        self.context.turn_started = false; self.context.turn_tool_history.clear(); self.context.user_input = user_input.to_string();
+        self.context.turn_started = false; self.context.turn_tool_history.clear(); self.context.steer_messages.clear(); self.context.user_input = user_input.to_string();
         // Time anchor (2026-09-09): the user-message arrival instant, read
         // from the single injected clock — physical fact, zero tokens.
         self.context.input_at = self.clock.now();
@@ -883,7 +883,7 @@ impl AgentLoop {
         // its doc comment advertised "finished via an impasse condition". A
         // model answering `{"impasse": true}` was reported as `done, success`.
         let mut seen_impasse = false;
-        let max_visits = HelixState::ALL.len() + 3 * self.run_config.cycle_cap.max(1); for _ in 0..max_visits {
+        let max_visits = HelixState::ALL.len() + 3 * self.run_config.cycle_cap.max(1); for _ in 0..max_visits { if self.current_state == HelixState::Reasoning { if let Some(q) = self.context.steer_inbox.clone() { let incoming: Vec<String> = { let mut g = q.lock().unwrap(); std::mem::take(&mut *g) }; for msg in incoming { if let Some(ev) = self.session_events.as_mut() { let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now()); let _ = ev.emit(&ts, crate::session_events::EventType::UserMessage, serde_json::json!({"text": msg, "steer": true})); } self.context.steer_messages.push(msg); } } }
             let condition = self.execute_current_state().await?;
             if condition == TransitionCondition::Impass {
                 seen_impasse = true;

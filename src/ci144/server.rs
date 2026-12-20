@@ -33,6 +33,7 @@ pub fn make_manifest() -> CapabilityManifest {
             Action { id: "status".to_string(), label: "Query current cognitive status".to_string(), security_class: SecurityClass::Normal, lease_ms: None, parameters: serde_json::json!({}) },
             Action { id: "send_message".to_string(), label: "Send a message to Helix (one cognitive period)".to_string(), security_class: SecurityClass::Normal, lease_ms: None, parameters: serde_json::json!({ "message": { "type": "string" } }) },
             Action { id: "resume_session".to_string(), label: "Open an experience (empty id = new session)".to_string(), security_class: SecurityClass::Normal, lease_ms: None, parameters: serde_json::json!({ "conversation_id": { "type": "string" }, "period_id": { "type": "string" } }) },
+            Action { id: "steer_message".to_string(), label: "Steer the active Turn at the next Step".to_string(), security_class: SecurityClass::Normal, lease_ms: None, parameters: serde_json::json!({ "message": { "type": "string" } }) },
         ],
         /* **五区布局由 agent 声明**（2026-12-06）：中行横分 侧栏/主区，其下 证轨/聊天/状态。 */
         layout_hints: Some(LayoutHints {

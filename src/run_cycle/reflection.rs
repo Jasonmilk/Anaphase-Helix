@@ -158,6 +158,7 @@ impl AgentLoop {
                     // the honest evidence echo rather than leaking JSON.
                     let history = self.session_events_dir.as_ref().and_then(|d| self.context.resume_period.as_deref().and_then(|leaf| crate::session_events::convergence::skeleton_for_prompt(d, leaf, &self.convergence, self.clock.now()))).map(|sk| format!("\n[conversation so far — one line per round, oldest first; `!body <id>` retrieves any round in full]\n{sk}")).or_else(|| self.context.resume.as_ref().map(|r| format!("\n[previous episode — true history of this conversation's last round]\n{r}"))); let history = history.as_deref().unwrap_or("");
                     if let Some(ev) = self.session_events.as_mut() { let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now()); let _ = ev.emit(&ts, crate::session_events::EventType::FrameworkNote, serde_json::json!({"kind":"finalize_start","text":"工具结果已就绪；进入最终整理。本轮最终整理只回答，不再调用工具。"})); }
+                    let steered_input = if self.context.steer_messages.is_empty() { self.context.user_input.clone() } else { format!("{}\n\nUser updates received while this Turn was running (they override the original request where they conflict):\n{}", self.context.user_input, self.context.steer_messages.join("\n")) };
                     let mut rounds = 0u32;
                     let mut accepted: Option<String> = None;
                     // Set when the reply contradicted a tool's own scalar
@@ -177,14 +178,14 @@ impl AgentLoop {
                             };
                             format!(
                                 "{}\nOriginal question: {}\nTool results:\n{}\n\nThe tool calls above have ALREADY been executed. You cannot call a tool again. Answer the user's question now, in natural language, using only these results. If they are insufficient, say plainly what is missing. No JSON, no tool calls, no internal format.{}",
-                                history, self.context.user_input,
+                                history, steered_input,
                                 lines.join("\n"),
                                 must_use
                             )
                         } else {
                             format!(
                                 "{}\nOriginal question: {}\nTool results:\n{}\n\nAnswer the user's question directly in natural language, concise, no JSON, no internal format.",
-                                history, self.context.user_input,
+                                history, steered_input,
                                 lines.join("\n")
                             )
                         };

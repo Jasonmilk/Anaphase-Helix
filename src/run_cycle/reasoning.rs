@@ -200,7 +200,7 @@ impl AgentLoop {
 \n[think-first (deterministic, 0 tokens)]\n{}", prompt, note.synthesis),
                 None => prompt,
             };
-            let prompt = if self.context.turn_tool_history.is_empty() { prompt } else { let results=self.context.turn_tool_history.chars().take(12000).collect::<String>(); format!("{}\n[tool results so far in this Turn — already executed; decide the next tool call or answer]\n{}", prompt, results) };
+            let prompt = if self.context.turn_tool_history.is_empty() { prompt } else { let results=self.context.turn_tool_history.chars().take(12000).collect::<String>(); format!("{}\n[tool results so far in this Turn — already executed; decide the next tool call or answer]\n{}", prompt, results) }; let prompt = if self.context.steer_messages.is_empty() { prompt } else { format!("{}\n[user messages sent while this Turn was running — answer them now as part of this Step]\n{}", prompt, self.context.steer_messages.join("\n")) };
             let first = std::mem::replace(&mut self.context.turn_started, true); let detail = self.memory_choice_detail();
             if let Some(ev) = self.session_events.as_mut().filter(|_| first) {
                 let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now());

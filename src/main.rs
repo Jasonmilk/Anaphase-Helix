@@ -1196,6 +1196,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
     let built = build_agent(&config).await;
     let activity_ring = built.events.clone();
     let agent = std::sync::Arc::new(tokio::sync::Mutex::new(built.agent));
+    let steer_inbox = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new())); { let mut a = agent.lock().await; a.context.steer_inbox = Some(steer_inbox.clone()); }
 
     eprintln!("Anaphase CI-144 transport mode active (ADR-0017): full stack assembled (mind+tentacle+pipeline+rails)");
 
@@ -1228,6 +1229,7 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
     let gate_cfg = std::sync::Arc::new(config.anaphase.clone());
     let (live_evt_tx, live_evt_rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::ci144::AgentEvent>();
     let live_tx_for_action = live_evt_tx.clone();
+    let steer_for_action = steer_inbox.clone();
     let handle_action = move |req: &anaphase::ci144::ActionRequest| {
         let act = std::sync::Arc::clone(&act_agent);
         // Clone owned inputs before the async block: the future must not
@@ -1237,14 +1239,13 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
         /* PER CALL, BEFORE THE ASYNC BLOCK (Cellrix:ADR-0048 §206): capturing the Arc INTO the async
          * block demotes this closure to `FnOnce` (measured E0525); cloning here keeps it `Fn`. */
         let gate_cfg = gate_cfg.clone();
-        let live_tx = live_tx_for_action.clone();
+        let live_tx = live_tx_for_action.clone(); let steer_inbox = steer_for_action.clone();
         async move {
         use anaphase::ci144::ActionResponse;
         match action_id.as_str() {
             "send_message" => {
-                let guard = act.try_lock();
-                match guard {
-                    Ok(mut a) => {
+                match act.clone().try_lock_owned() {
+                    Ok(mut a) => { tokio::spawn(async move {
                         let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::adapters::StreamDelta>();
                         let ev_tx = live_tx.clone();
                         let bridge = tokio::spawn(async move { let mut gate = 0u8; let mut started = false;
@@ -1274,13 +1275,12 @@ a.stream_tx = Some(delta_tx); a.agent_events = Some(live_tx.clone());
                         let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "stream".to_string() });
                         let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "thinking".to_string() });
                         result
+                    }); ActionResponse::Success { message: "accepted".to_string() }
                     }
-                    Err(_) => ActionResponse::Failure {
-                        error: "agent busy".to_string(),
-                        recoverable: true,
-                    },
+                    Err(_) => ActionResponse::Failure { error: "agent busy".to_string(), recoverable: true },
                 }
             }
+            "steer_message" => { if act.try_lock().is_err() { steer_inbox.lock().unwrap().push(message); ActionResponse::Success { message: "steer accepted for next Step".to_string() } } else { ActionResponse::Failure { error: "no active turn".to_string(), recoverable: true } } }
             "resume_session" => match act.try_lock() { Ok(mut a) => match a.select_experience_at(&conversation_id, &period_id).await { Ok(()) => ActionResponse::Success { message: "experience selected".to_string() }, Err(e) => ActionResponse::Failure { error: e, recoverable: true } }, Err(_) => ActionResponse::Failure { error: "agent busy".to_string(), recoverable: true } },
             "status" => {
                 let guard = act.try_lock();
