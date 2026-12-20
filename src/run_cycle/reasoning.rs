@@ -19,8 +19,7 @@
 
 use super::{fold_memory_nodes_with_report, usage, AgentLoop, TransitionCondition};
 use crate::contract::parse_reasoning_output;
-use crate::ledger::unix_secs_to_rfc3339;
-use crate::pipeline::Pipeline;
+use crate::ledger::unix_secs_to_rfc3339; use crate::pipeline::Pipeline;
 use tracing::{debug, info, trace, warn};
 
 impl AgentLoop {
@@ -169,6 +168,7 @@ impl AgentLoop {
                     format!("{}\n{}\n{}", prompt, a.stable_prefix, a.volatile_tail)
                 }
             };
+            let prompt = match self.context.auto_cards.as_deref() { Some(c) if !c.is_empty() => { injected_chars += c.chars().count(); format!("{}\n{}", prompt, c) }, _ => prompt };
             /* ADR-0049 D3 (lodestone-spec:ADR-0002 D6 L0): the continuation carries the CHAIN'S
              * SKELETON — one bounded line per round — not a truncated copy of the last round.
              * Measured before this (experiment A, 21 rounds): the prompt was still 288 chars and
