@@ -395,8 +395,11 @@ impl HelixMind for MockMind {
             verdict: "green".into(), reason: String::new(), used_premise_indices: vec![0, 1],
             used_premises: req.premises.into_iter().take(2).collect(),
             target_claim_id: req.target_claim_id, target_slot_id: req.target_slot_id, target_version: 1,
-            derivation_json: "{}".into(), admitted: false, proof_chain: "premise → target".into(),
+            derivation_json: "{}".into(), admitted: false, proof_chain: "premise → target".into(), edge_candidate_json: "{}".into(),
         }))
+    }
+    async fn l2_admit_derivation(&self, _request: Request<anaphase::helix_mind_api::L2AdmitDerivationRequest>) -> Result<Response<anaphase::helix_mind_api::L2AdmitDerivationResult>, Status> {
+        Ok(Response::new(anaphase::helix_mind_api::L2AdmitDerivationResult { admitted: false, reason: "mock".into(), target_phase: String::new() }))
     }
 }
 

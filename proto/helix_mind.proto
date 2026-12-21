@@ -361,6 +361,17 @@ message L2ClaimListResult {
 }
 message L2ClaimGetRequest { string claim_id = 1; }
 message L2ClaimGetResult { bool found = 1; L2ClaimSummary claim = 2; }
+
+message L2AdmitDerivationRequest {
+  string edge_candidate_json = 1; // exact EdgeCandidate from Verify result
+  string certificate_json = 2;
+  string verifier_json = 3;       // HonorStamp(role=verifier), signed over edge_candidate_cid
+}
+message L2AdmitDerivationResult {
+  bool admitted = 1;
+  string reason = 2;
+  string target_phase = 3;
+}
 message L2DerivationPremise { string claim_id = 1; uint32 version = 2; string slot_id = 3; }
 message L2VerifyDerivationRequest {
   repeated L2DerivationPremise premises = 1;
@@ -379,6 +390,7 @@ message L2VerifyDerivationResult {
   string derivation_json = 8;          // replayable candidate payload
   bool admitted = 9;                   // always false for this RPC
   string proof_chain = 10;             // human-readable chain for UI display
+  string edge_candidate_json = 11;     // deterministic EdgeCandidate (sign this cid for admission)
 }
 
 
@@ -414,6 +426,7 @@ service HelixMind {
   rpc L2ClaimList(L2ClaimListRequest) returns (L2ClaimListResult); // P4 read-only
   rpc L2ClaimGet(L2ClaimGetRequest) returns (L2ClaimGetResult);     // P4 read-only
   rpc L2VerifyDerivation(L2VerifyDerivationRequest) returns (L2VerifyDerivationResult); // P5 candidate
+  rpc L2AdmitDerivation(L2AdmitDerivationRequest) returns (L2AdmitDerivationResult);   // P5 signed admission
 }
 
 // ---------- Lodestone cards (minimal tool contract, 2026-12-17) ----------
