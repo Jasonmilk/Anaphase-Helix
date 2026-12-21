@@ -331,7 +331,7 @@ impl MemoryAdapter for GrpcMindAdapter {
         let used = r.used_premises.iter().map(|p| serde_json::json!({"claim_id": p.claim_id, "version": p.version, "slot_id": p.slot_id})).collect::<Vec<_>>();
         Ok(serde_json::json!({"verdict": r.verdict, "reason": r.reason, "used_premise_indices": r.used_premise_indices,
             "used_premises": used, "target_claim_id": r.target_claim_id, "target_slot_id": r.target_slot_id,
-            "target_version": r.target_version, "admitted": r.admitted, "derivation_json": r.derivation_json}))
+            "target_version": r.target_version, "admitted": r.admitted, "derivation_json": r.derivation_json, "proof_chain": r.proof_chain}))
     }
 
     async fn conversation_append(&self, conversation_id: &str, turn_key: &str, entries: &[(String, String)], card: Option<&str>) -> Result<u64, String> { use crate::helix_mind_api::*; let mut c = self.client.clone(); let entries = entries.iter().map(|(role, text)| ConversationEntry { seq: 0, role: role.clone(), text: text.clone() }).collect::<Vec<_>>(); let r = c.conversation_append(tonic::Request::new(ConversationAppendRequest { conversation_id: conversation_id.to_string(), turn_key: turn_key.to_string(), entries, card: card.unwrap_or("").to_string() })).await.map_err(|e| e.to_string())?.into_inner(); Ok(r.as_of_seq) }

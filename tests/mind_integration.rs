@@ -395,7 +395,7 @@ impl HelixMind for MockMind {
             verdict: "green".into(), reason: String::new(), used_premise_indices: vec![0, 1],
             used_premises: req.premises.into_iter().take(2).collect(),
             target_claim_id: req.target_claim_id, target_slot_id: req.target_slot_id, target_version: 1,
-            derivation_json: "{}".into(), admitted: false,
+            derivation_json: "{}".into(), admitted: false, proof_chain: "premise → target".into(),
         }))
     }
 }
@@ -867,4 +867,5 @@ async fn verify_derivation_tool_maps_grpc_candidate_not_admitted() {
     assert_eq!(out["admitted"], false);
     assert_eq!(out["used_premise_indices"], serde_json::json!([0,1]));
     assert_eq!(out["used_premises"].as_array().unwrap().len(), 2);
+    assert_eq!(out["proof_chain"], "premise → target");
 }
