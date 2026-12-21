@@ -385,6 +385,25 @@ use std::sync::Arc;
     }
 
     #[test]
+    fn verify_derivation_evidence_emits_proof_chain_ui_text_only_when_present() {
+        let r = crate::evidence::EvidenceRecord::new("job", 2, "verify_derivation", crate::contract::Expect::Ok, true,
+            &serde_json::json!({"verdict":"green","proof_chain":"1. c1 × -1\n⇒ target","admitted":false}).to_string(), 1);
+        let ev = super::proof_chain_ui_event(&r).expect("verify_derivation proof must surface");
+        match ev {
+            crate::ci144::AgentEvent::TextMessageContent { message_id, delta } => {
+                assert_eq!(message_id, "l2-proof#2");
+                assert!(delta.contains("admitted=false") && delta.contains("c1 × -1"));
+            }
+            other => panic!("wrong UI event: {other:?}"),
+        }
+        let blank = crate::evidence::EvidenceRecord::new("job", 3, "verify_derivation", crate::contract::Expect::Ok, true,
+            &serde_json::json!({"verdict":"green"}).to_string(), 1);
+        assert!(super::proof_chain_ui_event(&blank).is_none());
+        let other_tool = crate::evidence::EvidenceRecord::new("job", 4, "calc", crate::contract::Expect::Ok, true, "{}", 1);
+        assert!(super::proof_chain_ui_event(&other_tool).is_none());
+    }
+
+    #[test]
     fn fold_l2_claims_is_citable_only_and_uses_progressive_fields() {
         let c = L2ClaimBrief { claim_id: "first_law".into(), name: "热力学第一定律".into(),
             aliases: vec!["闭系能量守恒".into()], formal_json: "{\"kind\":\"eq\"}".into(),

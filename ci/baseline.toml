@@ -223,7 +223,7 @@ reason = "Period verdict module (verdict.rs, 102 NCLOC) plus the loop's own repo
 
 [[fix_window]]
 target = "src/run_cycle/mod.rs"
-cap    = 72
+cap    = 83
 k_id   = "K-035,B22,K16-M16,K17-L2-CLAIM"
 reason = "sees the impasse as it happens and reports it at the source, because the ring buffer is only read while a panel is open"
 

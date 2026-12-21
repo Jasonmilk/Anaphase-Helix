@@ -278,6 +278,21 @@ pub fn fold_memory_nodes_with_report(nodes: &[MemoryNode], budget: usize) -> (St
     rep.budget_full = false;
     rep.injected_chars = acc.chars().count(); (acc, rep)
 }
+/// P5 UI bridge: when verify_derivation evidence carries a Mind-generated
+/// proof_chain, emit it over the existing assistant-text stream. The label keeps
+/// it distinct from model prose; Cellrix renders unknown message_ids as text.
+pub fn proof_chain_ui_event(r: &crate::evidence::EvidenceRecord) -> Option<crate::ci144::AgentEvent> {
+    if r.tool != "verify_derivation" || !r.ok { return None; }
+    let v: serde_json::Value = serde_json::from_str(&r.data).ok()?;
+    let chain = v.get("proof_chain")?.as_str()?;
+    if chain.is_empty() { return None; }
+    let verdict = v.get("verdict").and_then(|x| x.as_str()).unwrap_or("?");
+    Some(crate::ci144::AgentEvent::TextMessageContent {
+        message_id: format!("l2-proof#{}", r.call_index),
+        delta: format!("\n\n[L2 derivation — {verdict}; admitted=false · from verify_derivation]\n{chain}\n"),
+    })
+}
+
 /// P4: deterministic prompt block for read-only L2 claims. Only Citable cards are
 /// eligible; name/alias/formula/scope/credit are shown, never full source excerpts.
 /// Empty if budget is zero or nothing fits. This is separate from memory nodes.
@@ -1426,7 +1441,7 @@ impl AgentLoop {
             return Ok(TransitionCondition::Failure);
         }; if let Some(tx) = &self.agent_events { for (i, c) in self.context.calls.iter().enumerate() { let _ = tx.send(crate::ci144::AgentEvent::ToolCallStart { call_id: format!("tool#{i}"), tool: c.tool.clone() }); } }
         match { pipeline.memory_index = self.context.memory_nodes.iter().map(|n| (n.id.clone(), n.when.clone(), n.content.chars().take(40).collect::<String>())).collect(); pipeline.lodestone = Some(memory_for_tools); pipeline.execute_calls(&job, &labels).await } {
-            Ok(records) => { if let Some(tx) = &self.agent_events { for r in &records { let _ = tx.send(crate::ci144::AgentEvent::ToolCallEnd { call_id: format!("tool#{}", r.call_index), ok: r.ok }); } }
+            Ok(records) => { if let Some(tx) = &self.agent_events { for r in &records { let _ = tx.send(crate::ci144::AgentEvent::ToolCallEnd { call_id: format!("tool#{}", r.call_index), ok: r.ok }); if let Some(ev) = proof_chain_ui_event(r) { let _ = tx.send(ev); } } }
                 // Session events: one tool/call + tool/result pair per
                 // executed call (redacted on write). The evidence rows carry
                 // tool, args shape, result and duration — the turn timeline
