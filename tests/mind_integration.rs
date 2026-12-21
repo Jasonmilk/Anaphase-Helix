@@ -862,7 +862,7 @@ async fn verify_derivation_tool_maps_grpc_candidate_not_admitted() {
     let (endpoint, _, _tx, _handle) = spawn_mock_mind().await;
     let adapter = GrpcMindAdapter::new(&endpoint, Default::default()).await.unwrap();
     let out = adapter.verify_derivation(&serde_json::json!({
-        "premises": [{"claim_id":"c1","version":1,"slot_id":"s1"},{"claim_id":"c3","version":1,"slot_id":"s1"}],
+        "premises": [{"claim_id":"c1","version":"v1","slot_id":"s1"},{"claim_id":"c3","version":1,"slot_id":"s1"}],
         "target_claim_id":"target", "target_slot_id":"s1",
         "certificate": [{"kind":"num","value":"-1"},{"kind":"num","value":"1"}]
     })).await.unwrap();

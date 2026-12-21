@@ -316,7 +316,10 @@ impl MemoryAdapter for GrpcMindAdapter {
         for p in arr {
             let claim_id = p.get("claim_id").and_then(|v| v.as_str()).ok_or("verify_derivation: premise.claim_id missing")?;
             let slot_id = p.get("slot_id").and_then(|v| v.as_str()).ok_or("verify_derivation: premise.slot_id missing")?;
-            let version = p.get("version").and_then(|v| v.as_u64()).ok_or("verify_derivation: premise.version missing")? as u32;
+            let vv = p.get("version").ok_or("verify_derivation: premise.version missing")?;
+            let version = if let Some(n) = vv.as_u64() { n as u32 }
+                else if let Some(t) = vv.as_str() { t.trim().trim_start_matches('v').parse::<u32>().map_err(|_| "verify_derivation: premise.version must be a number or vN")? }
+                else { return Err("verify_derivation: premise.version must be a number or vN".into()); };
             premises.push(L2DerivationPremise { claim_id: claim_id.to_string(), version, slot_id: slot_id.to_string() });
         }
         let target_claim_id = args.get("target_claim_id").and_then(|v| v.as_str()).ok_or("verify_derivation: target_claim_id missing")?.to_string();
