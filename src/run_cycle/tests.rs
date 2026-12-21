@@ -419,7 +419,11 @@ use std::sync::Arc;
         assert!(!out.contains("来源摘录"));
         let mut partial = c.clone(); partial.use_class = "assumption_only".into();
         assert_eq!(super::fold_l2_claims(&[partial], 2000), "");
-        assert_eq!(super::fold_l2_claims(&[c], 0), "");
+        assert_eq!(super::fold_l2_claims(&[c.clone()], 0), "");
+        let c2 = L2ClaimBrief { claim_id: "second".into(), name: "第二条".into(), use_class: "citable".into(), ..Default::default() };
+        let (out, used) = super::fold_l2_claims_with_used(&[c.clone(), c2], 330);
+        assert!(!out.is_empty());
+        assert_eq!(used.len(), 1, "only claims that fit the prompt budget are evidence");
     }
 
     #[test]
@@ -561,6 +565,15 @@ use std::sync::Arc;
         assert_eq!(r["latency_ms"], 12);
         assert_eq!(r["is_partial"], false);
         assert_eq!(r["nodes_returned"], 2);
+    }
+
+    #[test]
+    fn retrieval_detail_carries_l2_claims_even_without_memory() {
+        let mut a = base();
+        a.context.l2_claims = vec![L2ClaimBrief { claim_id: "c1".into(), name: "热力学第一定律".into(), use_class: "citable".into(), ..Default::default() }];
+        let d = a.memory_choice_detail().expect("L2 claims alone must make detail present");
+        assert_eq!(d["l2_claims"][0]["claim_id"], "c1");
+        assert_eq!(d["l2_claims"][0]["name"], "热力学第一定律");
     }
 
     #[test]

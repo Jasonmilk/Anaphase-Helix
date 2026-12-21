@@ -175,7 +175,7 @@ impl AgentLoop {
             };
             let prompt = match self.context.auto_cards.as_deref() { Some(c) if !c.is_empty() => { injected_chars += c.chars().count(); format!("{}\n{}", prompt, c) }, _ => prompt };
             let prompt = {
-                let l2 = super::fold_l2_claims(&self.context.l2_claims, self.memory_inject_chars);
+                let l2 = super::fold_l2_claims(&self.context.l2_claims, self.l2_inject_chars);
                 if l2.is_empty() { prompt } else { injected_chars += l2.chars().count(); format!("{}\n{}", prompt, l2) }
             };
             /* ADR-0049 D3 (lodestone-spec:ADR-0002 D6 L0): the continuation carries the CHAIN'S

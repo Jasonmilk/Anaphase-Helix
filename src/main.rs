@@ -1016,7 +1016,7 @@ let reflex = ReflexArc::with_default_rules(); let model_window_tokens = match co
         agent.run_config = config.anaphase.run_cycle.clone();
         // O-5 (ADR-0023): cognitive-injection budget from config (protocol
         // default 800 lives in config.rs, not here).
-        agent.memory_inject_chars = config.anaphase.memory_inject_chars; agent.context.identity_chars = identity_chars; agent.context.identity_tokens = identity_tokens; agent.context_envelope_tokens = config.anaphase.context_envelope_tokens; agent.context_warn_percent = config.anaphase.context_warn_percent; agent.context.model_window_tokens = model_window_tokens;
+        agent.memory_inject_chars = config.anaphase.memory_inject_chars; agent.l2_inject_chars = config.anaphase.mind.l2_inject_chars; agent.context.identity_chars = identity_chars; agent.context.identity_tokens = identity_tokens; agent.context_envelope_tokens = config.anaphase.context_envelope_tokens; agent.context_warn_percent = config.anaphase.context_warn_percent; agent.context.model_window_tokens = model_window_tokens;
         agent.convergence =
             anaphase::session_events::ConvergenceConfig::from_config(&config.anaphase);
         agent.trace = config

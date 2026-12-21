@@ -67,6 +67,7 @@ pub struct Config {
 /// O-5 (ADR-0023): cognitive-injection budget protocol default — single
 /// source for both `Default` and serde-deserialization paths.
 pub const DEFAULT_MEMORY_INJECT_CHARS: usize = 800;
+pub const DEFAULT_L2_INJECT_CHARS: usize = 1600;
 fn default_memory_inject_chars() -> usize { DEFAULT_MEMORY_INJECT_CHARS } pub const DEFAULT_CONTEXT_ENVELOPE_TOKENS: usize = 32000; pub const DEFAULT_CONTEXT_WARN_PERCENT: u8 = 80; fn default_context_envelope_tokens() -> usize { DEFAULT_CONTEXT_ENVELOPE_TOKENS } fn default_context_warn_percent() -> u8 { DEFAULT_CONTEXT_WARN_PERCENT }
 
 /// ADR-0049 D6: session-convergence defaults. `7 天归档隐性 / 半年压缩留存` are the
@@ -658,6 +659,8 @@ pub struct MindConfig {
     pub craft_constraints: String,
     /// P4 L2 claims: max citable claim briefs requested for prompt injection.
     pub l2_claim_limit: u32,
+    /// Separate prompt budget for the deterministic L2 claim block.
+    pub l2_inject_chars: usize,
 }
 
 impl Default for MindConfig {
@@ -680,6 +683,7 @@ impl Default for MindConfig {
             ],
             craft_constraints: "deterministic only, no speculation".into(),
             l2_claim_limit: 3,
+            l2_inject_chars: DEFAULT_L2_INJECT_CHARS,
             explore_keywords: vec![
                 "探索".into(),
                 "研究".into(),

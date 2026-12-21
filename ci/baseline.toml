@@ -223,7 +223,7 @@ reason = "Period verdict module (verdict.rs, 102 NCLOC) plus the loop's own repo
 
 [[fix_window]]
 target = "src/run_cycle/mod.rs"
-cap    = 83
+cap    = 85
 k_id   = "K-035,B22,K16-M16,K17-L2-CLAIM"
 reason = "sees the impasse as it happens and reports it at the source, because the ring buffer is only read while a panel is open"
 
@@ -763,7 +763,7 @@ reason = "过程带规模策略独立成模块：削在生产端，展示层只�
 
 [[fix_window]]
 target = "src/config.rs"
-cap    = 24
+cap    = 27
 k_id   = "K16-M13,K16-M15,K16-M16,K17-L2-CLAIM"
 reason = "codex 契约默认位置从「CWD 相对一条路」改为「CWD → 可执行文件附近」：换个目录启动不再让每个工具计划被 REFUSED（先记坑后修复）"
 

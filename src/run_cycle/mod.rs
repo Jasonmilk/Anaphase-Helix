@@ -223,7 +223,7 @@ pub struct AgentLoop {
     /// only what this round needs". 0 = no injection (pure stateless).
     /// Source: config `[anaphase] memory_inject_chars` (protocol default
     /// const below, ADR-0023); main overrides from config.
-    pub memory_inject_chars: usize, pub context_envelope_tokens: usize, pub context_warn_percent: u8,
+    pub memory_inject_chars: usize, pub l2_inject_chars: usize, pub context_envelope_tokens: usize, pub context_warn_percent: u8,
     /// ADR-0049 D6: 会话收敛的旋钮（状态/骨架/下钻）。**缺省 = 协议默认**，
     /// main 从 `[anaphase]` 覆盖。`enabled=false` = 回到旧行为。
     pub convergence: crate::session_events::ConvergenceConfig,
@@ -297,12 +297,16 @@ pub fn proof_chain_ui_event(r: &crate::evidence::EvidenceRecord) -> Option<crate
 /// eligible; name/alias/formula/scope/credit are shown, never full source excerpts.
 /// Empty if budget is zero or nothing fits. This is separate from memory nodes.
 pub fn fold_l2_claims(claims: &[crate::adapters::L2ClaimBrief], budget: usize) -> String {
-    if budget == 0 || claims.is_empty() { return String::new(); }
-    let header = "[L2 claims — verified citable knowledge, separate from memories; scope is a condition of use]
-";
+    fold_l2_claims_with_used(claims, budget).0
+}
+/// Same formatter, but also returns the claims that actually fit the budget —
+/// the evidence trail must report what entered the prompt, not everything fetched.
+pub fn fold_l2_claims_with_used(claims: &[crate::adapters::L2ClaimBrief], budget: usize) -> (String, Vec<crate::adapters::L2ClaimBrief>) {
+    if budget == 0 || claims.is_empty() { return (String::new(), Vec::new()); }
+    let header = "[L2 claims — verified citable knowledge, separate from memories; scope is a condition of use. When you rely on one, cite its name and claim_id in your reply.]\n";
     let mut out = header.to_string();
     let mut used = out.chars().count();
-    let mut any = false;
+    let mut used_claims = Vec::new();
     for c in claims {
         if c.use_class != "citable" { continue; }
         let mut line = format!("- [{} · {}/{}] {}", c.use_class, c.supported, c.total, c.name);
@@ -314,11 +318,10 @@ pub fn fold_l2_claims(claims: &[crate::adapters::L2ClaimBrief], budget: usize) -
         line.push_str(&format!(" | claim_id: {}", c.claim_id));
         let n = line.chars().count() + 1;
         if used + n > budget { break; }
-        used += n; out.push_str(&line); out.push('\n'); any = true;
+        used += n; out.push_str(&line); out.push('\n'); used_claims.push(c.clone());
     }
-    if any { out } else { String::new() }
+    if used_claims.is_empty() { (String::new(), Vec::new()) } else { (out, used_claims) }
 }
-
 /// **降级具名**（2026-12-15）：注入为空时是哪一种——`config_off` / `mind_unavailable` / `empty_result`（闭合枚举，单一源）。/// **降级具名**（2026-12-15）：注入为空时是哪一种——`config_off` / `mind_unavailable` / `empty_result`（闭合枚举，单一源）。
 pub fn degrade_reason(config_on: bool, has_assembled: bool, tail_empty: bool) -> Option<&'static str> {
     if !config_on { Some("config_off") } else if !has_assembled { Some("mind_unavailable") } else if tail_empty { Some("empty_result") } else { None }
@@ -516,8 +519,8 @@ impl AgentLoop {
     }
 
     fn memory_choice_detail(&self) -> Option<serde_json::Value> {
-        if self.context.memory_nodes.is_empty() && self.context.memory_provenance.is_none() && self.context.memory_impasse_level == 0 && self.context.auto_cards.is_none() { return None; }
-        let mut v = Self::choice_detail(&self.context.memory_nodes); v["memory_impasse_level"] = serde_json::json!(self.context.memory_impasse_level); if let Some(p) = &self.context.memory_provenance { v["memory_effective_mode"] = serde_json::json!(p.effective_mode); v["memory_suggested_mode"] = serde_json::json!(p.suggested_mode); } v["memory_retrieval"] = serde_json::json!({"query": self.context.user_input, "trace_id": self.context.memory_trace_id, "latency_ms": self.context.memory_latency_ms, "is_partial": self.context.memory_is_partial, "exhaustion_reason": self.context.memory_exhaustion_reason, "keywords": self.context.memory_keywords, "edges": self.context.memory_edges, "edges_absent": self.context.memory_edges.is_none(), "nodes_returned": self.context.memory_nodes.len(), "nodes": self.context.memory_nodes, "assembly": self.context.assembled.as_ref().map(|a| serde_json::json!({"nodes_total": a.nodes_total, "nodes_kept": a.nodes_kept, "nodes_dropped": a.nodes_dropped, "budget_chars": a.budget_chars, "used_chars": a.used_chars, "budget_full": a.budget_full, "stripped_ids": a.stripped_ids})), "injected_chars": self.memory_inject_chars}); v["card_retrieval"]=self.context.auto_cards.clone().into(); Some(v)
+        if self.context.memory_nodes.is_empty() && self.context.memory_provenance.is_none() && self.context.memory_impasse_level == 0 && self.context.auto_cards.is_none() && self.context.l2_claims.is_empty() { return None; }
+        let mut v = Self::choice_detail(&self.context.memory_nodes); v["memory_impasse_level"] = serde_json::json!(self.context.memory_impasse_level); if let Some(p) = &self.context.memory_provenance { v["memory_effective_mode"] = serde_json::json!(p.effective_mode); v["memory_suggested_mode"] = serde_json::json!(p.suggested_mode); } v["memory_retrieval"] = serde_json::json!({"query": self.context.user_input, "trace_id": self.context.memory_trace_id, "latency_ms": self.context.memory_latency_ms, "is_partial": self.context.memory_is_partial, "exhaustion_reason": self.context.memory_exhaustion_reason, "keywords": self.context.memory_keywords, "edges": self.context.memory_edges, "edges_absent": self.context.memory_edges.is_none(), "nodes_returned": self.context.memory_nodes.len(), "nodes": self.context.memory_nodes, "assembly": self.context.assembled.as_ref().map(|a| serde_json::json!({"nodes_total": a.nodes_total, "nodes_kept": a.nodes_kept, "nodes_dropped": a.nodes_dropped, "budget_chars": a.budget_chars, "used_chars": a.used_chars, "budget_full": a.budget_full, "stripped_ids": a.stripped_ids})), "injected_chars": self.memory_inject_chars}); v["card_retrieval"]=self.context.auto_cards.clone().into(); if !self.context.l2_claims.is_empty() { let used = fold_l2_claims_with_used(&self.context.l2_claims, self.l2_inject_chars).1; v["l2_claims"] = serde_json::json!(used); v["l2_claims_retrieved"] = serde_json::json!(self.context.l2_claims.len()); } Some(v)
     }
 
     /// Create a new cognitive loop engine with Noop adapters as default
@@ -591,7 +594,7 @@ impl AgentLoop {
             clock: std::sync::Arc::new(crate::ledger::SystemClock),
             rails: None,
             rails_config: crate::config::RailsConfig::default(),
-            memory_inject_chars: DEFAULT_INJECT_CHARS, context_envelope_tokens: crate::config::DEFAULT_CONTEXT_ENVELOPE_TOKENS, context_warn_percent: crate::config::DEFAULT_CONTEXT_WARN_PERCENT,
+            memory_inject_chars: DEFAULT_INJECT_CHARS, l2_inject_chars: crate::config::DEFAULT_L2_INJECT_CHARS, context_envelope_tokens: crate::config::DEFAULT_CONTEXT_ENVELOPE_TOKENS, context_warn_percent: crate::config::DEFAULT_CONTEXT_WARN_PERCENT,
             convergence: crate::session_events::ConvergenceConfig::default(),
             judge: std::sync::Arc::new(crate::judge::RulesJudge {
                 // config source, not literals (DNA principle 11 / ADR-0002):
