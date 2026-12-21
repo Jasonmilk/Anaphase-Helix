@@ -349,6 +349,8 @@ message L2ClaimSummary {
   repeated string originators = 14;
   repeated string registrars = 15;
   string content_cid = 16;
+  string language = 17;
+  string claim_kind = 18;
 }
 message L2ClaimListRequest {
   string query = 1;

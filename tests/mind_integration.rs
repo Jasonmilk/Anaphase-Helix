@@ -383,7 +383,7 @@ impl HelixMind for MockMind {
             formal_json: "{\"kind\":\"eq\"}".into(), scope: vec!["thermo".into()], assumptions: vec![],
             source_ids: vec!["src".into()], phase: "crystal".into(), use_class: "citable".into(),
             supported: 1, total: 1, originators: vec!["Jason".into()], registrars: vec!["Helix 7th Dash".into()],
-            content_cid: "sha256:test".into(),
+            content_cid: "sha256:test".into(), language: "zh".into(), claim_kind: "law".into(),
         }], total: 1 }))
     }
     async fn l2_claim_get(&self, _request: Request<L2ClaimGetRequest>) -> Result<Response<L2ClaimGetResult>, Status> {
