@@ -293,6 +293,17 @@ pub fn proof_chain_ui_event(r: &crate::evidence::EvidenceRecord) -> Option<crate
     })
 }
 
+fn memory_source_session(n: &crate::adapters::MemoryNode) -> Option<String> {
+    if let Some(pos) = n.content.find("Session: ") {
+        let t = n.content[pos + 9..].split_whitespace().next().unwrap_or("").trim_end_matches('.');
+        if t.starts_with("run-") { return Some(t.to_string()); }
+    }
+    n.abstract_provenance.strip_prefix("craft#").and_then(|s| s.split_whitespace().next()).filter(|t| t.starts_with("run-")).map(str::to_string)
+}
+fn memory_speaker(n: &crate::adapters::MemoryNode) -> Option<&'static str> {
+    if n.content.trim_start().starts_with("User said:") { Some("user") } else if n.abstract_provenance.starts_with("craft#") { Some("helix-craft") } else { None }
+}
+
 /// P4: deterministic prompt block for read-only L2 claims. Only Citable cards are
 /// eligible; name/alias/formula/scope/credit are shown, never full source excerpts.
 /// Empty if budget is zero or nothing fits. This is separate from memory nodes.
@@ -520,7 +531,38 @@ impl AgentLoop {
 
     fn memory_choice_detail(&self) -> Option<serde_json::Value> {
         if self.context.memory_nodes.is_empty() && self.context.memory_provenance.is_none() && self.context.memory_impasse_level == 0 && self.context.auto_cards.is_none() && self.context.l2_claims.is_empty() { return None; }
-        let mut v = Self::choice_detail(&self.context.memory_nodes); v["memory_impasse_level"] = serde_json::json!(self.context.memory_impasse_level); if let Some(p) = &self.context.memory_provenance { v["memory_effective_mode"] = serde_json::json!(p.effective_mode); v["memory_suggested_mode"] = serde_json::json!(p.suggested_mode); } v["memory_retrieval"] = serde_json::json!({"query": self.context.user_input, "trace_id": self.context.memory_trace_id, "latency_ms": self.context.memory_latency_ms, "is_partial": self.context.memory_is_partial, "exhaustion_reason": self.context.memory_exhaustion_reason, "keywords": self.context.memory_keywords, "edges": self.context.memory_edges, "edges_absent": self.context.memory_edges.is_none(), "nodes_returned": self.context.memory_nodes.len(), "nodes": self.context.memory_nodes, "assembly": self.context.assembled.as_ref().map(|a| serde_json::json!({"nodes_total": a.nodes_total, "nodes_kept": a.nodes_kept, "nodes_dropped": a.nodes_dropped, "budget_chars": a.budget_chars, "used_chars": a.used_chars, "budget_full": a.budget_full, "stripped_ids": a.stripped_ids})), "injected_chars": self.memory_inject_chars}); v["card_retrieval"]=self.context.auto_cards.clone().into(); if !self.context.l2_claims.is_empty() { let used = fold_l2_claims_with_used(&self.context.l2_claims, self.l2_inject_chars).1; v["l2_claims"] = serde_json::json!(used); v["l2_claims_retrieved"] = serde_json::json!(self.context.l2_claims.len()); } Some(v)
+        let mut v = Self::choice_detail(&self.context.memory_nodes); v["memory_impasse_level"] = serde_json::json!(self.context.memory_impasse_level); if let Some(p) = &self.context.memory_provenance { v["memory_effective_mode"] = serde_json::json!(p.effective_mode); v["memory_suggested_mode"] = serde_json::json!(p.suggested_mode); } v["memory_retrieval"] = serde_json::json!({"query": self.context.user_input, "trace_id": self.context.memory_trace_id, "latency_ms": self.context.memory_latency_ms, "is_partial": self.context.memory_is_partial, "exhaustion_reason": self.context.memory_exhaustion_reason, "keywords": self.context.memory_keywords, "edges": self.context.memory_edges, "edges_absent": self.context.memory_edges.is_none(), "nodes_returned": self.context.memory_nodes.len(), "nodes": self.context.memory_nodes, "assembly": self.context.assembled.as_ref().map(|a| serde_json::json!({"nodes_total": a.nodes_total, "nodes_kept": a.nodes_kept, "nodes_dropped": a.nodes_dropped, "budget_chars": a.budget_chars, "used_chars": a.used_chars, "budget_full": a.budget_full, "stripped_ids": a.stripped_ids})), "injected_chars": self.memory_inject_chars}); v["card_retrieval"]=self.context.auto_cards.clone().into(); let l2_used = fold_l2_claims_with_used(&self.context.l2_claims, self.l2_inject_chars).1;
+        if !self.context.l2_claims.is_empty() { v["l2_claims"] = serde_json::json!(&l2_used); v["l2_claims_retrieved"] = serde_json::json!(self.context.l2_claims.len()); }
+        v["context_manifest"] = self.context_manifest(&l2_used);
+        Some(v)
+    }
+
+    /// Three-lane proof-track contract: instruction / claim / episode. `included`
+    /// is computed from the same budgets the prompt uses; dropped memory ids come
+    /// from Mind's `dropped[]`, never guessed from node counts.
+    fn context_manifest(&self, l2_used: &[crate::adapters::L2ClaimBrief]) -> serde_json::Value {
+        let memory_active = self.memory_inject_chars > 0 && self.context.assembled.as_ref().map(|a| !a.volatile_tail.is_empty()).unwrap_or(false);
+        let episodes: Vec<serde_json::Value> = self.context.memory_nodes.iter().map(|n| {
+            let dropped = self.context.assembled.as_ref().map(|a| a.dropped_ids.iter().any(|id| id == &n.id)).unwrap_or(false);
+            let meta_stripped = self.context.assembled.as_ref().map(|a| a.stripped_ids.iter().any(|id| id == &n.id)).unwrap_or(false);
+            serde_json::json!({
+                "kind": "episode", "node_id": n.id, "tier": n.tier, "when": n.when,
+                "source_session": memory_source_session(n), "speaker": memory_speaker(n),
+                "included": memory_active && !dropped,
+                "dropped_reason": if !memory_active { serde_json::json!("not_assembled") } else if dropped { serde_json::json!("budget") } else { serde_json::Value::Null },
+                "tail_metadata_stripped": meta_stripped, "chars": n.content.chars().count(),
+            })
+        }).collect();
+        let claims: Vec<serde_json::Value> = l2_used.iter().map(|c| serde_json::json!({
+            "kind": "claim", "claim_id": c.claim_id, "name": c.name, "use_class": c.use_class,
+            "content_cid": c.content_cid, "included": true,
+        })).collect();
+        serde_json::json!({
+            "schema": "context-manifest-v0",
+            "instructions": {"lane": "instruction", "included": self.context.identity_chars > 0, "chars": self.context.identity_chars},
+            "claims": {"lane": "claim", "items": claims, "retrieved": self.context.l2_claims.len()},
+            "episodes": {"lane": "episode", "items": episodes, "retrieved": self.context.memory_nodes.len()},
+        })
     }
 
     /// Create a new cognitive loop engine with Noop adapters as default

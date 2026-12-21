@@ -52,9 +52,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let built = build_agent(&config).await;
     let mut agent = built.agent;
     let shared_events = built.events;
-    // Startup smoke is not a human experience. When no explicit --input was asked for,
-    // keep its session events out of the real 经历 store (every daemon boot used to add
-    // a synthetic "Calculate 2 to the power of 10" root).
+    // Yes, no default startup cycle. Hiding only `session_events_dir` was not
+    // enough: the old smoke path still wrote `memory.remember(...)` (L3) and
+    // could wake/consolidate, so every daemon boot leaked a synthetic
+    // "Calculate 2 to the power of 10" memory whose session was gone. Only an
+    // explicit `--input` or explicit config `smoke_input` may run a demo turn.
+    let has_explicit_demo_input =
+        explicit_demo_input_requested(cli_input.as_deref(), config.anaphase.smoke_input.as_deref());
     if cli_input.is_none() { agent.session_events_dir = None; }
 
     // Candidate G-T2: shared snapshot projection (None = HTTP disabled).
@@ -827,6 +831,17 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
 
     println!("Press Ctrl+C to shutdown the service");
 
+    if !has_explicit_demo_input {
+        // Keep the HTTP snapshot usable before the first human turn, then wait
+        // for Ctrl+C exactly like the old daemon path; no model/memory cycle.
+        if let Some(shared) = &shared_snapshot {
+            *shared.lock().unwrap() = Some(agent.capture());
+        }
+        tokio::signal::ctrl_c().await?;
+        println!("Shutting down...");
+        return Ok(());
+    }
+
     let user_input = cli_input
         .or_else(|| config.anaphase.smoke_input.clone())
         .unwrap_or_else(|| DEFAULT_SMOKE_INPUT.to_string());
@@ -1393,6 +1408,12 @@ a.stream_tx = Some(delta_tx); a.agent_events = Some(live_tx.clone());
     Ok(())
 }
 
+/// A daemon boot with no explicit input must not run the old demo turn:
+/// that turn leaks synthetic L3 memories whose session events do not exist.
+fn explicit_demo_input_requested(cli_input: Option<&str>, smoke_input: Option<&str>) -> bool {
+    cli_input.is_some() || smoke_input.is_some()
+}
+
 /// Offline placeholder snapshot for the projection when the agent mutex is
 /// momentarily contended (never blocks the push tick; physical fact: the
 /// projection degrades to "unknown", it never lies).
@@ -1630,5 +1651,12 @@ mod builtin_tool_tests {
         lines.clear();
         append_builtin_tools(&mut lines, &c);
         assert!(lines.iter().any(|l| l.starts_with("builtin: verify_derivation")));
+    }
+
+    #[test]
+    fn startup_smoke_requires_explicit_input() {
+        assert!(!explicit_demo_input_requested(None, None));
+        assert!(explicit_demo_input_requested(Some("question"), None));
+        assert!(explicit_demo_input_requested(None, Some("configured demo")));
     }
 }

@@ -70,6 +70,8 @@ pub struct AssembledContext {
     pub stable_prefix: String, pub volatile_tail: String,
     pub budget_chars: u32, pub used_chars: u32, pub nodes_total: u32, pub nodes_kept: u32, pub nodes_dropped: u32,
     pub budget_full: bool, pub stripped_tail_lines: u32, pub stripped_ids: Vec<String>,
+    /// Node ids dropped by the Mind assembly budget (exact, from `dropped[]`).
+    pub dropped_ids: Vec<String>,
     pub snapshot_coord: String, pub rule_id: String,
     pub mind_llm_calls: u64,
 }

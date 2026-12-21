@@ -574,6 +574,27 @@ use std::sync::Arc;
         let d = a.memory_choice_detail().expect("L2 claims alone must make detail present");
         assert_eq!(d["l2_claims"][0]["claim_id"], "c1");
         assert_eq!(d["l2_claims"][0]["name"], "热力学第一定律");
+        assert_eq!(d["context_manifest"]["claims"]["items"][0]["claim_id"], "c1");
+        assert_eq!(d["context_manifest"]["claims"]["items"][0]["included"], true);
+    }
+
+    #[test]
+    fn context_manifest_marks_included_and_dropped_episodes_with_session_provenance() {
+        let mut a = base();
+        let mut n1 = mn("User said: hello\nCycle completed.\nSession: run-abc-p1"); n1.id = "n1".into(); n1.when = Some("2026-12-21T00:00:00Z".into());
+        let mut n2 = mn("no session text"); n2.id = "n2".into();
+        let mut n3 = mn("third\nCycle done\nSession: run-abc-p3"); n3.id = "n3".into();
+        a.context.memory_nodes = vec![n1, n2, n3];
+        a.context.assembled = Some(crate::adapters::AssembledContext { volatile_tail: "memory text".into(), dropped_ids: vec!["n2".into()], stripped_ids: vec!["n3".into()], ..Default::default() });
+        let d = a.memory_choice_detail().unwrap();
+        let e = &d["context_manifest"]["episodes"]["items"];
+        assert_eq!(e[0]["included"], true, "non-dropped memory was in the prompt");
+        assert_eq!(e[0]["source_session"], "run-abc-p1");
+        assert_eq!(e[0]["speaker"], "user");
+        assert_eq!(e[1]["included"], false, "budget-dropped memory did not enter the prompt");
+        assert_eq!(e[1]["dropped_reason"], "budget");
+        assert_eq!(e[2]["included"], true, "metadata-stripped memory is still included");
+        assert_eq!(e[2]["tail_metadata_stripped"], true);
     }
 
     #[test]
