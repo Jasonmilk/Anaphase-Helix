@@ -361,6 +361,25 @@ message L2ClaimListResult {
 }
 message L2ClaimGetRequest { string claim_id = 1; }
 message L2ClaimGetResult { bool found = 1; L2ClaimSummary claim = 2; }
+message L2DerivationPremise { string claim_id = 1; uint32 version = 2; string slot_id = 3; }
+message L2VerifyDerivationRequest {
+  repeated L2DerivationPremise premises = 1;
+  string target_claim_id = 2;
+  string target_slot_id = 3;
+  string certificate_json = 4; // JSON array of algebra-v0 Expr
+}
+message L2VerifyDerivationResult {
+  string verdict = 1;                  // green | red
+  string reason = 2;
+  repeated uint32 used_premise_indices = 3;
+  repeated L2DerivationPremise used_premises = 4;
+  string target_claim_id = 5;
+  string target_slot_id = 6;
+  uint32 target_version = 7;
+  string derivation_json = 8;          // replayable candidate payload
+  bool admitted = 9;                   // always false for this RPC
+}
+
 
 // ---------- Service ----------
 service HelixMind {
@@ -393,6 +412,7 @@ service HelixMind {
   rpc ConversationCard(ConversationCardRequest) returns (ConversationCardResult); // 2026-12-17
   rpc L2ClaimList(L2ClaimListRequest) returns (L2ClaimListResult); // P4 read-only
   rpc L2ClaimGet(L2ClaimGetRequest) returns (L2ClaimGetResult);     // P4 read-only
+  rpc L2VerifyDerivation(L2VerifyDerivationRequest) returns (L2VerifyDerivationResult); // P5 candidate
 }
 
 // ---------- Lodestone cards (minimal tool contract, 2026-12-17) ----------

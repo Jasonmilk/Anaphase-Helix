@@ -181,6 +181,10 @@ pub trait MemoryAdapter: Send + Sync {
     /// P4 (helix-mind:ADR-0046): read-only Citable L2 claims for this query.
     /// Default = unavailable; loop treats absence as no L2 injection, never as a claim.
     async fn l2_claims(&self, _query: &str) -> Result<Vec<L2ClaimBrief>, String> { Err("l2 claims unavailable".to_string()) }
+    /// P5 (helix-mind:ADR-0046): deterministic, read-only algebraic derivation
+    /// certificate check. Args are the JSON shape of L2VerifyDerivation; result
+    /// is always a candidate (admitted=false), never a phase write.
+    async fn verify_derivation(&self, _args: &serde_json::Value) -> Result<serde_json::Value, String> { Err("verify_derivation unavailable".to_string()) }
 
     /// 统一记忆搜索（白盒计划 P1）：一个调用，两个来源 lane。
     /// scope=both 默认；memory=只查 Mind 原始记忆；cards=只查主题卡。

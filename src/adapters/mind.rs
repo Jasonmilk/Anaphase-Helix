@@ -24,7 +24,7 @@ use crate::helix_mind_api::helix_mind_client::HelixMindClient;
 use crate::helix_mind_api::{
     AnaWakeupAckRequest, AnaWakeupRequest, AutonomyLevel, BudgetTier, CognitiveMode, EnergyContext,
     HelixConsolidateRequest, HelixCraftRequest, HelixQueryRequest, RememberRequest,
-    L2ClaimListRequest,
+    L2ClaimListRequest, L2DerivationPremise, L2VerifyDerivationRequest,
 };
 use super::{MemoryAdapter, MemoryNode, MindProvenance, QueryResult};
 
@@ -308,6 +308,30 @@ impl MemoryAdapter for GrpcMindAdapter {
             supported: c.supported, total: c.total, originators: c.originators,
             registrars: c.registrars, content_cid: c.content_cid,
         }).collect())
+    }
+
+    async fn verify_derivation(&self, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let arr = args.get("premises").and_then(|v| v.as_array()).ok_or("verify_derivation: premises must be an array")?;
+        let mut premises = Vec::new();
+        for p in arr {
+            let claim_id = p.get("claim_id").and_then(|v| v.as_str()).ok_or("verify_derivation: premise.claim_id missing")?;
+            let slot_id = p.get("slot_id").and_then(|v| v.as_str()).ok_or("verify_derivation: premise.slot_id missing")?;
+            let version = p.get("version").and_then(|v| v.as_u64()).ok_or("verify_derivation: premise.version missing")? as u32;
+            premises.push(L2DerivationPremise { claim_id: claim_id.to_string(), version, slot_id: slot_id.to_string() });
+        }
+        let target_claim_id = args.get("target_claim_id").and_then(|v| v.as_str()).ok_or("verify_derivation: target_claim_id missing")?.to_string();
+        let target_slot_id = args.get("target_slot_id").and_then(|v| v.as_str()).ok_or("verify_derivation: target_slot_id missing")?.to_string();
+        let certificate_json = match args.get("certificate_json").or_else(|| args.get("certificate")) {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(v) => serde_json::to_string(v).map_err(|e| e.to_string())?,
+            None => return Err("verify_derivation: certificate_json missing".into()),
+        };
+        let req = L2VerifyDerivationRequest { premises, target_claim_id, target_slot_id, certificate_json };
+        let r = self.client.clone().l2_verify_derivation(tonic::Request::new(req)).await.map_err(|e| e.to_string())?.into_inner();
+        let used = r.used_premises.iter().map(|p| serde_json::json!({"claim_id": p.claim_id, "version": p.version, "slot_id": p.slot_id})).collect::<Vec<_>>();
+        Ok(serde_json::json!({"verdict": r.verdict, "reason": r.reason, "used_premise_indices": r.used_premise_indices,
+            "used_premises": used, "target_claim_id": r.target_claim_id, "target_slot_id": r.target_slot_id,
+            "target_version": r.target_version, "admitted": r.admitted, "derivation_json": r.derivation_json}))
     }
 
     async fn conversation_append(&self, conversation_id: &str, turn_key: &str, entries: &[(String, String)], card: Option<&str>) -> Result<u64, String> { use crate::helix_mind_api::*; let mut c = self.client.clone(); let entries = entries.iter().map(|(role, text)| ConversationEntry { seq: 0, role: role.clone(), text: text.clone() }).collect::<Vec<_>>(); let r = c.conversation_append(tonic::Request::new(ConversationAppendRequest { conversation_id: conversation_id.to_string(), turn_key: turn_key.to_string(), entries, card: card.unwrap_or("").to_string() })).await.map_err(|e| e.to_string())?.into_inner(); Ok(r.as_of_seq) }

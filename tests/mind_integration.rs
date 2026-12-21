@@ -19,7 +19,7 @@ use anaphase::helix_mind_api::{
     AdvancedQueryRequest, AlarmDue, CognitiveMode, ForgetRequest, ForgetResponse,
     HelixConsolidateRequest, HelixConsolidateResult, HelixCraftRequest, HelixCraftResult,
     HelixQueryRequest, HelixQueryResult, Node, L2ClaimGetRequest, L2ClaimGetResult,
-    L2ClaimListRequest, L2ClaimListResult, L2ClaimSummary,
+    L2ClaimListRequest, L2ClaimListResult, L2ClaimSummary, L2VerifyDerivationRequest, L2VerifyDerivationResult,
     QueryKeywordsRequest, QueryKeywordsResponse, QueryRequest, QueryResponse, ReloadGeneLockRequest, ReloadGeneLockResponse, RememberRequest,
     RememberResponse, SuggestedAction, SyncHumanViewRequest, SyncHumanViewResponse,
     TriggerReincarnationRequest, TriggerReincarnationResponse,
@@ -388,6 +388,15 @@ impl HelixMind for MockMind {
     }
     async fn l2_claim_get(&self, _request: Request<L2ClaimGetRequest>) -> Result<Response<L2ClaimGetResult>, Status> {
         Ok(Response::new(L2ClaimGetResult { found: false, claim: None }))
+    }
+    async fn l2_verify_derivation(&self, request: Request<L2VerifyDerivationRequest>) -> Result<Response<L2VerifyDerivationResult>, Status> {
+        let req = request.into_inner();
+        Ok(Response::new(L2VerifyDerivationResult {
+            verdict: "green".into(), reason: String::new(), used_premise_indices: vec![0, 1],
+            used_premises: req.premises.into_iter().take(2).collect(),
+            target_claim_id: req.target_claim_id, target_slot_id: req.target_slot_id, target_version: 1,
+            derivation_json: "{}".into(), admitted: false,
+        }))
     }
 }
 
@@ -842,4 +851,20 @@ async fn l2_claims_maps_grpc_citable_projection() {
     assert_eq!(claims[0].use_class, "citable");
     assert_eq!(claims[0].scope, vec!["thermo"]);
     assert_eq!(claims[0].originators, vec!["Jason"]);
+}
+
+
+#[tokio::test]
+async fn verify_derivation_tool_maps_grpc_candidate_not_admitted() {
+    let (endpoint, _, _tx, _handle) = spawn_mock_mind().await;
+    let adapter = GrpcMindAdapter::new(&endpoint, Default::default()).await.unwrap();
+    let out = adapter.verify_derivation(&serde_json::json!({
+        "premises": [{"claim_id":"c1","version":1,"slot_id":"s1"},{"claim_id":"c3","version":1,"slot_id":"s1"}],
+        "target_claim_id":"target", "target_slot_id":"s1",
+        "certificate": [{"kind":"num","value":"-1"},{"kind":"num","value":"1"}]
+    })).await.unwrap();
+    assert_eq!(out["verdict"], "green");
+    assert_eq!(out["admitted"], false);
+    assert_eq!(out["used_premise_indices"], serde_json::json!([0,1]));
+    assert_eq!(out["used_premises"].as_array().unwrap().len(), 2);
 }
