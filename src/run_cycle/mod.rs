@@ -278,7 +278,33 @@ pub fn fold_memory_nodes_with_report(nodes: &[MemoryNode], budget: usize) -> (St
     rep.budget_full = false;
     rep.injected_chars = acc.chars().count(); (acc, rep)
 }
-/// **降级具名**（2026-12-15）：注入为空时是哪一种——`config_off` / `mind_unavailable` / `empty_result`（闭合枚举，单一源）。
+/// P4: deterministic prompt block for read-only L2 claims. Only Citable cards are
+/// eligible; name/alias/formula/scope/credit are shown, never full source excerpts.
+/// Empty if budget is zero or nothing fits. This is separate from memory nodes.
+pub fn fold_l2_claims(claims: &[crate::adapters::L2ClaimBrief], budget: usize) -> String {
+    if budget == 0 || claims.is_empty() { return String::new(); }
+    let header = "[L2 claims — verified citable knowledge, separate from memories; scope is a condition of use]
+";
+    let mut out = header.to_string();
+    let mut used = out.chars().count();
+    let mut any = false;
+    for c in claims {
+        if c.use_class != "citable" { continue; }
+        let mut line = format!("- [{} · {}/{}] {}", c.use_class, c.supported, c.total, c.name);
+        if !c.aliases.is_empty() { line.push_str(&format!(" | aliases: {}", c.aliases.join(", "))); }
+        if !c.formal_json.is_empty() { line.push_str(&format!(" | formal: {}", c.formal_json)); }
+        if !c.scope.is_empty() { line.push_str(&format!(" | scope: {}", c.scope.join(", "))); }
+        if !c.originators.is_empty() { line.push_str(&format!(" | originator: {}", c.originators.join(", "))); }
+        if !c.registrars.is_empty() { line.push_str(&format!(" | registrar: {}", c.registrars.join(", "))); }
+        line.push_str(&format!(" | claim_id: {}", c.claim_id));
+        let n = line.chars().count() + 1;
+        if used + n > budget { break; }
+        used += n; out.push_str(&line); out.push('\n'); any = true;
+    }
+    if any { out } else { String::new() }
+}
+
+/// **降级具名**（2026-12-15）：注入为空时是哪一种——`config_off` / `mind_unavailable` / `empty_result`（闭合枚举，单一源）。/// **降级具名**（2026-12-15）：注入为空时是哪一种——`config_off` / `mind_unavailable` / `empty_result`（闭合枚举，单一源）。
 pub fn degrade_reason(config_on: bool, has_assembled: bool, tail_empty: bool) -> Option<&'static str> {
     if !config_on { Some("config_off") } else if !has_assembled { Some("mind_unavailable") } else if tail_empty { Some("empty_result") } else { None }
 }
@@ -384,6 +410,7 @@ pub struct AgentContext {
     /// `ledger::unix_secs_to_rfc3339` (one time source, one format).
     pub input_at: u64,
     pub amygdala_vector: (f64, f64, f64),  // (heliotropism, pulse, vigilance)
+    pub l2_claims: Vec<crate::adapters::L2ClaimBrief>,
     pub memory_nodes: Vec<MemoryNode>, pub memory_edges: Option<Vec<crate::adapters::MemoryEdge>>, pub memory_trace_id: Option<String>, pub memory_latency_ms: Option<u64>, pub memory_is_partial: Option<bool>, pub memory_exhaustion_reason: Option<String>, pub memory_keywords: Option<Vec<String>>,
     /// **G3-2**：Mind 的结构化组装结果（`AssembleContext`）。`None` = 未取到（降级，不注入）。
     pub assembled: Option<crate::adapters::AssembledContext>, pub auto_cards: Option<String>, pub identity_chars: usize, pub identity_tokens: u64, pub context_budget: Option<crate::context_budget::ContextBudgetView>, pub model_window_tokens: Option<u32>, pub model_output_reserve_tokens: Option<u32>,

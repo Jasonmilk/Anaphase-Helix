@@ -86,6 +86,16 @@ pub struct QueryResult {
     pub provenance: Option<MindProvenance>, pub retrieval_keywords: Option<Vec<String>>,
 }
 
+/// Read-only L2 claim projection injected into reasoning (helix-mind ADR-0046).
+/// Not a memory node; not written back; default list is Citable only.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct L2ClaimBrief {
+    pub claim_id: String, pub name: String, pub aliases: Vec<String>, pub formal_json: String,
+    pub scope: Vec<String>, pub assumptions: Vec<String>, pub phase: String, pub use_class: String,
+    pub supported: u32, pub total: u32, pub originators: Vec<String>, pub registrars: Vec<String>,
+    pub content_cid: String,
+}
+
 /// Cognitive craft outcome (P10a, helix-mind:ADR-0031): the deterministic orchestration
 /// synthesis from Mind's helix_craft. Injected into the Reasoning prompt as a
 /// zero-token "think first" note.
@@ -168,6 +178,9 @@ pub trait MemoryAdapter: Send + Sync {
     /// `lodestone` builtin. The adapter owns only the transport; the Mind store
     /// owns validation, effects and the sign journal. Default = unavailable.
     async fn lodestone(&self, _args: &serde_json::Value) -> Result<serde_json::Value, String> { Err("lodestone unavailable".to_string()) }
+    /// P4 (helix-mind:ADR-0046): read-only Citable L2 claims for this query.
+    /// Default = unavailable; loop treats absence as no L2 injection, never as a claim.
+    async fn l2_claims(&self, _query: &str) -> Result<Vec<L2ClaimBrief>, String> { Err("l2 claims unavailable".to_string()) }
 
     /// 统一记忆搜索（白盒计划 P1）：一个调用，两个来源 lane。
     /// scope=both 默认；memory=只查 Mind 原始记忆；cards=只查主题卡。

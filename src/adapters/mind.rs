@@ -24,6 +24,7 @@ use crate::helix_mind_api::helix_mind_client::HelixMindClient;
 use crate::helix_mind_api::{
     AnaWakeupAckRequest, AnaWakeupRequest, AutonomyLevel, BudgetTier, CognitiveMode, EnergyContext,
     HelixConsolidateRequest, HelixCraftRequest, HelixQueryRequest, RememberRequest,
+    L2ClaimListRequest,
 };
 use super::{MemoryAdapter, MemoryNode, MindProvenance, QueryResult};
 
@@ -296,6 +297,17 @@ impl MemoryAdapter for GrpcMindAdapter {
             "add_lode" | "create_card" | "absorb" | "converge" | "self_sign" | "compress" | "move_pointer" => { let op_name = if op == "create_card" { "add_lode".to_string() } else { op.clone() }; let r = c.lodestone_apply(tonic::Request::new(LodestoneApplyRequest { card: s("card"), op: op_name, slug: s("slug"), title: s("title"), text: s("text"), topic: s("topic"), signer: s("signer"), reason: s("reason") })).await.map_err(|e| e.to_string())?.into_inner(); Ok(serde_json::json!({ "ok": r.ok, "text": r.text, "audit": r.audit, "diagnostics": r.diagnostics, "event_seq": r.event_seq, "slug": r.slug, "handle": r.handle, "accepted_revisions": r.accepted_revisions, "hint": if op == "create_card" || op == "add_lode" { "请再用 read depth=lodes 验读。" } else { "" } })) }
             other => Err(format!("lodestone: unknown op: {other}")),
         }
+    }
+
+    async fn l2_claims(&self, query: &str) -> Result<Vec<crate::adapters::L2ClaimBrief>, String> {
+        let req = L2ClaimListRequest { query: query.to_string(), include_non_citable: false, limit: self.config.l2_claim_limit };
+        let r = self.client.clone().l2_claim_list(tonic::Request::new(req)).await.map_err(|e| e.to_string())?.into_inner();
+        Ok(r.claims.into_iter().map(|c| crate::adapters::L2ClaimBrief {
+            claim_id: c.claim_id, name: c.name, aliases: c.aliases, formal_json: c.formal_json,
+            scope: c.scope, assumptions: c.assumptions, phase: c.phase, use_class: c.use_class,
+            supported: c.supported, total: c.total, originators: c.originators,
+            registrars: c.registrars, content_cid: c.content_cid,
+        }).collect())
     }
 
     async fn conversation_append(&self, conversation_id: &str, turn_key: &str, entries: &[(String, String)], card: Option<&str>) -> Result<u64, String> { use crate::helix_mind_api::*; let mut c = self.client.clone(); let entries = entries.iter().map(|(role, text)| ConversationEntry { seq: 0, role: role.clone(), text: text.clone() }).collect::<Vec<_>>(); let r = c.conversation_append(tonic::Request::new(ConversationAppendRequest { conversation_id: conversation_id.to_string(), turn_key: turn_key.to_string(), entries, card: card.unwrap_or("").to_string() })).await.map_err(|e| e.to_string())?.into_inner(); Ok(r.as_of_seq) }

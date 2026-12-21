@@ -331,6 +331,37 @@ message ArbitrationResult {
   string traceparent = 5;
 }
 
+// ---------- L2 Claim read-only projection (P4, ADR-0046) ----------
+message L2ClaimSummary {
+  string claim_id = 1;
+  uint32 version = 2;
+  string name = 3;
+  repeated string aliases = 4;
+  string gloss = 5;
+  string formal_json = 6;
+  repeated string scope = 7;
+  repeated string assumptions = 8;
+  repeated string source_ids = 9;
+  string phase = 10;
+  string use_class = 11;
+  uint32 supported = 12;
+  uint32 total = 13;
+  repeated string originators = 14;
+  repeated string registrars = 15;
+  string content_cid = 16;
+}
+message L2ClaimListRequest {
+  string query = 1;
+  bool include_non_citable = 2; // default false: only Citable
+  uint32 limit = 3;             // 0 = 50
+}
+message L2ClaimListResult {
+  repeated L2ClaimSummary claims = 1;
+  uint32 total = 2;             // count before limit
+}
+message L2ClaimGetRequest { string claim_id = 1; }
+message L2ClaimGetResult { bool found = 1; L2ClaimSummary claim = 2; }
+
 // ---------- Service ----------
 service HelixMind {
   // Layer 1
@@ -360,6 +391,8 @@ service HelixMind {
   rpc ConversationAppend(ConversationAppendRequest) returns (ConversationAppendResult); // 2026-12-17
   rpc ConversationTail(ConversationTailRequest) returns (ConversationTailResult);
   rpc ConversationCard(ConversationCardRequest) returns (ConversationCardResult); // 2026-12-17
+  rpc L2ClaimList(L2ClaimListRequest) returns (L2ClaimListResult); // P4 read-only
+  rpc L2ClaimGet(L2ClaimGetRequest) returns (L2ClaimGetResult);     // P4 read-only
 }
 
 // ---------- Lodestone cards (minimal tool contract, 2026-12-17) ----------

@@ -20,7 +20,7 @@ use tracing::{debug, info, trace, warn};
 impl AgentLoop {
     /// One entry in the state machine: MemoryRetrieval.
     pub(super) async fn arm_memory_retrieval(&mut self) -> Result<TransitionCondition, String> {
-            info!("[MemoryRetrieval] Querying memory: {}", self.context.user_input); self.context.memory_impasse_level = 0; self.context.memory_provenance = None; self.context.memory_edges = None; self.context.memory_trace_id = None; self.context.memory_latency_ms = None; self.context.memory_is_partial = None; self.context.memory_exhaustion_reason = None; self.context.memory_keywords = None; self.context.auto_cards = None;
+            info!("[MemoryRetrieval] Querying memory: {}", self.context.user_input); self.context.memory_impasse_level = 0; self.context.memory_provenance = None; self.context.memory_edges = None; self.context.memory_trace_id = None; self.context.memory_latency_ms = None; self.context.memory_is_partial = None; self.context.memory_exhaustion_reason = None; self.context.memory_keywords = None; self.context.auto_cards = None; self.context.l2_claims.clear();
             // Rails branch (ADR-0018): external human asset, read-only,
             // deterministic. When the query lands on a rail, verbatim
             // nodes are injected and the citation contract (rail_mode)
@@ -55,6 +55,10 @@ impl AgentLoop {
                         );
                     }
                 }
+            }
+            match self.memory.l2_claims(&self.context.user_input).await {
+                Ok(claims) => { self.context.l2_claims = claims; if !self.context.l2_claims.is_empty() { info!("[MemoryRetrieval] L2 citable claims: {}", self.context.l2_claims.len()); } }
+                Err(_) => {}
             }
             match self.memory.query(&self.context.user_input, false).await {
                 Ok(result) => {

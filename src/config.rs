@@ -656,6 +656,8 @@ pub struct MindConfig {
     pub craft_steps: Vec<(String, String)>,
     /// Craft global constraints (MSC schema), protocol default.
     pub craft_constraints: String,
+    /// P4 L2 claims: max citable claim briefs requested for prompt injection.
+    pub l2_claim_limit: u32,
 }
 
 impl Default for MindConfig {
@@ -677,6 +679,7 @@ impl Default for MindConfig {
                 ("critical".into(), "anchored".into()),
             ],
             craft_constraints: "deterministic only, no speculation".into(),
+            l2_claim_limit: 3,
             explore_keywords: vec![
                 "探索".into(),
                 "研究".into(),

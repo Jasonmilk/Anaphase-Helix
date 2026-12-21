@@ -385,6 +385,25 @@ use std::sync::Arc;
     }
 
     #[test]
+    fn fold_l2_claims_is_citable_only_and_uses_progressive_fields() {
+        let c = L2ClaimBrief { claim_id: "first_law".into(), name: "热力学第一定律".into(),
+            aliases: vec!["闭系能量守恒".into()], formal_json: "{\"kind\":\"eq\"}".into(),
+            scope: vec!["thermo".into()], assumptions: vec![], phase: "crystal".into(), use_class: "citable".into(),
+            supported: 1, total: 1, originators: vec!["Jason".into()], registrars: vec!["Helix 7th Dash".into()],
+            content_cid: "sha256:test".into() };
+        let out = super::fold_l2_claims(&[c.clone()], 2000);
+        assert!(out.contains("热力学第一定律"));
+        assert!(out.contains("闭系能量守恒"));
+        assert!(out.contains("formal:"));
+        assert!(out.contains("scope: thermo"));
+        assert!(out.contains("originator: Jason"));
+        assert!(!out.contains("来源摘录"));
+        let mut partial = c.clone(); partial.use_class = "assumption_only".into();
+        assert_eq!(super::fold_l2_claims(&[partial], 2000), "");
+        assert_eq!(super::fold_l2_claims(&[c], 0), "");
+    }
+
+    #[test]
     fn fold_memory_nodes_empty_and_zero_budget() {
         assert_eq!(fold_memory_nodes(&[], 800), "");
         assert_eq!(fold_memory_nodes(&[mn("a")], 0), "");

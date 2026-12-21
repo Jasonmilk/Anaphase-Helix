@@ -281,3 +281,10 @@ recorded = "2026-12-21"
 summary  = "Cellrix 的模型选择无处落地：Anaphase 只有启动期固定 reasoning_model，没有会话级偏好、没有消费 FlowModus 纯路由裁决、也没有把 context_window/max_output_tokens 接入窗口读数；`up` 未按 chain.json 拉起 flowmodus-serve，刷新/重启后选择不可恢复"
 status   = "fixed"
 fix      = "Anaphase：conversation-root 偏好持久化 + `set_model_preference` CAP + Turn 首锁 RouteSlot + 单凭据 allowed_supplier_ids 硬约束 + `assistant/model_route` 审计 + 窗口扣输出预留 + ADR-0056；Cellrix 后端 `/api/llm-options` 契约桥与模型选择器；`up` 按 chain.json 拉起 flowmodus-serve 并注入端点"
+
+[[pit]]
+id       = "K17-L2-CLAIM"
+recorded = "2026-12-21"
+summary  = "L2 claim 引擎已有只读 API，但 Anaphase 的 Reasoning 看不到它：检索路径只有 memory_nodes，没有 citable L2 claim 注入；用户即使存了 claim，也无法在对话里被引用/看到。"
+status   = "fixed"
+fix      = "Anaphase: MemoryAdapter::l2_claims + GrpcMindAdapter L2ClaimList mapping + per-cycle AgentContext.l2_claims + Reason prompt 的 L2 小段（name/aliases/formal/scope/use_class，Citable-only，budget-bounded）；355 lib + 18 mind integration tests passed."

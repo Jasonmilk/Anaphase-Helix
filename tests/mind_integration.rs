@@ -18,7 +18,8 @@ use anaphase::helix_mind_api::helix_mind_server::{HelixMind, HelixMindServer};
 use anaphase::helix_mind_api::{
     AdvancedQueryRequest, AlarmDue, CognitiveMode, ForgetRequest, ForgetResponse,
     HelixConsolidateRequest, HelixConsolidateResult, HelixCraftRequest, HelixCraftResult,
-    HelixQueryRequest, HelixQueryResult, Node,
+    HelixQueryRequest, HelixQueryResult, Node, L2ClaimGetRequest, L2ClaimGetResult,
+    L2ClaimListRequest, L2ClaimListResult, L2ClaimSummary,
     QueryKeywordsRequest, QueryKeywordsResponse, QueryRequest, QueryResponse, ReloadGeneLockRequest, ReloadGeneLockResponse, RememberRequest,
     RememberResponse, SuggestedAction, SyncHumanViewRequest, SyncHumanViewResponse,
     TriggerReincarnationRequest, TriggerReincarnationResponse,
@@ -374,6 +375,19 @@ impl HelixMind for MockMind {
             found: true,
             card: "sessions/abc.md".into(),
         }))
+    }
+    async fn l2_claim_list(&self, _request: Request<L2ClaimListRequest>) -> Result<Response<L2ClaimListResult>, Status> {
+        Ok(Response::new(L2ClaimListResult { claims: vec![L2ClaimSummary {
+            claim_id: "first_law".into(), version: 1, name: "热力学第一定律".into(),
+            aliases: vec!["闭系能量守恒".into()], gloss: "闭系能量守恒".into(),
+            formal_json: "{\"kind\":\"eq\"}".into(), scope: vec!["thermo".into()], assumptions: vec![],
+            source_ids: vec!["src".into()], phase: "crystal".into(), use_class: "citable".into(),
+            supported: 1, total: 1, originators: vec!["Jason".into()], registrars: vec!["Helix 7th Dash".into()],
+            content_cid: "sha256:test".into(),
+        }], total: 1 }))
+    }
+    async fn l2_claim_get(&self, _request: Request<L2ClaimGetRequest>) -> Result<Response<L2ClaimGetResult>, Status> {
+        Ok(Response::new(L2ClaimGetResult { found: false, claim: None }))
     }
 }
 
@@ -814,4 +828,18 @@ async fn conversation_adapter_maps_append_and_tail() {
     assert_eq!(tail["entries"][0]["role"], "helix");
     assert_eq!(tail["entries"][0]["text"], "mock tail 50");
     assert_eq!(adapter.conversation_card("run-abc-p1").await.unwrap().as_deref(), Some("sessions/abc.md"));
+}
+
+
+#[tokio::test]
+async fn l2_claims_maps_grpc_citable_projection() {
+    let (endpoint, _, _tx, _handle) = spawn_mock_mind().await;
+    let adapter = GrpcMindAdapter::new(&endpoint, Default::default()).await.unwrap();
+    let claims = adapter.l2_claims("热力学").await.unwrap();
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].claim_id, "first_law");
+    assert_eq!(claims[0].name, "热力学第一定律");
+    assert_eq!(claims[0].use_class, "citable");
+    assert_eq!(claims[0].scope, vec!["thermo"]);
+    assert_eq!(claims[0].originators, vec!["Jason"]);
 }
