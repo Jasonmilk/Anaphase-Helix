@@ -1454,6 +1454,9 @@ When you need a tool, end your reply with ONLY: {{\"calls\":[{{\"tool\":\"NAME\"
     ));
 }
 
+const SOURCE_DISCIPLINE: &str = "[source discipline — no silent guessing]\n\
+For current, time-sensitive, or external factual questions, if this turn has no Citable L2 claim supporting the answer, call web_search before answering. A search hit is a source, not a verified claim: cite the source and do not invent claim_ids. If you use an L2 claim, cite its name and claim_id; green verification is still candidate-only (admitted=false). If search results are irrelevant or you cannot verify or derive, say so; do not loop on repeated searches.";
+
 async fn build_identity_block(config: &anaphase::config::Config) -> String {
     use anaphase::adapters::tentacle::GrpcTentacleAdapter;
     let mut parts: Vec<String> = Vec::new();
@@ -1541,6 +1544,7 @@ vendor. If you do not know something, say so honestly.",
         append_builtin_tools(&mut lines, config);
         push_tools_block(&mut parts, &lines);
     }
+    parts.push(SOURCE_DISCIPLINE.to_string());
 
     // ---- runtime environment: physical facts of the machine I run on ----
     // (0 tokens, probed once at startup — survival knowledge, not a guess).
@@ -1658,5 +1662,13 @@ mod builtin_tool_tests {
         assert!(!explicit_demo_input_requested(None, None));
         assert!(explicit_demo_input_requested(Some("question"), None));
         assert!(explicit_demo_input_requested(None, Some("configured demo")));
+    }
+
+    #[test]
+    fn source_discipline_forces_search_without_citable_source() {
+        assert!(SOURCE_DISCIPLINE.contains("Citable L2 claim"));
+        assert!(SOURCE_DISCIPLINE.contains("web_search before answering"));
+        assert!(SOURCE_DISCIPLINE.contains("not a verified claim"));
+        assert!(SOURCE_DISCIPLINE.contains("admitted=false"));
     }
 }
