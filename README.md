@@ -79,6 +79,8 @@ cargo test --all-targets          # 单元 + 集成 + CI 门（行预算、坑�
 python3 ci/check_line_budget.py --root .   # 行预算棘轮（只读；--emit-ratchet 仅用于有意的基线重测）
 ```
 
+最新只读基线与原始日志的跨仓指针：`helix-mind:docs/reviews/anaphase-final-0failure-baseline-2026-12-29.md`（不在此重复通过数）。
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
