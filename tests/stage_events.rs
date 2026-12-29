@@ -18,6 +18,7 @@ use anaphase::reflex::ReflexArc;
 use anaphase::run_cycle::AgentLoop;
 use common::{spawn_mock_tentacle, MockTentacle, StructuredReasoning};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn build_pipeline(mock: MockTentacle, clock_now: u64) -> Pipeline {
     let (endpoint, _captured, tx, _handle) = spawn_mock_tentacle(mock).await;
@@ -41,11 +42,25 @@ fn base_agent(reason: Arc<dyn ReasoningAdapter>) -> AgentLoop {
     )
 }
 
+/// ReAct stub: one plan, then a no-tool answer so the cycle reaches
+/// Reflection/finalize. The old always-plan `StructuredReasoning` never did.
+struct PlanThenAnswer { output: String, calls: AtomicUsize }
+#[async_trait::async_trait]
+impl ReasoningAdapter for PlanThenAnswer {
+    async fn reason(&self, _prompt: &str, _mode: &str, _trace_id: &str) -> Result<String, String> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(self.output.clone())
+        } else {
+            Ok("Task complete.".into())
+        }
+    }
+}
+
 #[tokio::test]
 async fn run_cycle_emits_full_six_stage_trail() {
     let output = r#"{"calls":[{"tool":"numbers","args":{},"expect":"numbers"}],"impasse":false}"#;
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0,4.0]}"#);
-    let mut agent = base_agent(Arc::new(StructuredReasoning { output: output.into() }))
+    let mut agent = base_agent(Arc::new(PlanThenAnswer { output: output.into(), calls: AtomicUsize::new(0) }))
         .with_pipeline(build_pipeline(mock, 1000).await);
 
     let outcome = agent.run_cycle("numbers").await.expect("cycle runs");
@@ -128,7 +143,7 @@ async fn verdict_status_matches_ledger() {
     // must carry the same status the ledger recorded.
     let output = r#"{"calls":[{"tool":"rate","args":{},"expect":"rate"}],"impasse":false}"#;
     let mock = MockTentacle::new().with_tool("rate", r#"{"rates":[0.1]}"#);
-    let mut agent = base_agent(Arc::new(StructuredReasoning { output: output.into() }))
+    let mut agent = base_agent(Arc::new(PlanThenAnswer { output: output.into(), calls: AtomicUsize::new(0) }))
         .with_pipeline(build_pipeline(mock, 4000).await);
     agent.run_cycle("rate").await.expect("cycle runs");
 

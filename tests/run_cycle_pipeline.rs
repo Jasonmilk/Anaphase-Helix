@@ -26,6 +26,7 @@ use anaphase::reflex::ReflexArc;
 use anaphase::states::HelixState;
 use common::{spawn_mock_tentacle, MockTentacle, StructuredReasoning};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Build a pipeline wired to a fresh MockTentacle with an injected clock.
 async fn build_pipeline(mock: MockTentacle, clock_now: u64) -> Pipeline {
@@ -83,13 +84,20 @@ fn base_agent(reason: Arc<dyn ReasoningAdapter>) -> AgentLoop {
     )
 }
 
-/// Plan on the first call, natural answer on the finalize prompt. The full-chain
+/// First Reasoning step returns the plan, the next (no-tool) Step closes the
+/// ReAct loop, and the finalize prompt gets the natural answer. The full-chain
 /// acceptance tests must exercise the healthy finalize path, not the old evidence echo.
-struct WithFinalAnswer { output: String }
+struct WithFinalAnswer { output: String, calls: AtomicUsize }
 #[async_trait::async_trait]
 impl ReasoningAdapter for WithFinalAnswer {
     async fn reason(&self, prompt: &str, _model: &str, _trace_id: &str) -> Result<String, String> {
-        if prompt.contains("Original question:") { Ok("final answer".into()) } else { Ok(self.output.clone()) }
+        if prompt.contains("Original question:") {
+            Ok("final answer".into())
+        } else if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(self.output.clone())
+        } else {
+            Ok("The tool result is in hand; preparing the final answer.".into())
+        }
     }
 }
 
@@ -103,16 +111,18 @@ async fn run_cycle_full_chain_met() {
     let cap = mock.captured_trace_ids.clone();
     let pl = build_pipeline(mock, 1000).await;
     let ring = pl.events.clone();   // ★ 与 cap 同一技巧：交给 agent 之前先留下观测点
-    let mut agent = base_agent(Arc::new(WithFinalAnswer { output: output.into() }))
+    let mut agent = base_agent(Arc::new(WithFinalAnswer { output: output.into(), calls: AtomicUsize::new(0) }))
         .with_pipeline(pl);
 
     let out = agent.run_cycle("calculate").await.unwrap();
 
-    // stage 1-2: structured plan parsed, deterministic envelope assembled.
-    assert_eq!(agent.context.calls.len(), 1);
-    assert_eq!(agent.context.calls[0].tool, "numbers");
+    // stage 1-2: structured plan parsed, deterministic envelope assembled. Under
+    // ReAct the successful tool round returns to Reasoning; the following no-tool
+    // Step clears context.calls, so the plan is pinned in the assembled job.
     let job = agent.context.job.as_ref().expect("envelope assembled");
     assert_eq!(job.calls.len(), 1);
+    assert_eq!(job.calls[0].tool, "numbers");
+    assert!(agent.context.calls.is_empty(), "the final no-tool Step consumes the pending calls");
     assert!(job.job_id.starts_with("run-"), "derived job id: {}", job.job_id);
     assert_eq!(job.created_at, "1970-01-01T00:16:40Z", "clock 1000 -> RFC3339");
 
@@ -139,7 +149,7 @@ async fn run_cycle_full_chain_met() {
 async fn run_cycle_full_chain_unmet() {
     let output = r#"{"calls":[{"tool":"numbers","args":{},"expect":"numbers"}]}"#;
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0]}"#);
-    let mut agent = base_agent(Arc::new(WithFinalAnswer { output: output.into() }))
+    let mut agent = base_agent(Arc::new(WithFinalAnswer { output: output.into(), calls: AtomicUsize::new(0) }))
         .with_pipeline(build_pipeline(mock, 1000).await);
 
     let out = agent.run_cycle("calculate").await.unwrap();
@@ -459,7 +469,10 @@ async fn finalize_never_leaks_a_tool_plan_as_the_reply() {
     // rule, which until now only held in Reasoning).
     let prompts = Arc::new(Mutex::new(vec![]));
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0]}"#);
-    let mut agent = base_agent(scripted(vec![PLAN_A, PLAN_B], prompts.clone()))
+    let mut agent = base_agent(scripted(
+        vec![PLAN_A, "The tool result is in hand; preparing the final answer.", PLAN_B],
+        prompts.clone(),
+    ))
         .with_pipeline(build_pipeline(mock, 1000).await)
         .with_run_config(RunCycleConfig { tool_followup_rounds: 0, ..RunCycleConfig::default() });
 
@@ -475,7 +488,11 @@ async fn finalize_never_leaks_a_tool_plan_as_the_reply() {
         reply.contains("series"),
         "must degrade to the evidence echo (the real tool result); got: {reply}"
     );
-    assert_eq!(prompts.lock().unwrap().len(), 2, "one plan call + one finalize call");
+    assert_eq!(
+        prompts.lock().unwrap().len(),
+        3,
+        "one plan call + one no-tool Step + one finalize call (ReAct)"
+    );
 }
 
 #[tokio::test]
@@ -486,7 +503,12 @@ async fn finalize_reasks_once_then_accepts_the_answer() {
     let prompts = Arc::new(Mutex::new(vec![]));
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0]}"#);
     let mut agent = base_agent(scripted(
-        vec![PLAN_A, PLAN_B, "The series is 1, 2, 3."],
+        vec![
+            PLAN_A,
+            "The tool result is in hand; preparing the final answer.",
+            PLAN_B,
+            "The series is 1, 2, 3.",
+        ],
         prompts.clone(),
     ))
     .with_pipeline(build_pipeline(mock, 1000).await)
@@ -499,11 +521,11 @@ async fn finalize_reasks_once_then_accepts_the_answer() {
         "the prose answer from the re-ask is the reply"
     );
     let p = prompts.lock().unwrap();
-    assert_eq!(p.len(), 3, "plan + finalize + one bounded re-ask");
+    assert_eq!(p.len(), 4, "plan + one no-tool Step + finalize + one bounded re-ask (ReAct)");
     assert!(
-        p[2].contains("ALREADY been executed"),
+        p[3].contains("ALREADY been executed"),
         "the re-ask must forbid further tool calls; got: {}",
-        p[2]
+        p[3]
     );
 }
 
