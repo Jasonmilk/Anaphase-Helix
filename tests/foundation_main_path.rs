@@ -821,10 +821,10 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
     let _ = handle;
 }
 
-// ---------- Test 1b: continuation parent resolution is never silently downgraded ----------
+// ---------- Test 1b: parent resolution is never silently downgraded; kernel periods continue as new periods ----------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn http_chat_rejects_unresolvable_parent_job_ids_and_kernel_resume() {
+async fn http_chat_rejects_unresolvable_parent_job_ids_and_continues_kernel_periods() {
     let dir = temp_dir("resume-boundary");
     let events_dir = dir.join("events");
     std::fs::create_dir_all(&events_dir).unwrap();
@@ -996,6 +996,11 @@ async fn http_chat_foundation_three_turn_continuation_identity_tools_and_live_ag
     assert_eq!(p1["success"], true, "p1={p1}");
     let period1 = p1["period_id"].as_str().unwrap().to_string();
     assert_eq!(p1["job_id"], period1, "response job_id is the unique continuation anchor");
+    assert_eq!(
+        p1["replay_job_id"],
+        anaphase::contract::derive_job_id("What is 7 + 7?"),
+        "replay_job_id keeps the deterministic content digest"
+    );
     assert!(p1["parent_period_id"].is_null(), "first turn has no parent");
     assert_eq!(p1["identity_degraded"], json!([]), "complete gene lock + manifest has no degradation");
     assert_eq!(live_agent_job_of(frame1).as_deref(), Some(period1.as_str()));
@@ -1043,6 +1048,11 @@ async fn http_chat_foundation_three_turn_continuation_identity_tools_and_live_ag
     let period2 = p2["period_id"].as_str().unwrap().to_string();
     assert_ne!(period2, period1, "continuation creates a new period");
     assert_eq!(p2["job_id"], period2);
+    assert_eq!(
+        p2["replay_job_id"],
+        anaphase::contract::derive_job_id("Now add one more to that"),
+        "replay_job_id keeps the deterministic content digest on continuation"
+    );
     assert_eq!(p2["parent_period_id"], period1);
     assert_eq!(live_agent_job_of(frame2).as_deref(), Some(period2.as_str()));
     assert_eq!(live_agent_reply_of(frame2).as_deref(), Some("The answer is 14."));
@@ -1086,6 +1096,11 @@ async fn http_chat_foundation_three_turn_continuation_identity_tools_and_live_ag
     assert_eq!(p3["success"], true, "p3={p3}");
     let period3 = p3["period_id"].as_str().unwrap().to_string();
     assert_eq!(p3["job_id"], period3);
+    assert_eq!(
+        p3["replay_job_id"],
+        anaphase::contract::derive_job_id("And one more after that"),
+        "replay_job_id keeps the deterministic content digest on round 3"
+    );
     assert_eq!(p3["parent_period_id"], period2);
     assert_eq!(live_agent_job_of(frame3).as_deref(), Some(period3.as_str()));
     assert_eq!(live_agent_reply_of(frame3).as_deref(), Some("The answer is 14."));
@@ -1131,6 +1146,80 @@ async fn http_chat_foundation_three_turn_continuation_identity_tools_and_live_ag
     for needle in ["What is 7 + 7?", "Now add one more to that", "And one more after that"] {
         assert!(queries.iter().any(|q| q.contains(needle)), "missing Mind query for {needle}");
     }
+
+    // ---------- Repeated identical input: unique anchors, same replay digest ----------
+    let dup_message = "What is 7 + 7?";
+    let expected_digest = anaphase::contract::derive_job_id(dup_message);
+    let (status, raw_dup1) = post_chat_sse(&client, &base, json!({"message": dup_message})).await;
+    assert_eq!(status, 200, "raw={raw_dup1}");
+    let frame_dup1 = single_data_frame(&raw_dup1);
+    let dup1: Value = serde_json::from_str(frame_dup1.strip_prefix("data:").unwrap().trim()).unwrap();
+    assert_eq!(dup1["done"], true, "dup1={dup1}");
+    let dup_pid1 = dup1["period_id"].as_str().unwrap().to_string();
+    let dup_job1 = dup1["job_id"].as_str().unwrap().to_string();
+    assert_eq!(dup_job1, dup_pid1, "duplicate 1 response job_id is its unique period id");
+    assert_eq!(dup1["replay_job_id"], expected_digest, "duplicate 1 keeps derived digest in replay_job_id");
+    assert!(dup1["parent_period_id"].is_null(), "duplicate 1 is a fresh root");
+    assert_eq!(live_agent_job_of(frame_dup1).as_deref(), Some(dup_pid1.as_str()));
+    assert_eq!(live_agent_reply_of(frame_dup1).as_deref(), Some("The answer is 14."));
+
+    let (status, raw_dup2) = post_chat_sse(&client, &base, json!({"message": dup_message})).await;
+    assert_eq!(status, 200, "raw={raw_dup2}");
+    let frame_dup2 = single_data_frame(&raw_dup2);
+    let dup2: Value = serde_json::from_str(frame_dup2.strip_prefix("data:").unwrap().trim()).unwrap();
+    assert_eq!(dup2["done"], true, "dup2={dup2}");
+    let dup_pid2 = dup2["period_id"].as_str().unwrap().to_string();
+    let dup_job2 = dup2["job_id"].as_str().unwrap().to_string();
+    assert_eq!(dup_job2, dup_pid2, "duplicate 2 response job_id is its unique period id");
+    assert_ne!(dup_pid2, dup_pid1, "same input produces distinct period ids");
+    assert_ne!(dup_job2, dup_job1, "same input produces distinct response anchors");
+    assert_eq!(dup2["replay_job_id"], expected_digest, "duplicate 2 keeps the same derived digest");
+    assert_eq!(dup2["replay_job_id"], dup1["replay_job_id"], "replay digest repeats while job_id does not");
+    assert!(dup2["parent_period_id"].is_null(), "duplicate 2 is a fresh root");
+    assert_eq!(live_agent_job_of(frame_dup2).as_deref(), Some(dup_pid2.as_str()));
+    assert_eq!(live_agent_reply_of(frame_dup2).as_deref(), Some("The answer is 14."));
+
+    let (status, raw_dup_next) = post_chat_sse(&client, &base, json!({
+        "message": "Continue from the duplicate anchor", "job_id": dup_job2
+    })).await;
+    assert_eq!(status, 200, "raw={raw_dup_next}");
+    let frame_dup_next = single_data_frame(&raw_dup_next);
+    let dup_next: Value = serde_json::from_str(frame_dup_next.strip_prefix("data:").unwrap().trim()).unwrap();
+    assert_eq!(dup_next["done"], true, "dup_next={dup_next}");
+    assert_eq!(dup_next["success"], true, "dup_next={dup_next}");
+    let dup_next_pid = dup_next["period_id"].as_str().unwrap().to_string();
+    assert_ne!(dup_next_pid, dup_pid2);
+    assert_eq!(dup_next["job_id"], dup_next_pid);
+    assert_eq!(dup_next["parent_period_id"], dup_pid2, "next turn continues from the duplicate session anchor");
+    assert_eq!(live_agent_job_of(frame_dup_next).as_deref(), Some(dup_next_pid.as_str()));
+
+    // /v1/sessions still exposes period_id as identity and the derived digest as job_id.
+    let sessions_resp = client.get(format!("{base}/v1/sessions?limit=50")).send().await.unwrap();
+    assert_eq!(sessions_resp.status().as_u16(), 200);
+    let sessions_json: Value = sessions_resp.json().await.unwrap();
+    let dup_summaries: Vec<&Value> = sessions_json["periods"].as_array().unwrap().iter()
+        .filter(|p| p["period_id"] == dup_pid1.as_str() || p["period_id"] == dup_pid2.as_str())
+        .collect();
+    assert_eq!(dup_summaries.len(), 2, "both duplicate periods are listed; sessions={sessions_json}");
+    assert_ne!(dup_summaries[0]["period_id"], dup_summaries[1]["period_id"]);
+    assert_eq!(dup_summaries[0]["job_id"], expected_digest, "/v1/sessions job_id remains the derived digest");
+    assert_eq!(dup_summaries[1]["job_id"], expected_digest, "/v1/sessions job_id repeats for duplicate input");
+
+    // /v1/runtime/period exposes the documented read-only input/parent fields.
+    let resp = client.get(format!("{base}/v1/runtime/period?id={dup_pid2}")).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let inspected: Value = resp.json().await.unwrap();
+    assert_eq!(inspected["ok"], true);
+    assert_eq!(inspected["status"], "kernel");
+    assert_eq!(inspected["period_id"], dup_pid2);
+    assert_eq!(inspected["legacy_read_only"], false);
+    assert_eq!(inspected["input"], dup_message);
+    assert!(inspected["parent_period_id"].is_null());
+    let resp = client.get(format!("{base}/v1/runtime/period?id={dup_next_pid}")).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let inspected_next: Value = resp.json().await.unwrap();
+    assert_eq!(inspected_next["input"], "Continue from the duplicate anchor");
+    assert_eq!(inspected_next["parent_period_id"], dup_pid2);
 
     // ---------- Legacy period stays read-only byte-identical ----------
     let legacy_pid = try_allocate_period_id("run-1e6a0c", 1_700_000_500).unwrap();

@@ -65,25 +65,49 @@ Anaphase 的真实 HTTP 入口 `POST /v1/chat` 支持显式切换到已验收的
 - legacy 与 Foundation 共用该模块；Foundation 将拼装结果作为 system prompt 传给 `HttpReasoningAdapter`，因此模型请求中可观察到 gene lock identity、`Lineage Name` 指令、Tentacle 工具签名（如 `tool numbers(expression) — test arithmetic`）与 `[tools available` 块。**不在 prompt 硬编工具列表**，工具目录始终来自 Tentacle 清单与既有内置拼装。
 - 探测失败时保持 legacy 降级边界（省略缺失段、回退内置工具/源纪律，不崩溃），但不再静默：降级原因写入 kernel 事件 `IdentityAssembled { observation }`（kind `identity_assembled`，observation-only 不进 DigestView），并随响应返回 `identity_degraded` 数组。原因取值：`gene_lock_not_configured`、`gene_lock_unreadable: ...`、`gene_lock_empty: ...`、`tentacle_endpoint_not_configured`、`tentacle_endpoint_empty`、`tentacle_tools_unavailable: ...`、`tentacle_tools_empty`。
 
-## 真实消费端字段兼容（以 `Cellrix/live-agent` 只读源码对照）
+## 真实消费端字段兼容（直接 chat 路径；以 `Cellrix/live-agent` 只读源码对照）
+
+> 接口契约与两条恢复路径的正式口径见 `docs/decisions/ADR-0057-foundation-chat-contract.md`（Proposed，待 lead 验收）。本节只覆盖**直接 chat 路径**的响应字段；`/v1/sessions` 恢复路径见下一节，不能把本节结论表述为完整 live-agent 兼容。
 
 `POST /v1/chat` 在 `Accept: text/event-stream` 下返回单帧 `data: <JSON>\n\n`；JSON 响应体同构。已按 `Cellrix/live-agent/src/main.rs` 的解析函数语义逐项核对（本单未启动 live-agent 进程，见“未覆盖项”）：
 
 | live-agent 读取 | Foundation 响应字段 | 语义 / 实测 |
 |---|---|---|
-| `job_of` | 顶层 `job_id` 字符串 | 返回本轮新 period 的 `period_id`，作为下一轮 `job_id` 锚点；`replay_job_id` 额外保留派生 digest |
+| `job_of` | 顶层 `job_id` 字符串 | 返回本轮新 period 的 `period_id`，作为下一轮 `job_id` 锚点；`replay_job_id` = `derive_job_id(input)` 保留派生摘要（同输入可重复，不得作为续聊锚点） |
 | `reply_of` | 顶层 `reply` 字符串 | 最终回复（同时保留 `delta` 兼容字段） |
 | `model_of` | 顶层 `model` 字符串 | 路由/配置解析出的模型名 |
 | `memory_of` | 顶层 `memory` **JSON 字符串** | 内含 `nodes`（整数，记忆命中节点数）、`newest`（可选 ISO 时间，无则显示 `-`）、`colloid`、`tools`；live-agent 显示格式 `记忆 {nodes} · {clock}` |
 | `tools_of` | 从 `memory` JSON 字符串解析 `tools` 数组 | 每项 `{"tool": "...", "ok": bool, "ms": number, "source": "..."}`；live-agent 显示 `<tool> ✓/✗ <ms>ms`，空数组不显示 |
 
-`memory` 摘要由既有单一来源 `run_cycle::memory_summary(nodes, evidence)` 生成（本单 `TaskReport` 增加 `memory_summary` 字段并在 controlled 路径填充）；同时保留 `period_id`、`parent_period_id`、`route`、`evidence_ids`、`memory_node_ids`、`memory_degraded`、`checkpoints`、`journal_path` 等既有字段。无工具证据时仍生成合法空摘要，不静默缺字段。
+`memory` 摘要由既有单一来源 `run_cycle::memory_summary(nodes, evidence)` 生成（本单 `TaskReport` 增加 `memory_summary` 字段并在 controlled 路径填充）；同时保留 `period_id`、`parent_period_id`、`route`、`evidence_ids`、`memory_node_ids`、`memory_degraded`、`checkpoints`、`journal_path` 等既有字段。无工具证据时仍生成合法空摘要，不静默缺字段。完整 Foundation `/v1/chat` 字段契约（`job_id` 唯一锚点、`replay_job_id` 摘要、`period_id` 身份、`parent_period_id`、`memory` JSON 字符串、`identity_degraded`、SSE 单帧与 JSON 同构）以 ADR-0057 为准。
+
+## 真实消费端两条恢复路径与已知缺口
+
+- **直接 chat 路径（已验证）**：`Cellrix/live-agent` 的 `job_of` 读 `/v1/chat` 最终响应（或 SSE 单帧）顶层 `job_id`，下一轮原样回传；Foundation 返回唯一 `period_id`，三轮真实二进制续聊及重复相同输入回归均已验证。
+- **会话列表恢复路径（已知缺口，未验证完整联调）**：`GET /v1/sessions` 每个 `PeriodSummary` 仍返回 `job_id = derive_job_id(input)`（派生摘要）与 `period_id = 唯一身份`；`Cellrix/live-agent` 的 `fetch_session_jobs` / `resume_session` 当前取的是 `/v1/sessions` 的 `job_id` 并设为下一轮锚点。对于 Foundation period，同一输入重复执行会产生多个共享同一摘要的 period；把该摘要回传 `/v1/chat` 会得到 `409 parent_ambiguous`（而不是猜测某一 period），而直接 chat 用返回的 `job_id`（即 `period_id`）不会歧义。
+- **消费者侧建议**：从 `/v1/sessions` 恢复 Foundation 会话时，优先使用条目的 `period_id` 作为 `/v1/chat` 的 `job_id` 锚点（`parent` / `conversation_id` 用于展示与 lineage）；不要把 `/v1/chat` 的 `job_id` 语义反推到 `/v1/sessions`。本返修不改 `Cellrix` 或其他仓；若 lead 要求默认切换前必须修复消费端 `resume_session`，需另开跨仓变更授权与方案。
+- 因此：**直接 chat 路径已验证，不等于完整 live-agent 兼容**；`/v1/sessions` 恢复路径未做进程级联调，也未在本仓修复其摘要歧义。
+
+## `GET /v1/runtime/period` 只读响应契约
+
+`GET /v1/runtime/period?id=<period_id>` 是只读诊断端点（不写事件流、不启动推理），不改变字段含义。响应由 `period_info_response` 输出，字段如下：
+
+| 字段 | 契约 |
+|---|---|
+| `ok` / `legacy_read_only` / `missing_kernel_payload` | 成功与旧 period 只读便捷布尔字段 |
+| `period_id` / `status` / `job_status` | period 身份；`status` 为 `"kernel"` 或 `"legacy_read_only"`；kernel replay 状态（legacy 为 `null`） |
+| `input` | kernel journal 已落盘（沿用既有写前脱敏）的本轮输入只读回显；legacy 为 `null`；不新增数据源 |
+| `reply` / `failure_reason` | 回复与具名失败原因；无/legacy 为 `null` |
+| `parent_period_id` | kernel 直接续聊父 period id（新根/legacy 为 `null`）；与 `/v1/chat` 响应同名字段一致 |
+| `reason` / `rows` / `journal_path` | `reason` 为旧 period 的 `legacy_read_only: MissingKernelPayload ...`（kernel 为 `null`）；事件行数；journal 文件路径 |
+
+如后续要收窄 `input` 等字段，需另立契约变更并说明兼容窗口，不得静默改变字段含义（见 ADR-0057 §2.4）。
 
 ## 当前已知限制与未覆盖项
 
 - **本单不实现跨进程/崩溃续跑或并发续聊抢占**；续聊是新 period 的持久 lineage 链，重放与历史读取均基于已落盘 journal。
 - 旧 period 只读保留，不自动补写 `data.kernel`；所有不存在/歧义/失败/旧 period 拒绝均不改写旧文件。
 - foundation 路径仍是显式 opt-in；默认 legacy 与旧 `run_cycle` / `pipeline` 未删除、未归档。
-- 本单未在本机启动 `Cellrix/live-agent` 进程做真实两轮进程联调；真实消费端契约通过其源码解析器语义在真实二进制 `/v1/chat` 响应上逐字段断言（含三轮续聊）。若后续需要进程级联调，应作为单独验证项由 lead 决定。
+- **真实消费端未做进程级联调**：未在本机启动 `Cellrix/live-agent` 进程做两轮联调；直接 chat 路径通过其源码解析器语义对真实二进制 `/v1/chat` 响应逐字段断言（含三轮续聊与重复输入回归），但 `/v1/sessions` 列表恢复路径（`fetch_session_jobs` + `resume_session` 用摘要 `job_id`）未验证且存在重复输入 `parent_ambiguous` 缺口，见上一节。若后续需要进程级联调/消费端改用 `period_id`，应作为单独验证或跨仓变更由 lead 决定。
 - 安全审计 / HITL / Tuck 门当前不构成完整权限系统，SD-03 / SD-05 仍 OPEN。
 - 端到端测试使用本机契约兼容服务与合成凭据，不依赖付费外部 API key，也不代表已连接 live 生产服务。
