@@ -37,16 +37,8 @@ from   = "outcome.impasse = undefined_transition || seen_impasse;"
 to     = "outcome.impasse = undefined_transition || condition == TransitionCondition::Impass;"
 k_id   = "K-035"
 
-[[guard]]
-id     = "gate-directions-differ"
-test   = "every_gate_branch_answers_what_it_answers_today"
-kind   = "lib"
-file   = "src/run_cycle/safety_gate.rs"
-from   = "                ToolGateOutcome::Refused(TransitionCondition::Success)"
-to     = "                ToolGateOutcome::Refused(TransitionCondition::Failure)"
-k_id   = "K-033"
-# 2026-10-27（K-131）：`GateVerdict` 已重命名为 `ToolGateOutcome`（K19）⇒ 旧 `from` 在源文件里出现 0 次
-# ⇒ 本守卫静默失效（定位不到变异 ⇒ 不叫；而 rc=3 没人看就等于通过）。重写照抄真件字面量，未改判据含义。
+# 2026-12-29（K-033 resolved）：`OnAuditError` 参数与报告 Success 的分支已删除，
+# 两条路径都 fail-closed；原 `gate-directions-differ` 守卫随之退役。
 
 [[guard]]
 id     = "hitl-error-blocks"

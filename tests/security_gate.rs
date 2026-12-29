@@ -301,14 +301,11 @@ impl SecurityGate for FactCapturingGate {
 // I7 — "no gate installed" must be distinguishable from "gate installed and passed"
 // ============================================================================
 //
-// Cited, not duplicated: this repo already has an I7-shaped precedent for "a direction
-// must be explicit, never a default" — `run_cycle::safety_gate::OnAuditError`
-// (`{ ReportSuccess, Block }`), held by the table-driven assertion at
-// `src/run_cycle/tests.rs:1092-1120`, which pins both production call sites in opposite
-// directions and forbids adding a `Default`. That precedent models the *two outcomes of
-// a gate error*; this file models the *absence of the gate object itself*, which that
-// assertion does not cover. Same principle, different object — so a new assertion here
-// adds a case rather than restating the existing one.
+// The old K-033 precedent (`OnAuditError::{ReportSuccess, Block}`) was resolved
+// on 2026-12-29 by removing the policy parameter and making an unavailable audit
+// fail closed; `src/run_cycle/safety_gate_tests.rs` pins that single direction.
+// This file models the *absence of the gate object itself*, a different object;
+// so a new assertion here adds a case rather than restating the existing one.
 //
 // Second scope limit (so absence is not overclaimed): what an event *can* witness is
 // "a gate object existed / did not exist". A concrete `SecurityGate` that is installed

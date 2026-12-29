@@ -1345,16 +1345,14 @@ impl AgentLoop {
                 let command = self.tool_command.as_deref()
                     .unwrap_or(self.run_config.execution_placeholder.as_str());
                 // HITL 执行闸（P10b T3，DNA 原则 4）：低风险 → 放行；高风险 → 人类确认
-                // 工具审计（safety，原则 5 扩展点）。两者都在 safety_gate 里，
-                // 因为 structured 路径对同一情况的答案相反（K-033）。
+                // 工具审计（safety，原则 5 扩展点）。两者都在 safety_gate 里；
+                // K-033 已于 2026-12-29 统一：audit 不可用时两条路径都 fail-closed。
                 let actions = [action_str.clone()];
                 let verdict = safety_gate::admit(
                     &self.hitl,
                     self.safety.as_ref(),
                     command,
                     &actions,
-                    // K-033: this path reports success when the audit cannot run.
-                    safety_gate::OnAuditError::ReportSuccess,
                 )
                 .await;
                 match verdict {
@@ -1458,9 +1456,6 @@ impl AgentLoop {
                 self.safety.as_ref(),
                 &c.tool,
                 &[args_json],
-                // K-033: this path blocks when the audit cannot run. The legacy
-                // path above reports success for the same situation.
-                safety_gate::OnAuditError::Block,
             )
             .await
             {

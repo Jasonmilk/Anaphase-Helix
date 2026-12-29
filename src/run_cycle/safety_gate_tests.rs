@@ -1,4 +1,4 @@
-//! The gate's branch table, asserted in one place (ADR-0042, K-033).
+//! The gate's branch table, asserted in one place (ADR-0042).
 //!
 //! A pure move is only verifiable if something exercises the branches that were
 //! moved, and nothing did: `NoopSafetyAdapter` returns `Ok(true)` and the default
@@ -6,15 +6,15 @@
 //! were dead in every existing test. That is why the move above it cannot be
 //! called verified without this file.
 //!
-//! The table is the point. K-033 is that two callers answer the same question
-//! oppositely, and while they were 350 lines apart a reader had to hold both in
-//! their head to notice. Here the two answers are adjacent rows.
+//! K-033 was the two callers answering an audit error oppositely. The policy
+//! parameter is gone and both paths fail closed, so the table now pins one
+//! direction for that case.
 //!
 //! Split out of `safety_gate.rs` rather than left inline: the checker excludes
 //! `*_tests.rs` from the line budget, and an inline test module in a production
 //! file is budgeted as production.
 
-use super::safety_gate::{admit, ToolGateOutcome, OnAuditError};
+use super::safety_gate::{admit, ToolGateOutcome};
 use super::TransitionCondition;
 use crate::adapters::SafetyAdapter;
 use crate::hitl::HITLApprover;
@@ -54,71 +54,45 @@ fn no_args() -> Vec<String> {
 }
 
 /// Every branch of `admit`, and what each answers.
-///
-/// The two rows marked K-033 are the finding: identical inputs, opposite
-/// verdicts, and the only thing that picks between them is which caller you are.
-// guards: gate-directions-differ
 #[tokio::test]
 async fn every_gate_branch_answers_what_it_answers_today() {
-    // (label, hitl, audit, policy, expected)
+    // (label, hitl, audit, expected)
     struct Row {
         label: &'static str,
         hitl: Result<bool, String>,
         audit: Result<bool, String>,
-        policy: OnAuditError,
         expected: ToolGateOutcome,
     }
-    use OnAuditError::{Block, ReportSuccess};
 
     let rows = vec![
         Row {
             label: "low risk, audit clears",
             hitl: Ok(true),
             audit: Ok(true),
-            policy: ReportSuccess,
-            expected: ToolGateOutcome::Cleared,
-        },
-        Row {
-            label: "low risk, audit clears (block policy: same)",
-            hitl: Ok(true),
-            audit: Ok(true),
-            policy: Block,
             expected: ToolGateOutcome::Cleared,
         },
         Row {
             label: "HITL refuses (high risk)",
             hitl: Ok(false),
             audit: Ok(true),
-            policy: ReportSuccess,
             expected: ToolGateOutcome::Refused(TransitionCondition::Failure),
         },
         Row {
             label: "HITL has no channel (high risk, fail-closed)",
             hitl: Err("no channel".into()),
             audit: Ok(true),
-            policy: ReportSuccess,
             expected: ToolGateOutcome::Refused(TransitionCondition::Failure),
         },
         Row {
             label: "audit refuses",
             hitl: Ok(true),
             audit: Ok(false),
-            policy: ReportSuccess,
             expected: ToolGateOutcome::Refused(TransitionCondition::Failure),
         },
-        // ---------------------------------------------------------- K-033 pair
         Row {
-            label: "K-033 legacy: audit cannot run, so SUCCESS is reported",
+            label: "K-033 resolved: audit cannot run, so the period FAILS",
             hitl: Ok(true),
             audit: Err("audit backend down".into()),
-            policy: ReportSuccess,
-            expected: ToolGateOutcome::Refused(TransitionCondition::Success),
-        },
-        Row {
-            label: "K-033 structured: audit cannot run, so the period FAILS",
-            hitl: Ok(true),
-            audit: Err("audit backend down".into()),
-            policy: Block,
             expected: ToolGateOutcome::Refused(TransitionCondition::Failure),
         },
     ];
@@ -126,7 +100,7 @@ async fn every_gate_branch_answers_what_it_answers_today() {
     for r in rows {
         let hitl = hitl(r.hitl.clone());
         let safety = StubSafety(r.audit.clone());
-        let verdict = admit(&hitl, &safety, HIGH_RISK, &no_args(), r.policy).await;
+        let verdict = admit(&hitl, &safety, HIGH_RISK, &no_args()).await;
         assert_eq!(verdict, r.expected, "branch: {}", r.label);
     }
 }
@@ -157,7 +131,7 @@ async fn pc1_a_low_risk_tool_is_not_consulted_and_a_high_risk_one_is() {
     };
 
     let safety = StubSafety(Ok(true));
-    let low = admit(&counting, &safety, LOW_RISK, &no_args(), OnAuditError::Block).await;
+    let low = admit(&counting, &safety, LOW_RISK, &no_args()).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
@@ -166,7 +140,7 @@ async fn pc1_a_low_risk_tool_is_not_consulted_and_a_high_risk_one_is() {
     assert_eq!(low, ToolGateOutcome::Cleared);
 
     // PC-1 proper: the same instrument, on a path it cannot miss.
-    let high = admit(&counting, &safety, HIGH_RISK, &no_args(), OnAuditError::Block).await;
+    let high = admit(&counting, &safety, HIGH_RISK, &no_args()).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
@@ -228,49 +202,20 @@ fn pc2_pc1_goes_red_when_its_instrument_is_dead() {
     );
 }
 
-/// The table above enumerates the policy variants by hand, so a new variant would
-/// silently lose coverage: the table would stay green and simply not mention it.
-///
-/// This match has no wildcard on purpose. Adding a variant to `OnAuditError`
-/// breaks this build rather than quietly shrinking what the table covers — a
-/// compile error is the only kind of guard that cannot be forgotten at runtime.
-#[test]
-fn the_table_cannot_lose_a_policy_variant_silently() {
-    for policy in [OnAuditError::ReportSuccess, OnAuditError::Block] {
-        match policy {
-            OnAuditError::ReportSuccess => {}
-            OnAuditError::Block => {}
-        }
-    }
-}
-
-/// The pair above is the finding, so it gets its own assertion rather than
-/// living as two rows a reader has to compare. Same inputs, two policies, two
-/// answers — and the only difference between the policies is the caller.
+/// K-033 was the two policies disagreeing; the policy parameter is gone and an
+/// unavailable audit must be a failure, never a success.
 #[tokio::test]
-async fn the_two_policies_disagree_and_that_is_the_recorded_defect() {
-    let audit_error = || StubSafety(Err("audit backend down".into()));
-    let legacy = admit(
+async fn an_unavailable_audit_is_a_failure_not_a_success() {
+    let outcome = admit(
         &hitl(Ok(true)),
-        &audit_error(),
+        &StubSafety(Err("audit backend down".into())),
         HIGH_RISK,
         &no_args(),
-        OnAuditError::ReportSuccess,
     )
     .await;
-    let structured = admit(
-        &hitl(Ok(true)),
-        &audit_error(),
-        HIGH_RISK,
-        &no_args(),
-        OnAuditError::Block,
-    )
-    .await;
-    assert_ne!(
-        legacy, structured,
-        "if these ever agree, K-033 has been resolved — update the pit record, \
-         and replace this test with one that asserts the single shared answer"
+    assert_eq!(
+        outcome,
+        ToolGateOutcome::Refused(TransitionCondition::Failure),
+        "K-033 resolved: an unavailable safety audit is fail-closed"
     );
-    assert_eq!(legacy, ToolGateOutcome::Refused(TransitionCondition::Success));
-    assert_eq!(structured, ToolGateOutcome::Refused(TransitionCondition::Failure));
 }

@@ -27,6 +27,8 @@
 id       = "K-033"
 recorded = "2026-09-18"
 summary  = "The safety direction is decided by whether a pipeline is configured: the legacy audit-Err path reports success, the structured path fails"
+status   = "fixed"
+fix      = "2026-12-29: removed OnAuditError and the ReportSuccess branch; both Execution paths fail closed on a safety-audit Err (Refused Failure); safety_gate_tests pins the single direction; the former gate-directions-differ guard is retired"
 
 [[pit]]
 id       = "K-035"
