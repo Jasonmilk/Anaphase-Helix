@@ -295,3 +295,8 @@ fix      = "Anaphase: MemoryAdapter::l2_claims + GrpcMindAdapter L2ClaimList map
 id       = "SD-01"
 recorded = "2026-12-29"
 summary  = "The Tuck /v1/security/gate decision path took the caller's request-body scope as the admission scope with no authenticated caller identity (helix-mind independent security debt SD-01, 2026-12-29). The approved C implementation adds per-caller key identity; this pit covers its measured Anaphase line-budget growth, not a new unrelated defect."
+
+[[pit]]
+id       = "FOUNDATION-KR-01"
+recorded = "2026-12-30"
+summary  = "Helix kernel+runtime foundation (db-agent handoff 2026-12-30): the new deterministic kernel under src/kernel/, runtime orchestration under src/runtime/, and CLI binary src/bin/foundation_run.rs add NOCL to the src/ budget. This pit records the measured line-budget registration, not an unrelated defect; SD-03/SD-05 remain OPEN."

@@ -28,6 +28,8 @@ mod governance_tests;
 pub mod bind;
 pub mod contract;
 pub mod evidence;
+pub mod kernel;
+pub mod runtime;
 pub mod criteria;
 pub mod ledger;
 pub mod pipeline;

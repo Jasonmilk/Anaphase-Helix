@@ -265,9 +265,9 @@ reason = "src/governance.rs (56 NCLOC) plus the payload key and startup line, me
 
 [[fix_window]]
 target = "src/lib.rs"
-cap    = 3
-k_id   = "B17"
-reason = "declares the new governance module and its test module"
+cap    = 5
+k_id   = "B17,FOUNDATION-KR-01"
+reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines)"
 
 # This file was SEEDED MID-DEVELOPMENT: D6 seeds a new file at birth, and the first
 # run happened while it was 56 lines, before the contract assertions added the two
@@ -826,3 +826,69 @@ target = "src/adapters/http_reasoning.rs"
 cap    = 13
 k_id   = "K16-M16"
 reason = "HttpReasoningAdapter 读取 Turn 锁定的 RouteSlot，按 route 裁定的 endpoint/model 发请求（凭证仍只有 config 一套）"
+
+# ─── FOUNDATION-KR-01 (2026-12-30) ──────────────────────────────────────────
+# Kernel+runtime foundation handoff: handoff says line budget is not a
+# constraint and the budget owner (lead) handles it; these signed seeds and
+# the directory window record measured NOCL so the ratchet stays honest.
+[[seed]]
+target = "src/kernel/mod.rs"
+ncloc  = 9
+counter = 2
+k_id   = "FOUNDATION-KR-01"
+reason = "kernel module surface (re-exports only)"
+
+[[seed]]
+target = "src/kernel/state.rs"
+ncloc  = 481
+counter = 2
+k_id   = "FOUNDATION-KR-01"
+reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors"
+
+[[seed]]
+target = "src/kernel/journal.rs"
+ncloc  = 261
+counter = 2
+k_id   = "FOUNDATION-KR-01"
+reason = "SessionJournal adapter over existing SessionEventStream (no second store)"
+
+[[seed]]
+target = "src/kernel/engine.rs"
+ncloc  = 166
+counter = 2
+k_id   = "FOUNDATION-KR-01"
+reason = "Kernel commands and deterministic replay/clock/wakeup owner"
+
+[[seed]]
+target = "src/runtime/mod.rs"
+ncloc  = 304
+counter = 2
+k_id   = "FOUNDATION-KR-01"
+reason = "FoundationRuntime orchestration: Mind memory, reasoning, Tentacle action, evidence, ledger, report"
+
+[[seed]]
+target = "src/runtime/action.rs"
+ncloc  = 52
+counter = 2
+k_id   = "FOUNDATION-KR-01"
+reason = "ActionPort contract boundary wrapping GrpcTentacleAdapter::execute_tool_with_labels"
+
+[[seed]]
+target = "src/runtime/prompt.rs"
+ncloc  = 77
+counter = 2
+k_id   = "FOUNDATION-KR-01"
+reason = "prompt construction and structured plan/final answer validation for the foundation slice"
+
+[[seed]]
+target = "src/bin/foundation_run.rs"
+ncloc  = 102
+counter = 2
+k_id   = "FOUNDATION-KR-01"
+reason = "real CLI entry wiring existing gRPC/HTTP adapters to FoundationRuntime"
+
+[[split_window]]
+target    = "src/"
+allowance = 1454
+reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs; handoff explicitly makes line budget non-constraining for this unit, with budget ownership left to lead. Measured; revisit by due date."
+due       = "2027-06-30"
