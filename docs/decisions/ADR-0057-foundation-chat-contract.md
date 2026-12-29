@@ -1,6 +1,6 @@
 # ADR-0057：Foundation 模式 `/v1/chat` 接口契约与双路径恢复口径
 
-- **状态**: Proposed（待 lead 验收；按本仓流程由 Accountable 人类确认后转 Active）
+- **状态**: Proposed（lead 验收通过；跨仓 consumer alignment 已完成；按本仓流程待 Accountable 确认后转 Active）
 - **日期**: 2026-12-30
 - **仓**: anaphase-helix
 - **关联**: ADR-0026（D2b 会话线程化）、ADR-0041（§7.2 / §7.6 双身份裁定）、ADR-0048（join 键用 `period_id`）、`docs/design/FOUNDATION-main-path-2026-12-30.md`
@@ -54,7 +54,14 @@ Foundation 主路径在显式 opt-in 模式下新增了 kernel period 连续续�
 2. **会话列表恢复路径（当前消费端有已知缺口）**：客户端从 `GET /v1/sessions` 取条目时，条目里的 `job_id` 仍是**派生摘要**，`period_id` 才是该次执行的**唯一身份**。因此：
    - 面向 Foundation `/v1/chat` 的恢复应优先使用 `period_id` 作为 `job_id` 锚点（即传 `{"job_id": <period_id>}`）；`parent` / `conversation_id` 用于展示与 lineage。
    - 若消费者继续把 `/v1/sessions` 的 `job_id`（摘要）回传作为 Foundation 锚点：当同一输入只执行过一次时可唯一定位；当同一输入执行过多次时，多个 period 共享该摘要，`/v1/chat` 会返回 `409 parent_ambiguous` 而不是猜测某一 period。
-   - 截至本 ADR，`Cellrix/live-agent` 的 `fetch_session_jobs` / `resume_session` 仍取 `/v1/sessions` 的 `job_id`；这是**未在本仓修复的已知消费端缺口**，需要消费者改用 `period_id`（或另开跨仓变更批准）。该缺口不影响直接 chat 路径，但不得把直接 chat 的验证结论写成“完整 live-agent 兼容”。
+   - 截至本 ADR 首版，`Cellrix/live-agent` 的 `fetch_session_jobs` / `resume_session` 仍取 `/v1/sessions` 的 `job_id`；这是当时未在本仓修复的消费端缺口。**2026-12-30 后续已由跨仓小单关闭**：见 §2.3.1；仍使用摘要锚点的旧消费者会落入上面的 `parent_ambiguous` 说明。
+
+#### 2.3.1 跨仓消费面核对与 live-agent 修复（2026-12-30 lead 验收）
+
+- **CI-144 stdio**：Anaphase `resume_session` 使用 `conversation_id` + `period_id`（`src/main.rs:1350`），不读取 `/v1/chat` 响应的 `job_id`；不直接受 Foundation `job_id` 字段映射影响。
+- **helix-window**：使用 `/v1/chat` 响应的 `period_id` 作为续聊锚点；不直接受影响。
+- **`Cellrix/live-agent`**：跨仓小单 commit `567e416`（已合入 `Cellrix rs@567e416`）已让直接 chat 续聊与会话列表恢复都只使用 `period_id`；`/v1/chat` 的入参字段名仍是 `job_id`，值为 `period_id`；缺失 `period_id` 时具名失败，不回退 `job_id`/`replay_job_id` 摘要。四个真实二进制集成测试覆盖 legacy/Foundation、重复摘要、缺失字段与不回落。
+- **统一口径**：跨仓消费者的唯一身份/恢复句柄是 `period_id`；Foundation `/v1/chat` 的 `job_id` 是直接 chat 的兼容锚点别名，`replay_job_id` 是派生摘要。`/v1/sessions` 的 `job_id` 仍为摘要、`period_id` 仍为身份。
 
 ### 2.4 `GET /v1/runtime/period` 只读响应契约
 
@@ -88,9 +95,9 @@ Foundation 主路径在显式 opt-in 模式下新增了 kernel period 连续续�
 ## 4. 后果
 
 - **正面**：Foundation 直接 chat 的续聊/恢复锚点唯一且可验证；ADR 索引可回答“为何 Foundation 的 `job_id` 与 legacy 不同”；`/v1/runtime/period` 的 `input`/`parent_period_id` 成为显式契约而非隐式新增。
-- **代价/已知缺口**：两种模式的 `/v1/chat` `job_id` 语义不同，消费者必须按 `runtime` 区分；`/v1/sessions` 的 `job_id` 仍是摘要，`Cellrix/live-agent` 的 `resume_session` 在 Foundation 重复输入下会命中 `parent_ambiguous`，本 ADR 只登记与建议，不修改其他仓；本 ADR 处于 `Proposed`，待 lead 验收决定转 `Active` 及是否需对旧 ADR 作部分取代标注。
+- **代价/已知缺口**：两种模式的 `/v1/chat` `job_id` 语义不同，消费者应统一使用 `period_id` 作为恢复/身份键（`/v1/chat` 入参字段名仍为 `job_id`）；`Cellrix/live-agent` 的原恢复缺口已由 `567e416` 关闭，见 §2.3.1；仍使用 `/v1/sessions.job_id` 摘要的旧消费者在重复输入下会命中 `parent_ambiguous`。本 ADR 处于 `Proposed`，待 Accountable 决定转 `Active` 及是否需对旧 ADR 作部分取代标注。
 - **回退**：不改变默认 runtime；关闭 Foundation 显式开关即回 legacy 语义。未新增状态存储，不引入回退迁移。
 
 ## 5. 状态
 
-`Proposed`：方向由 lead 在 2026-12-30 返修单中确定；按本仓流程待 lead 验收后转 `Active`（或要求修订），不由 agent 自批。
+`Proposed`：方向由 lead 在 2026-12-30 返修单中确定；lead 验收通过且跨仓消费面对齐已完成（§2.3.1）；按本仓流程待 Accountable 确认后转 `Active`（或要求修订），不由 agent 自批。

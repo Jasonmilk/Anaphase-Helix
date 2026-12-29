@@ -67,7 +67,7 @@ Anaphase 的真实 HTTP 入口 `POST /v1/chat` 支持显式切换到已验收的
 
 ## 真实消费端字段兼容（直接 chat 路径；以 `Cellrix/live-agent` 只读源码对照）
 
-> 接口契约与两条恢复路径的正式口径见 `docs/decisions/ADR-0057-foundation-chat-contract.md`（Proposed，待 lead 验收）。本节只覆盖**直接 chat 路径**的响应字段；`/v1/sessions` 恢复路径见下一节，不能把本节结论表述为完整 live-agent 兼容。
+> 接口契约与两条恢复路径的正式口径见 `docs/decisions/ADR-0057-foundation-chat-contract.md`（Proposed；lead 验收通过，跨仓 consumer alignment 已完成，待 Accountable 确认 Active）。本节表格记录 Foundation 2.5 验收时的**直接 chat 路径**字段契约；`live-agent` 后续已改为直接 chat 与恢复都按 `period_id` 取锚点（详见下方“后续更新”及 ADR-0057 §2.3.1）。
 
 `POST /v1/chat` 在 `Accept: text/event-stream` 下返回单帧 `data: <JSON>\n\n`；JSON 响应体同构。已按 `Cellrix/live-agent/src/main.rs` 的解析函数语义逐项核对（本单未启动 live-agent 进程，见“未覆盖项”）：
 
@@ -81,7 +81,9 @@ Anaphase 的真实 HTTP 入口 `POST /v1/chat` 支持显式切换到已验收的
 
 `memory` 摘要由既有单一来源 `run_cycle::memory_summary(nodes, evidence)` 生成（本单 `TaskReport` 增加 `memory_summary` 字段并在 controlled 路径填充）；同时保留 `period_id`、`parent_period_id`、`route`、`evidence_ids`、`memory_node_ids`、`memory_degraded`、`checkpoints`、`journal_path` 等既有字段。无工具证据时仍生成合法空摘要，不静默缺字段。完整 Foundation `/v1/chat` 字段契约（`job_id` 唯一锚点、`replay_job_id` 摘要、`period_id` 身份、`parent_period_id`、`memory` JSON 字符串、`identity_degraded`、SSE 单帧与 JSON 同构）以 ADR-0057 为准。
 
-## 真实消费端两条恢复路径与已知缺口
+## 真实消费端两条恢复路径与已知缺口（2026-12-30 2.5 验收时记录；后续状态见下方更新）
+
+> **2026-12-30 后续更新**：跨仓小单 `Cellrix/live-agent` commit `567e416`（已合入 `Cellrix rs@567e416`）让**直接 chat 续聊与会话列表恢复都只以 `period_id` 为锚点**；`/v1/chat` 入参字段名仍是 `job_id`，值传 `period_id`；缺失 `period_id` 具名失败，不回退摘要。四个真实二进制集成测试覆盖 legacy/Foundation、重复摘要、缺字段与不回落。CI-144 stdio 使用 `conversation_id` + `period_id`（不用 `/v1/chat` 的 `job_id`），`helix-window` 使用响应 `period_id`；两者不受 `job_id` 字段映射影响。**因此原先记录的 live-agent 恢复缺口已关闭**；以下旧条目保留为 2.5 验收时的历史记录。
 
 - **直接 chat 路径（已验证）**：`Cellrix/live-agent` 的 `job_of` 读 `/v1/chat` 最终响应（或 SSE 单帧）顶层 `job_id`，下一轮原样回传；Foundation 返回唯一 `period_id`，三轮真实二进制续聊及重复相同输入回归均已验证。
 - **会话列表恢复路径（已知缺口，未验证完整联调）**：`GET /v1/sessions` 每个 `PeriodSummary` 仍返回 `job_id = derive_job_id(input)`（派生摘要）与 `period_id = 唯一身份`；`Cellrix/live-agent` 的 `fetch_session_jobs` / `resume_session` 当前取的是 `/v1/sessions` 的 `job_id` 并设为下一轮锚点。对于 Foundation period，同一输入重复执行会产生多个共享同一摘要的 period；把该摘要回传 `/v1/chat` 会得到 `409 parent_ambiguous`（而不是猜测某一 period），而直接 chat 用返回的 `job_id`（即 `period_id`）不会歧义。
