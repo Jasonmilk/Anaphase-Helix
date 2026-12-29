@@ -290,3 +290,8 @@ recorded = "2026-12-21"
 summary  = "L2 claim 引擎已有只读 API，但 Anaphase 的 Reasoning 看不到它：检索路径只有 memory_nodes，没有 citable L2 claim 注入；用户即使存了 claim，也无法在对话里被引用/看到。"
 status   = "fixed"
 fix      = "Anaphase: MemoryAdapter::l2_claims + GrpcMindAdapter L2ClaimList mapping + per-cycle AgentContext.l2_claims + Reason prompt 的 L2 小段（name/aliases/formal/scope/use_class，Citable-only，budget-bounded）；355 lib + 18 mind integration tests passed."
+
+[[pit]]
+id       = "SD-01"
+recorded = "2026-12-29"
+summary  = "The Tuck /v1/security/gate decision path took the caller's request-body scope as the admission scope with no authenticated caller identity (helix-mind independent security debt SD-01, 2026-12-29). The approved C implementation adds per-caller key identity; this pit covers its measured Anaphase line-budget growth, not a new unrelated defect."
