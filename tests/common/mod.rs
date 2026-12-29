@@ -10,7 +10,7 @@ use anaphase::adapters::ReasoningAdapter;
 use anaphase::tentacle_api::tentacle_service_server::{TentacleService, TentacleServiceServer};
 use anaphase::tentacle_api::{
     ExecuteToolRequest, ExecuteToolResponse, ExecuteToolStreamResponse, GetManifestRequest,
-    GetManifestResponse, ListManifestsRequest, ListManifestsResponse,
+    GetManifestResponse, ListManifestsRequest, ListManifestsResponse, ManifestIndex,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -55,6 +55,8 @@ impl CapturedIdentityLabels {
 pub struct MockTentacle {
     tool_data: Arc<Mutex<HashMap<String, String>>>,
     failing_tools: Arc<Mutex<HashMap<String, String>>>,
+    manifests: Arc<Mutex<Vec<ManifestIndex>>>,
+    manifest_calls: Arc<Mutex<usize>>,
     pub captured_trace_ids: CapturedTraceIds,
     pub captured_bloom: CapturedBloom,
     pub captured_identity_labels: CapturedIdentityLabels,
@@ -67,6 +69,8 @@ impl MockTentacle {
         Self {
             tool_data: self.tool_data.clone(),
             failing_tools: self.failing_tools.clone(),
+            manifests: self.manifests.clone(),
+            manifest_calls: self.manifest_calls.clone(),
             captured_trace_ids: self.captured_trace_ids.clone(),
             captured_bloom: self.captured_bloom.clone(),
             captured_identity_labels: self.captured_identity_labels.clone(),
@@ -84,6 +88,24 @@ impl MockTentacle {
             .unwrap()
             .insert(tool.to_string(), data.to_string());
         self
+    }
+
+    /// Declare a Tentacle manifest entry returned by ListManifests.
+    pub fn with_manifest(self, name: &str, description: &str, params: &[&str], tags: &[&str]) -> Self {
+        self.manifests.lock().unwrap().push(ManifestIndex {
+            name: name.to_string(),
+            description: description.to_string(),
+            version: "test".to_string(),
+            security_level: "normal".to_string(),
+            parameter_names: params.iter().map(|s| s.to_string()).collect(),
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+        });
+        self
+    }
+
+    /// Number of ListManifests probes received (wire-layer zero-side-effect check).
+    pub fn manifest_calls(&self) -> usize {
+        *self.manifest_calls.lock().unwrap()
     }
 
     /// Register a tool that responds with `ok=false` and the given error message.
@@ -148,7 +170,10 @@ impl TentacleService for MockTentacle {
         &self,
         _request: Request<ListManifestsRequest>,
     ) -> Result<Response<ListManifestsResponse>, Status> {
-        Ok(Response::new(ListManifestsResponse { manifests: vec![] }))
+        *self.manifest_calls.lock().unwrap() += 1;
+        Ok(Response::new(ListManifestsResponse {
+            manifests: self.manifests.lock().unwrap().clone(),
+        }))
     }
 
     async fn get_manifest(

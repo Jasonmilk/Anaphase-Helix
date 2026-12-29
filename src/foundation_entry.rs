@@ -9,11 +9,11 @@ use crate::adapters::safety_audit::HttpSafetyAudit;
 use crate::adapters::security_gate::{gate_url, HttpSecurityGate, DEFAULT_GATE_TIMEOUT, GATE_TOKEN_ENV};
 use crate::adapters::tentacle::GrpcTentacleAdapter;
 use crate::config::{AnaphaseConfig, Config};
-use crate::kernel::{JobStatus, RouteObservation};
+use crate::kernel::{IdentityObservation, JobStatus, RouteObservation};
 use crate::ledger::Clock;
 use crate::model_preference;
 use crate::model_routing::{resolve_turn_route, RouteAudit, RouteSlot};
-use crate::runtime::{inspect_period, ControlChain, FoundationRuntime, RoutePort, TentacleAction, TaskRequest, TaskReport};
+use crate::runtime::{conversation_history, inspect_period, Continuation, ControlChain, FoundationRuntime, RoutePort, TentacleAction, TaskRequest, TaskReport};
 use crate::trace::Redaction;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -223,23 +223,11 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
     let tuck_ep = required(&acfg.tuck_endpoint, "tuck_endpoint")?;
     let _ = reasoning_ep;
 
+    let mut continuation: Option<Continuation> = None;
     if let Some(key) = parent_job.map(str::trim).filter(|s| !s.is_empty()) {
         let period_id = resolve_parent_period(events_dir, key)?;
-        match inspect_period(Path::new(events_dir), &period_id) {
-            Ok(info) if info.status == "legacy_read_only" => {
-                return Err(ChatError::Conflict {
-                    code: "legacy_read_only".into(),
-                    detail: info.reason.unwrap_or_else(|| "legacy_read_only: MissingKernelPayload".into()),
-                    period_id: Some(period_id),
-                });
-            }
-            Ok(_) => {
-                return Err(ChatError::Conflict {
-                    code: "resume_not_supported".into(),
-                    detail: "foundation runtime starts a new period; in-place kernel resume is not implemented".into(),
-                    period_id: Some(period_id),
-                });
-            }
+        let info = match inspect_period(Path::new(events_dir), &period_id) {
+            Ok(info) => info,
             Err(e) => {
                 return Err(ChatError::Conflict {
                     code: "parent_unreadable".into(),
@@ -247,16 +235,45 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
                     period_id: Some(period_id),
                 });
             }
+        };
+        if info.status == "legacy_read_only" {
+            return Err(ChatError::Conflict {
+                code: "legacy_read_only".into(),
+                detail: info.reason.unwrap_or_else(|| "legacy_read_only: MissingKernelPayload".into()),
+                period_id: Some(period_id),
+            });
         }
+        let history = match conversation_history(Path::new(events_dir), &period_id) {
+            Ok(history) => history,
+            Err(e) => {
+                return Err(ChatError::Conflict {
+                    code: "parent_unreadable".into(),
+                    detail: format!("inspect referenced period {period_id}: {e}"),
+                    period_id: Some(period_id),
+                });
+            }
+        };
+        continuation = Some(Continuation { parent_period_id: period_id, history });
     }
     crate::health::gate_ok(acfg).map_err(|e| ChatError::Unavailable(format!("tuck_unreachable: {e}")))?;
+
+    // Shared legacy identity/tool prompt assembly (single source of truth).
+    // Probe failures degrade exactly like legacy and are recorded explicitly
+    // in the kernel observation + response instead of silently disappearing.
+    let identity = crate::identity_prompt::build_identity_block(cfg).await;
+    let identity_observation = IdentityObservation {
+        degraded: identity.degraded.clone(),
+        identity_chars: identity.text.chars().count(),
+        tool_count: identity.tools.len(),
+        tools: identity.tools.clone(),
+    };
 
     let mind = GrpcMindAdapter::new(mind_ep, Default::default()).await
         .map_err(|e| ChatError::Unavailable(format!("mind_unavailable: {e}")))?;
     let tentacle = GrpcTentacleAdapter::new(tentacle_ep).await
         .map_err(|e| ChatError::Unavailable(format!("tentacle_unavailable: {e}")))?;
     let slot: RouteSlot = Arc::new(RwLock::new(None));
-    let reason = HttpReasoningAdapter::new(acfg, None).with_route_slot(slot.clone());
+    let reason = HttpReasoningAdapter::new(acfg, Some(identity.text.clone())).with_route_slot(slot.clone());
     let gate_u = gate_url(Some(tuck_ep), std::env::var("ANAPHASE_SECURITY_GATE_URL").ok().as_deref())
         .ok_or_else(|| ChatError::Unavailable("security gate URL is not configured".into()))?;
     let gate = HttpSecurityGate::with_token(&gate_u, DEFAULT_GATE_TIMEOUT, std::env::var(GATE_TOKEN_ENV).ok());
@@ -276,8 +293,8 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
         Redaction::new(acfg.reasoning_redact_patterns.clone().unwrap_or_default()),
         Arc::new(SystemClock),
         labels,
-    ).with_control(control);
-    runtime.run_task(TaskRequest { input: input.to_string() }).await.map_err(|e| match e {
+    ).with_control(control).with_identity_observation(identity_observation);
+    runtime.run_task_with_continuation(TaskRequest { input: input.to_string() }, continuation).await.map_err(|e| match e {
         crate::runtime::RuntimeError::InvalidTask(m) => ChatError::BadRequest(m),
         other => ChatError::Internal(other.to_string()),
     })
@@ -287,6 +304,8 @@ fn report_payload(report: &TaskReport, cfg: &Config) -> Value {
     let done = report.status == JobStatus::Completed;
     let route = report.route.clone();
     let model = route.as_ref().and_then(|r| r.model_id.clone()).or_else(|| cfg.anaphase.reasoning_model.clone());
+    let memory = report.memory_summary.clone().unwrap_or_else(|| crate::run_cycle::memory_summary(&[], &[]));
+    let period_id = report.period_id.clone();
     json!({
         "runtime": FOUNDATION,
         "done": done,
@@ -296,10 +315,16 @@ fn report_payload(report: &TaskReport, cfg: &Config) -> Value {
         "failure_reason": report.failure_reason,
         "reply": report.reply.clone().unwrap_or_default(),
         "delta": report.reply.clone().unwrap_or_default(),
-        "job_id": report.job_id,
+        // Real consumer (Cellrix/live-agent) echoes `job_id` as the next turn
+        // anchor; the allocated period id is unique even for repeated inputs.
+        "job_id": period_id,
+        "replay_job_id": report.job_id,
         "period_id": report.period_id,
+        "parent_period_id": report.parent_period_id,
         "model": model,
         "route": route,
+        "memory": memory,
+        "identity_degraded": report.identity_degraded,
         "evidence_ids": report.evidence_ids,
         "memory_node_ids": report.memory_node_ids,
         "memory_degraded": report.memory_degraded,

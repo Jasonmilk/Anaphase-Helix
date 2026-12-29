@@ -266,9 +266,9 @@ reason = "src/governance.rs (56 NCLOC) plus the payload key and startup line, me
 
 [[fix_window]]
 target = "src/lib.rs"
-cap    = 6
+cap    = 7
 k_id   = "B17,FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines); FOUNDATION-MAINPATH-02 declares foundation_entry (measured 43 -> 44, +1 line)"
+reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines); FOUNDATION-MAINPATH-02 declares foundation_entry (measured 43 -> 44, +1 line); switchover 2026-12-30 declares identity_prompt (measured 44 -> 45, +1; cap 6 -> 7)"
 
 # This file was SEEDED MID-DEVELOPMENT: D6 seeds a new file at birth, and the first
 # run happened while it was 56 lines, before the contract assertions added the two
@@ -851,31 +851,31 @@ reason = "kernel module surface (re-exports only)"
 
 [[seed]]
 target = "src/kernel/state.rs"
-ncloc  = 546
+ncloc  = 584
 counter = 2
 k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors (rework 2026-12-30: named canonicalization error); FOUNDATION-MAINPATH-02 adds observation events and RoundPlanned for the controlled main path (measured 482 -> 546)"
+reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors (rework 2026-12-30: named canonicalization error); FOUNDATION-MAINPATH-02 adds observation events and RoundPlanned for the controlled main path (measured 482 -> 546); switchover 2026-12-30 adds continuation lineage parent_period_id, ContinuationRecorded/IdentityAssembled events and IdentityObservation (measured 546 -> 584)"
 
 [[seed]]
 target = "src/kernel/journal.rs"
-ncloc  = 296
+ncloc  = 311
 counter = 2
 k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "SessionJournal adapter over existing SessionEventStream (no second store); rework 2026-12-30 adds canonicalize_event; FOUNDATION-MAINPATH-02 journals model/safety/gate observations and round plans in the same stream (measured 270 -> 296)"
+reason = "SessionJournal adapter over existing SessionEventStream (no second store); rework 2026-12-30 adds canonicalize_event; FOUNDATION-MAINPATH-02 journals model/safety/gate observations and round plans in the same stream (measured 270 -> 296); switchover 2026-12-30 maps continuation resume_from and identity observation rows (measured 296 -> 311)"
 
 [[seed]]
 target = "src/kernel/engine.rs"
-ncloc  = 185
+ncloc  = 204
 counter = 2
 k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "Kernel commands and deterministic replay/clock/wakeup owner; rework 2026-12-30 canonicalizes every commit; FOUNDATION-MAINPATH-02 adds record_round_plan/route/safety/gate commands (measured 167 -> 185)"
+reason = "Kernel commands and deterministic replay/clock/wakeup owner; rework 2026-12-30 canonicalizes every commit; FOUNDATION-MAINPATH-02 adds record_round_plan/route/safety/gate commands (measured 167 -> 185); switchover 2026-12-30 adds record_continuation/record_identity_assembled (measured 185 -> 204)"
 
 [[seed]]
 target = "src/runtime/mod.rs"
-ncloc  = 320
+ncloc  = 351
 counter = 2
 k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "FoundationRuntime orchestration: Mind memory, reasoning, Tentacle action, evidence, ledger, report; FOUNDATION-MAINPATH-02 adds optional ControlChain dispatch and RouteObservation on reports (measured 304 -> 320)"
+reason = "FoundationRuntime orchestration: Mind memory, reasoning, Tentacle action, evidence, ledger, report; FOUNDATION-MAINPATH-02 adds optional ControlChain dispatch and RouteObservation on reports (measured 304 -> 320); switchover 2026-12-30 adds continuation/identity observation plumbing and report parity fields (measured 320 -> 351)"
 
 [[seed]]
 target = "src/runtime/action.rs"
@@ -886,10 +886,10 @@ reason = "ActionPort contract boundary wrapping GrpcTentacleAdapter::execute_too
 
 [[seed]]
 target = "src/runtime/prompt.rs"
-ncloc  = 94
+ncloc  = 109
 counter = 2
 k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "prompt construction and structured plan/final answer validation for the foundation slice; FOUNDATION-MAINPATH-02 adds continue_prompt for multi-round plans (measured 77 -> 94)"
+reason = "prompt construction and structured plan/final answer validation for the foundation slice; FOUNDATION-MAINPATH-02 adds continue_prompt for multi-round plans (measured 77 -> 94); switchover 2026-12-30 adds optional journal-history block and *_with_history variants, removing the unused continue_prompt wrapper (measured 94 -> 109)"
 
 [[seed]]
 target = "src/bin/foundation_run.rs"
@@ -907,17 +907,17 @@ reason = "ControlChain + RoutePort contract boundary for routing/HITL/audit/gate
 
 [[seed]]
 target = "src/runtime/main_path.rs"
-ncloc  = 253
+ncloc  = 276
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "controlled kernel main-path execution: routing observation, safety gate, Tuck gate, Tentacle action, multi-round no-progress stop"
+reason = "controlled kernel main-path execution: routing observation, safety gate, Tuck gate, Tentacle action, multi-round no-progress stop; switchover 2026-12-30 wires continuation lineage/history and single-source report memory/identity parity (measured 253 -> 276)"
 
 [[seed]]
 target = "src/runtime/period.rs"
-ncloc  = 57
+ncloc  = 123
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "read-only period inspection and explicit legacy_read_only/MissingKernelPayload reporting"
+reason = "read-only period inspection and explicit legacy_read_only/MissingKernelPayload reporting; switchover 2026-12-30 adds deterministic conversation_history extracted from existing kernel journal ancestors bounded to 8 turns/800 chars per field (measured 57 -> 123)"
 
 [[seed]]
 target = "src/adapters/safety_audit.rs"
@@ -927,11 +927,18 @@ k_id   = "FOUNDATION-MAINPATH-02"
 reason = "deployment-layer HTTP safety audit adapter (ANAPHASE_SAFETY_AUDIT_URL); unconfigured/unreachable/non-2xx/bad reply all return Err so D2=A fails closed"
 
 [[seed]]
-target = "src/foundation_entry.rs"
-ncloc  = 318
+target = "src/identity_prompt.rs"
+ncloc  = 221
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26)"
+reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly extracted from main.rs for legacy and Foundation single-source consumption; returns degraded reasons instead of silently dropping probe failures; first measured size 221 NOCL"
+
+[[seed]]
+target = "src/foundation_entry.rs"
+ncloc  = 337
+counter = 2
+k_id   = "FOUNDATION-MAINPATH-02"
+reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26); switchover 2026-12-30 wires kernel continuation, shared identity prompt and live-agent parity fields (measured 318 -> 337, +19)"
 
 [[fix_window]]
 target = "src/run_cycle/safety_gate.rs"
@@ -941,8 +948,8 @@ reason = "FOUNDATION-MAINPATH-02 adds admit_detailed (named HITL four-value outc
 
 [[split_window]]
 target    = "src/"
-allowance = 1530
-reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; allowance raised 1465 -> 1504 -> 1530 (measured, no broad re-base). Handoff leaves budget ownership with lead; revisit by due date."
+allowance = 1582
+reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; switchover 2026-12-30 adds shared src/identity_prompt.rs (+221) and grows foundation_entry (+19) while moving identity code out of main.rs (-189) and dropping one unused prompt wrapper (-3) = direct src/ total 6455; allowance raised 1465 -> 1504 -> 1530 -> 1582 (measured, no broad re-base). Handoff leaves budget ownership with lead; revisit by due date."
 due       = "2027-06-30"
 
 [[fix_window]]

@@ -171,7 +171,8 @@ fn event_type(event: &KernelEvent) -> EventType {
     match event {
         KernelEvent::JobStarted { .. } => EventType::TurnStart,
         KernelEvent::InputRecorded { .. } => EventType::UserMessage,
-        KernelEvent::MemoryObserved { .. } => EventType::ContextInject,
+        KernelEvent::ContinuationRecorded { .. } | KernelEvent::MemoryObserved { .. } => EventType::ContextInject,
+        KernelEvent::IdentityAssembled { .. } => EventType::FrameworkNote,
         KernelEvent::PlanRecorded { .. } | KernelEvent::RoundPlanned { .. } => EventType::FrameworkNote,
         KernelEvent::ModelRouted { .. } => EventType::ModelRoute,
         KernelEvent::SafetyChecked { .. } | KernelEvent::SecurityGateChecked { .. } => EventType::Check,
@@ -189,6 +190,20 @@ fn row_data(event: &KernelEvent) -> Value {
     let mut data = match event {
         KernelEvent::JobStarted { job_id, .. } => json!({ "job_id": job_id }),
         KernelEvent::InputRecorded { text, .. } => json!({ "text": text }),
+        KernelEvent::ContinuationRecorded { parent_period_id, .. } => json!({
+            "kind": "kernel/continuation",
+            "text": format!("continues {parent_period_id}"),
+            "resume_from": parent_period_id,
+        }),
+        KernelEvent::IdentityAssembled { observation, .. } => json!({
+            "kind": "kernel/identity",
+            "text": format!("identity assembled degraded={} tools={}",
+                observation.degraded.len(), observation.tool_count),
+            "identity_chars": observation.identity_chars,
+            "tool_count": observation.tool_count,
+            "tools": observation.tools,
+            "degraded": observation.degraded,
+        }),
         KernelEvent::MemoryObserved { observation, .. } => json!({
             "nodes": observation.node_ids.len(),
             "node_ids": observation.node_ids,

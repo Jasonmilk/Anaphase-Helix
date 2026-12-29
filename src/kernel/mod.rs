@@ -9,6 +9,5 @@ mod state;
 pub use engine::Kernel;
 pub use journal::{event_kinds, SessionJournal, StoredKernelEvent};
 pub use state::{
-    Checkpoint, JobState, JobStatus, KernelError, KernelEvent, MemoryObservation, RouteObservation,
-    StepState, StepStatus, Wakeup, WakeupStatus, KERNEL_SCHEMA,
+    Checkpoint, JobState, JobStatus, KernelError, KernelEvent, MemoryObservation, RouteObservation, StepState, StepStatus, Wakeup, WakeupStatus, KERNEL_SCHEMA, IdentityObservation
 };

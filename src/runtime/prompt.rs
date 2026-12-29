@@ -17,6 +17,13 @@ pub enum PlanDecision {
     Answer(String),
 }
 
+fn history_block(history: Option<&str>) -> String {
+    match history.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(h) => format!("\n\n{h}"),
+        None => String::new(),
+    }
+}
+
 fn memory_block(nodes: &[MemoryNode]) -> String {
     if nodes.is_empty() {
         return "(no memory nodes available)".to_string();
@@ -27,34 +34,44 @@ fn memory_block(nodes: &[MemoryNode]) -> String {
     }).collect::<Vec<_>>().join("\n")
 }
 
-pub fn plan_prompt(input: &str, nodes: &[MemoryNode]) -> String {
+pub fn plan_prompt_with_history(input: &str, nodes: &[MemoryNode], history: Option<&str>) -> String {
     format!(
-        "Task:\n{input}\n\nMemory (read-only context from Helix-Mind):\n{}\n\n\
+        "Task:\n{input}{}\n\nMemory (read-only context from Helix-Mind):\n{}\n\n\
          Respond with either a single JSON object {{\"calls\":[{{\"tool\":\"<name>\",\"args\":{{}},\"expect\":\"ok\"}}]}} \
          when a tool is required, or a plain natural-language answer when no tool is needed. \
          Do not mix prose and a plan.",
+        history_block(history),
+        memory_block(nodes)
+    )
+}
+
+pub fn plan_prompt(input: &str, nodes: &[MemoryNode]) -> String {
+    plan_prompt_with_history(input, nodes, None)
+}
+
+pub fn final_prompt_with_history(input: &str, nodes: &[MemoryNode], evidence: &[EvidenceRecord], history: Option<&str>) -> String {
+    let facts = if evidence.is_empty() {
+        "(no tool evidence)".to_string()
+    } else {
+        evidence.iter().take(MAX_EVIDENCE).map(|e| {
+            let body: String = e.data.chars().take(EVIDENCE_CHARS).collect();
+            format!("- {} ok={} expect={} data={}", e.tool, e.ok, e.expect.as_str(), body)
+        }).collect::<Vec<_>>().join("\n")
+    };
+    format!(
+        "Task:\n{input}{}\n\nMemory:\n{}\n\nTool evidence:\n{facts}\n\n\
+         Write the final natural-language answer for the user using only the facts above. \
+         Do not call tools and do not output a JSON plan.",
+        history_block(history),
         memory_block(nodes)
     )
 }
 
 pub fn final_prompt(input: &str, nodes: &[MemoryNode], evidence: &[EvidenceRecord]) -> String {
-    let facts = if evidence.is_empty() {
-        "(no tool evidence)".to_string()
-    } else {
-        evidence.iter().take(MAX_EVIDENCE).map(|e| {
-            let body: String = e.data.chars().take(EVIDENCE_CHARS).collect();
-            format!("- {} ok={} expect={} data={}", e.tool, e.ok, e.expect.as_str(), body)
-        }).collect::<Vec<_>>().join("\n")
-    };
-    format!(
-        "Task:\n{input}\n\nMemory:\n{}\n\nTool evidence:\n{facts}\n\n\
-         Write the final natural-language answer for the user using only the facts above. \
-         Do not call tools and do not output a JSON plan.",
-        memory_block(nodes)
-    )
+    final_prompt_with_history(input, nodes, evidence, None)
 }
 
-pub fn continue_prompt(input: &str, nodes: &[MemoryNode], evidence: &[EvidenceRecord]) -> String {
+pub fn continue_prompt_with_history(input: &str, nodes: &[MemoryNode], evidence: &[EvidenceRecord], history: Option<&str>) -> String {
     let facts = if evidence.is_empty() {
         "(no tool evidence)".to_string()
     } else {
@@ -64,10 +81,11 @@ pub fn continue_prompt(input: &str, nodes: &[MemoryNode], evidence: &[EvidenceRe
         }).collect::<Vec<_>>().join("\n")
     };
     format!(
-        "Task:\n{input}\n\nMemory:\n{}\n\nTool evidence:\n{facts}\n\n\
+        "Task:\n{input}{}\n\nMemory:\n{}\n\nTool evidence:\n{facts}\n\n\
          Either write the final natural-language answer if the task is complete, or respond with one \
          JSON object {{\"calls\":[{{\"tool\":\"<name>\",\"args\":{{}},\"expect\":\"ok\"}}]}} if another tool \
          round is required. Do not mix prose and a plan.",
+        history_block(history),
         memory_block(nodes)
     )
 }

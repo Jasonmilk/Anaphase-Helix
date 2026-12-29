@@ -4,7 +4,8 @@
 
 use super::control::ControlChain;
 use super::prompt::{self, PlanDecision};
-use super::{evidence_list, report, verdict_record, FoundationRuntime, RuntimeError, TaskRequest, TaskReport};
+use super::{evidence_list, report, verdict_record, Continuation, FoundationRuntime, RuntimeError, TaskRequest, TaskReport};
+use crate::adapters::MemoryNode;
 use crate::contract::{derive_job_id, derive_seen_bloom, Call};
 use crate::evidence::EvidenceRecord;
 use crate::hitl::HITLApprover;
@@ -16,7 +17,11 @@ use crate::session_events::try_allocate_period_id;
 use std::collections::HashSet;
 
 impl FoundationRuntime {
-    pub(super) async fn run_controlled(&self, request: TaskRequest) -> Result<TaskReport, RuntimeError> {
+    pub(super) async fn run_controlled(
+        &self,
+        request: TaskRequest,
+        continuation: Option<Continuation>,
+    ) -> Result<TaskReport, RuntimeError> {
         let control = self.control.as_ref().expect("controlled runtime requires control");
         if request.input.trim().is_empty() {
             return Err(RuntimeError::InvalidTask("task input is empty".to_string()));
@@ -29,7 +34,14 @@ impl FoundationRuntime {
         )?;
         let mut kernel = Kernel::new(&period_id, &job_id, self.clock.clone());
         kernel.start(&mut journal, &request.input)?;
+        if let Some(cont) = &continuation {
+            kernel.record_continuation(&mut journal, &cont.parent_period_id)?;
+        }
+        if let Some(observation) = &self.identity_observation {
+            kernel.record_identity_assembled(&mut journal, observation.clone())?;
+        }
         kernel.checkpoint(&mut journal, "job_started")?;
+        let history = continuation.as_ref().map(|c| c.history.as_str());
 
         let mut route_obs: Option<RouteObservation> = None;
         if let Some(route) = &control.route {
@@ -39,7 +51,7 @@ impl FoundationRuntime {
             if !obs.ok {
                 let reason = format!("model_route_failed: {}", obs.error.clone().unwrap_or_else(|| "route refused".to_string()));
                 self.fail_with_verdict(&mut kernel, &mut journal, false, &reason)?;
-                return Ok(with_route(report(&kernel, &journal), route_obs));
+                return Ok(self.finish_report(&kernel, &journal, route_obs, &[]));
             }
             route_obs = Some(obs);
         }
@@ -53,24 +65,24 @@ impl FoundationRuntime {
         let mut last_sig: Option<String> = None;
         loop {
             let raw = if round == 0 {
-                self.reason.reason(&prompt::plan_prompt(&request.input, &nodes), "foundation", &period_id).await
+                self.reason.reason(&prompt::plan_prompt_with_history(&request.input, &nodes, history), "foundation", &period_id).await
             } else {
                 let evidence = evidence_list(&kernel);
-                self.reason.reason(&prompt::continue_prompt(&request.input, &nodes, &evidence), "foundation", &period_id).await
+                self.reason.reason(&prompt::continue_prompt_with_history(&request.input, &nodes, &evidence, history), "foundation", &period_id).await
             };
             let raw = match raw {
                 Ok(text) => text,
                 Err(e) => {
                     let label = if round == 0 { "reasoning_plan_failed" } else { "reasoning_continue_failed" };
                     self.fail_with_verdict(&mut kernel, &mut journal, false, &format!("{label}: {e}"))?;
-                    return Ok(with_route(report(&kernel, &journal), route_obs));
+                    return Ok(self.finish_report(&kernel, &journal, route_obs.clone(), &nodes));
                 }
             };
             let decision = match prompt::interpret_plan(&raw) {
                 Ok(d) => d,
                 Err(reason) => {
                     self.fail_with_verdict(&mut kernel, &mut journal, false, &reason)?;
-                    return Ok(with_route(report(&kernel, &journal), route_obs));
+                    return Ok(self.finish_report(&kernel, &journal, route_obs.clone(), &nodes));
                 }
             };
             match decision {
@@ -79,7 +91,7 @@ impl FoundationRuntime {
                         Ok(a) => a,
                         Err(e) => {
                             self.fail_with_verdict(&mut kernel, &mut journal, false, &format!("answer_rejected: {e}"))?;
-                            return Ok(with_route(report(&kernel, &journal), route_obs));
+                            return Ok(self.finish_report(&kernel, &journal, route_obs.clone(), &nodes));
                         }
                     };
                     kernel.record_reply(&mut journal, &answer)?;
@@ -87,7 +99,7 @@ impl FoundationRuntime {
                     kernel.record_ledger(&mut journal, record)?;
                     kernel.checkpoint(&mut journal, "verdict")?;
                     kernel.complete(&mut journal)?;
-                    return Ok(with_route(report(&kernel, &journal), route_obs));
+                    return Ok(self.finish_report(&kernel, &journal, route_obs.clone(), &nodes));
                 }
                 PlanDecision::Execute(calls) => {
                     let step_ids: Vec<String> = if round == 0 {
@@ -100,7 +112,7 @@ impl FoundationRuntime {
                         (0..calls.len()).map(|i| format!("r{round}s{i}")).collect()
                     };
                     if self.execute_controlled_steps(&mut kernel, &mut journal, &period_id, &job_id, control, &step_ids).await? {
-                        return Ok(with_route(report(&kernel, &journal), route_obs));
+                        return Ok(self.finish_report(&kernel, &journal, route_obs.clone(), &nodes));
                     }
                     let sig = round_signature(&calls, &kernel, &step_ids);
                     let repeated = !seen.insert(sig.clone()) && last_sig.as_deref() != Some(sig.as_str());
@@ -108,17 +120,33 @@ impl FoundationRuntime {
                     if repeated {
                         kernel.checkpoint(&mut journal, "no_progress_stop")?;
                         self.fail_with_verdict(&mut kernel, &mut journal, false, "no_progress_stop: repeated tool round signature without new progress (A→B→A)")?;
-                        return Ok(with_route(report(&kernel, &journal), route_obs));
+                        return Ok(self.finish_report(&kernel, &journal, route_obs.clone(), &nodes));
                     }
                     if (round as usize) + 1 >= control.max_rounds.max(1) {
                         kernel.checkpoint(&mut journal, "round_limit_reached")?;
                         self.fail_with_verdict(&mut kernel, &mut journal, false, &format!("round_limit_reached: {} round(s)", round + 1))?;
-                        return Ok(with_route(report(&kernel, &journal), route_obs));
+                        return Ok(self.finish_report(&kernel, &journal, route_obs.clone(), &nodes));
                     }
                     round += 1;
                 }
             }
         }
+    }
+
+    fn finish_report(
+        &self,
+        kernel: &Kernel,
+        journal: &SessionJournal,
+        route: Option<RouteObservation>,
+        nodes: &[MemoryNode],
+    ) -> TaskReport {
+        let mut out = report(kernel, journal);
+        out.route = route;
+        out.memory_summary = Some(crate::run_cycle::memory_summary(nodes, &evidence_list(kernel)));
+        out.identity_degraded = self.identity_observation.as_ref()
+            .map(|o| o.degraded.clone())
+            .unwrap_or_default();
+        out
     }
 
     async fn execute_controlled_steps(
@@ -243,11 +271,6 @@ impl FoundationRuntime {
         kernel.fail(journal, &format!("blocked: {reason}"))?;
         Ok(())
     }
-}
-
-fn with_route(mut report: TaskReport, route: Option<RouteObservation>) -> TaskReport {
-    report.route = route;
-    report
 }
 
 fn round_signature(calls: &[Call], kernel: &Kernel, step_ids: &[String]) -> String {

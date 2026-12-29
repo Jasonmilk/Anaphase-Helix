@@ -3,7 +3,7 @@
 //! adopts the new state (the journal is the source of truth).
 
 use super::journal::SessionJournal;
-use super::state::{JobState, KernelError, KernelEvent, MemoryObservation, RouteObservation, WakeupStatus};
+use super::state::{IdentityObservation, JobState, KernelError, KernelEvent, MemoryObservation, RouteObservation, WakeupStatus};
 use crate::contract::Call;
 use crate::evidence::EvidenceRecord;
 use crate::ledger::{Clock, LedgerRecord};
@@ -68,6 +68,29 @@ impl Kernel {
         let at = self.clock.now();
         self.commit(journal, KernelEvent::JobStarted { job_id: self.job_id.clone(), at })?;
         self.commit(journal, KernelEvent::InputRecorded { text: input.to_string(), at: self.clock.now() })
+    }
+
+    /// Record explicit continuation lineage before the job_started checkpoint
+    /// so a continuation period's digest covers its parent pointer.
+    pub fn record_continuation(
+        &mut self,
+        journal: &mut SessionJournal,
+        parent_period_id: &str,
+    ) -> Result<(), KernelError> {
+        let at = self.clock.now();
+        self.commit(journal, KernelEvent::ContinuationRecorded {
+            parent_period_id: parent_period_id.to_string(),
+            at,
+        })
+    }
+
+    pub fn record_identity_assembled(
+        &mut self,
+        journal: &mut SessionJournal,
+        observation: IdentityObservation,
+    ) -> Result<(), KernelError> {
+        let at = self.clock.now();
+        self.commit(journal, KernelEvent::IdentityAssembled { observation, at })
     }
 
     pub fn record_memory(

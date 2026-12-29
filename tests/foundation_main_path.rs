@@ -394,6 +394,92 @@ bind_state_path = "{}"
     path
 }
 
+fn write_config_with_gene_lock(
+    dir: &Path,
+    port: u16,
+    events_dir: &Path,
+    mind_url: &str,
+    tentacle_url: &str,
+    llm_url: &str,
+    flowmodus_url: &str,
+    tuck_url: &str,
+    gene_lock: &Path,
+) -> PathBuf {
+    let path = write_config(dir, port, events_dir, mind_url, tentacle_url, llm_url, flowmodus_url, tuck_url);
+    let mut cfg = std::fs::read_to_string(&path).unwrap();
+    cfg.push_str(&format!("gene_lock_path = \"{}\"\n", gene_lock.display()));
+    std::fs::write(&path, cfg).unwrap();
+    path
+}
+
+struct ServiceFixture {
+    mind_url: String,
+    tentacle_url: String,
+    llm_url: String,
+    flowmodus_url: String,
+    tuck_url: String,
+    audit_url: String,
+    mind_queries: Arc<Mutex<Vec<String>>>,
+    llm_requests: Arc<Mutex<Vec<HttpReq>>>,
+    gate_requests: Arc<Mutex<Vec<HttpReq>>>,
+    audit_requests: Arc<Mutex<Vec<HttpReq>>>,
+    flowmodus_requests: Arc<Mutex<Vec<HttpReq>>>,
+    tentacle_probe: MockTentacle,
+}
+
+async fn spawn_services(tentacle_mock: MockTentacle) -> ServiceFixture {
+    let (mind_url, mind_queries) = spawn_mock_mind().await;
+    let tentacle_probe = tentacle_mock.clone_for_capture();
+    let (tentacle_url, _captured_traces, shutdown_tx, handle) = spawn_mock_tentacle(tentacle_mock).await;
+    common::keep_mock_alive(shutdown_tx);
+    std::mem::forget(handle);
+    let llm_state = LlmState {
+        mode: Arc::new(Mutex::new(LlmMode::SuccessNumbers)),
+        aba_index: Arc::new(Mutex::new(0)),
+    };
+    let (llm_url, llm_requests) = spawn_http(llm_handler(llm_state)).await;
+    let (flowmodus_url, flowmodus_requests) = spawn_http(flowmodus_handler(llm_url.clone())).await;
+    let gate_state = GateState { mode: Arc::new(Mutex::new(GateMode::Pass)) };
+    let (tuck_url, gate_requests) = spawn_http(tuck_handler(gate_state)).await;
+    let audit_state = AuditState { mode: Arc::new(Mutex::new(AuditMode::Allow)) };
+    let (audit_url, audit_requests) = spawn_http(audit_handler(audit_state)).await;
+    ServiceFixture {
+        mind_url, tentacle_url, llm_url, flowmodus_url, tuck_url, audit_url,
+        mind_queries, llm_requests, gate_requests, audit_requests, flowmodus_requests, tentacle_probe,
+    }
+}
+
+async fn start_foundation_binary(
+    config_path: &Path,
+    audit_url: &str,
+    port: u16,
+) -> (tokio::process::Child, String, reqwest::Client) {
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_anaphase"))
+        .arg("--config").arg(config_path)
+        .arg("--runtime").arg("foundation")
+        .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("ANAPHASE_SECURITY_GATE_URL")
+        .env("ANAPHASE_SAFETY_AUDIT_URL", audit_url)
+        .env("ANAPHASE_SECURITY_GATE_TOKEN", "synthetic-gate-token")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    if !wait_http_ready(&client, &base).await {
+        let _ = child.kill().await;
+        let out = child.wait_with_output().await.unwrap();
+        panic!("anaphase did not become ready; stderr={}", String::from_utf8_lossy(&out.stderr));
+    }
+    (child, base, client)
+}
+
+fn bodies_after(requests: &Arc<Mutex<Vec<HttpReq>>>, before: usize) -> Vec<String> {
+    requests.lock().unwrap().iter().skip(before).map(|r| r.body.clone()).collect()
+}
+
 async fn wait_http_ready(client: &reqwest::Client, base: &str) -> bool {
     for _ in 0..80 {
         if let Ok(resp) = client.get(format!("{base}/v1/runtime/info")).send().await {
@@ -411,6 +497,63 @@ async fn post_chat(client: &reqwest::Client, base: &str, body: Value) -> (u16, V
     let status = resp.status().as_u16();
     let value = resp.json::<Value>().await.unwrap_or(Value::Null);
     (status, value)
+}
+
+/// Real consumers (`Cellrix/live-agent`) POST with `Accept: text/event-stream`
+/// and read every `data:` line. Foundation returns one terminal data frame.
+async fn post_chat_sse(client: &reqwest::Client, base: &str, body: Value) -> (u16, String) {
+    let resp = client.post(format!("{base}/v1/chat"))
+        .header("Accept", "text/event-stream")
+        .json(&body).send().await.unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    (status, text)
+}
+
+fn single_data_frame(raw: &str) -> &str {
+    let frames: Vec<&str> = raw.lines().filter(|line| line.starts_with("data:")).collect();
+    assert_eq!(frames.len(), 1, "Foundation SSE must emit one terminal data frame; raw={raw:?}");
+    frames[0]
+}
+
+// Verbatim semantics copied from Cellrix/live-agent/src/main.rs parser helpers
+// (job_of / reply_of / model_of / memory_of / tools_of); read-only contract check.
+fn live_agent_job_of(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+    v.get("job_id").and_then(|j| j.as_str()).map(str::to_string)
+}
+fn live_agent_reply_of(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+    v.get("reply").and_then(|r| r.as_str()).map(str::to_string)
+}
+fn live_agent_model_of(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+    v.get("model").and_then(|m| m.as_str()).map(str::to_string)
+}
+fn live_agent_memory_json(line: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+    let raw = v.get("memory")?.as_str()?;
+    serde_json::from_str(raw).ok()
+}
+fn live_agent_memory_of(line: &str) -> Option<String> {
+    let m = live_agent_memory_json(line)?;
+    let nodes = m.get("nodes")?.as_u64()?;
+    let clock = m.get("newest").and_then(|t| t.as_str())
+        .and_then(|t| t.split('T').nth(1)).map(|t| t.chars().take(5).collect::<String>())
+        .unwrap_or_else(|| "-".to_string());
+    Some(format!("记忆 {nodes} · {clock}"))
+}
+fn live_agent_tools_of(line: &str) -> Option<String> {
+    let m = live_agent_memory_json(line)?;
+    let arr = m.get("tools")?.as_array()?;
+    if arr.is_empty() { return None; }
+    let parts: Vec<String> = arr.iter().map(|t| {
+        let name = t.get("tool").and_then(|v| v.as_str()).unwrap_or("?");
+        let ok = t.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ms = t.get("ms").and_then(|v| v.as_u64()).unwrap_or(0);
+        format!("{name} {} {ms}ms", if ok { "✓" } else { "✗" })
+    }).collect();
+    Some(parts.join(" · "))
 }
 
 fn read_journal_rows(path: &str) -> Vec<Value> {
@@ -530,6 +673,18 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
     assert_eq!(replayed.state().status, JobStatus::Completed);
     assert_eq!(replayed.state().reply.as_deref(), Some("The answer is 14."));
 
+    // Identity/tool probe degradation is recorded, not silently dropped.
+    assert_eq!(body["job_id"], period_id);
+    let degraded = body["identity_degraded"].as_array().expect("identity_degraded array");
+    assert!(degraded.iter().any(|v| v == "gene_lock_not_configured"), "degraded={degraded:?}");
+    assert!(degraded.iter().any(|v| v == "tentacle_tools_empty"), "degraded={degraded:?}");
+    let identity_row = rows.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("identity_assembled")))
+        .expect("identity_assembled observation row");
+    assert_eq!(identity_row["data"]["kernel"]["event"]["observation"]["degraded"], json!(degraded));
+    assert!(llm_requests.lock().unwrap().iter().any(|r| r.body.contains("builtin: memory_search")),
+        "degraded Tentacle must still fall back to builtin tools like legacy");
+    assert!(llm_requests.lock().unwrap().iter().any(|r| r.body.contains("[source discipline — no silent guessing]")));
+
     // external control-chain observations
     let gate_reqs = gate_requests.lock().unwrap().clone();
     assert_eq!(gate_reqs.len(), 1);
@@ -636,8 +791,8 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
     // --- legacy period: read-only, MissingKernelPayload, never rewritten ---
     let legacy_pid = try_allocate_period_id("run-1e6a0c", 1_700_000_000).unwrap();
     {
-        let mut stream = SessionEventStream::open(events_dir.clone(), &legacy_pid, "run-legacyjob", Redaction::new(vec![])).unwrap();
-        stream.emit("2026-12-30T00:00:00Z", EventType::TurnStart, json!({"job_id": "run-legacyjob"})).unwrap();
+        let mut stream = SessionEventStream::open(events_dir.clone(), &legacy_pid, "run-1e6a0c", Redaction::new(vec![])).unwrap();
+        stream.emit("2026-12-30T00:00:00Z", EventType::TurnStart, json!({"job_id": "run-1e6a0c"})).unwrap();
         stream.emit("2026-12-30T00:00:01Z", EventType::TurnEnd, json!({"verdict": "Met"})).unwrap();
     }
     let legacy_path = events_dir.join(format!("{legacy_pid}.events.jsonl"));
@@ -675,6 +830,7 @@ async fn http_chat_rejects_unresolvable_parent_job_ids_and_kernel_resume() {
     std::fs::create_dir_all(&events_dir).unwrap();
     let (mind_url, _mind_queries) = spawn_mock_mind().await;
     let tentacle_mock = MockTentacle::new().with_tool("numbers", r#"{"series":[7,7]}"#);
+    let tentacle_probe = tentacle_mock.clone_for_capture();
     let (tentacle_url, captured_traces, shutdown_tx, handle) = spawn_mock_tentacle(tentacle_mock).await;
     common::keep_mock_alive(shutdown_tx);
     std::mem::forget(handle);
@@ -727,6 +883,7 @@ async fn http_chat_rejects_unresolvable_parent_job_ids_and_kernel_resume() {
             captured_traces.all().len(),
             audit_requests.lock().unwrap().len(),
             flowmodus_requests.lock().unwrap().len(),
+            tentacle_probe.manifest_calls(),
         )
     };
     let check_conflict = |status: u16, body: &Value, code: &str| {
@@ -769,7 +926,8 @@ async fn http_chat_rejects_unresolvable_parent_job_ids_and_kernel_resume() {
     assert_eq!(snapshot(&events_dir), before_ambiguous, "resolution failure must cause zero side effects");
     std::fs::remove_dir(&broken).unwrap();
 
-    // A real completed request creates a kernel period; reusing its period_id must be refused.
+    // A real completed request creates a kernel period; passing its unique
+    // period_id as job_id now starts a continuation period (no 409 gap).
     let (status, body) = post_chat(&client, &base, json!({"message": "create kernel period for resume check"})).await;
     assert_eq!(status, 200, "body={body}");
     assert_eq!(body["done"], true, "body={body}");
@@ -780,21 +938,278 @@ async fn http_chat_rejects_unresolvable_parent_job_ids_and_kernel_resume() {
     let (status, body) = post_chat(&client, &base, json!({
         "message": "resume kernel period", "job_id": kernel_pid
     })).await;
-    check_conflict(status, &body, "resume_not_supported");
-    assert_eq!(body["period_id"], kernel_pid);
-    assert!(body["detail"].as_str().unwrap_or("").contains("in-place kernel resume"), "body={body}");
-    assert_eq!(snapshot(&events_dir), after_success, "unsupported kernel resume must cause zero side effects");
+    assert_eq!(status, 200, "body={body}");
+    assert_eq!(body["done"], true, "body={body}");
+    assert_eq!(body["success"], true, "body={body}");
+    assert_eq!(body["parent_period_id"], kernel_pid);
+    let resumed_pid = body["period_id"].as_str().unwrap().to_string();
+    assert_ne!(resumed_pid, kernel_pid, "continuation is a new period with lineage");
+    assert_eq!(body["job_id"], resumed_pid, "response job_id is the unique next-turn anchor");
+    let after_continuation = snapshot(&events_dir);
+    assert_eq!(after_continuation.0, after_success.0 + 1, "continuation creates exactly one new period file");
 
     // Blank job_id is still treated as absent and starts a normal new kernel period.
     let (status, body) = post_chat(&client, &base, json!({"message": "What is 7 + 7?", "job_id": "   "})).await;
     assert_eq!(status, 200, "body={body}");
     assert_eq!(body["done"], true, "body={body}");
     assert_eq!(body["success"], true, "body={body}");
-    assert_eq!(event_file_count(&events_dir), after_success.0 + 1, "blank job_id behaves as a fresh period");
+    assert_eq!(event_file_count(&events_dir), after_continuation.0 + 1, "blank job_id behaves as a fresh period");
 
     let _ = child.kill().await;
     let out = child.wait_with_output().await.unwrap();
     let _ = out;
+}
+
+// ---------- Test 1c: three-turn kernel continuation + identity/tools + live-agent contract ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_chat_foundation_three_turn_continuation_identity_tools_and_live_agent_contract() {
+    let dir = temp_dir("three-turn");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let gene_lock = dir.join("gene_lock.md");
+    std::fs::write(
+        &gene_lock,
+        "# Gene Lock\nLineage Name: Kestrel\nImmutable principle: stay honest.\n",
+    ).unwrap();
+    let tentacle_mock = MockTentacle::new()
+        .with_tool("numbers", r#"{"series":[7,7]}"#)
+        .with_manifest("numbers", "test arithmetic", &["expression"], &["fixture"]);
+    let services = spawn_services(tentacle_mock).await;
+    let port = free_port();
+    let config_path = write_config_with_gene_lock(
+        &dir, port, &events_dir, &services.mind_url, &services.tentacle_url,
+        &services.llm_url, &services.flowmodus_url, &services.tuck_url, &gene_lock,
+    );
+    let (mut child, base, client) = start_foundation_binary(&config_path, &services.audit_url, port).await;
+
+    struct ZeroClock;
+    impl Clock for ZeroClock { fn now(&self) -> u64 { 0 } }
+
+    // ---------- Round 1: fresh kernel period ----------
+    let llm_before = services.llm_requests.lock().unwrap().len();
+    let (status, raw1) = post_chat_sse(&client, &base, json!({"message": "What is 7 + 7?"})).await;
+    assert_eq!(status, 200, "raw={raw1}");
+    let frame1 = single_data_frame(&raw1);
+    let p1: Value = serde_json::from_str(frame1.strip_prefix("data:").unwrap().trim()).unwrap();
+    assert_eq!(p1["done"], true, "p1={p1}");
+    assert_eq!(p1["success"], true, "p1={p1}");
+    let period1 = p1["period_id"].as_str().unwrap().to_string();
+    assert_eq!(p1["job_id"], period1, "response job_id is the unique continuation anchor");
+    assert!(p1["parent_period_id"].is_null(), "first turn has no parent");
+    assert_eq!(p1["identity_degraded"], json!([]), "complete gene lock + manifest has no degradation");
+    assert_eq!(live_agent_job_of(frame1).as_deref(), Some(period1.as_str()));
+    assert_eq!(live_agent_reply_of(frame1).as_deref(), Some("The answer is 14."));
+    assert_eq!(live_agent_model_of(frame1).as_deref(), Some("mock-model"));
+    assert_eq!(live_agent_memory_of(frame1).as_deref(), Some("记忆 1 · -"));
+    assert_eq!(live_agent_tools_of(frame1).as_deref(), Some("numbers ✓ 1ms"));
+    let mem1 = live_agent_memory_json(frame1).unwrap();
+    assert_eq!(mem1["nodes"], 1);
+    assert_eq!(mem1["tools"][0]["tool"], "numbers");
+    assert_eq!(mem1["tools"][0]["ok"], true);
+    assert_eq!(mem1["tools"][0]["ms"], 1);
+    let bodies1 = bodies_after(&services.llm_requests, llm_before);
+    assert!(!bodies1.is_empty());
+    for b in &bodies1 {
+        assert!(b.contains("[identity — gene lock, immutable]"), "missing gene lock in system prompt");
+        assert!(b.contains("Lineage Name: Kestrel"));
+        assert!(b.contains("[identity directive — you are Kestrel"));
+        assert!(b.contains("[tools available"));
+        assert!(b.contains("tool numbers(expression) — test arithmetic"));
+        assert!(b.contains("builtin: memory_search"));
+        assert!(!b.contains("[previous conversation — from session event journal, oldest first]"));
+    }
+    let rows1 = read_journal_rows(p1["journal_path"].as_str().unwrap());
+    assert!(rows1.iter().all(|r| r.pointer("/data/kernel/schema") == Some(&json!(1))));
+    let identity_row = rows1.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("identity_assembled")))
+        .expect("identity_assembled row");
+    assert_eq!(identity_row["data"]["kernel"]["event"]["observation"]["degraded"], json!([]));
+    assert_eq!(identity_row["data"]["kernel"]["event"]["observation"]["tools"], json!(["numbers"]));
+    assert_eq!(identity_row["data"]["kernel"]["event"]["observation"]["tool_count"], 1);
+    let ks1 = kinds(&rows1);
+    assert!(ks1.contains(&"identity_assembled".to_string()));
+    assert!(ks1.contains(&"job_completed".to_string()));
+
+    // ---------- Round 2: use round-1 response job_id as the next anchor ----------
+    let llm_before = services.llm_requests.lock().unwrap().len();
+    let (status, raw2) = post_chat_sse(&client, &base, json!({
+        "message": "Now add one more to that", "job_id": period1
+    })).await;
+    assert_eq!(status, 200, "raw={raw2}");
+    let frame2 = single_data_frame(&raw2);
+    let p2: Value = serde_json::from_str(frame2.strip_prefix("data:").unwrap().trim()).unwrap();
+    assert_eq!(p2["done"], true, "p2={p2}");
+    assert_eq!(p2["success"], true, "p2={p2}");
+    let period2 = p2["period_id"].as_str().unwrap().to_string();
+    assert_ne!(period2, period1, "continuation creates a new period");
+    assert_eq!(p2["job_id"], period2);
+    assert_eq!(p2["parent_period_id"], period1);
+    assert_eq!(live_agent_job_of(frame2).as_deref(), Some(period2.as_str()));
+    assert_eq!(live_agent_reply_of(frame2).as_deref(), Some("The answer is 14."));
+    assert_eq!(live_agent_model_of(frame2).as_deref(), Some("mock-model"));
+    assert_eq!(live_agent_memory_of(frame2).as_deref(), Some("记忆 1 · -"));
+    assert_eq!(live_agent_tools_of(frame2).as_deref(), Some("numbers ✓ 1ms"));
+    let bodies2 = bodies_after(&services.llm_requests, llm_before);
+    assert!(!bodies2.is_empty());
+    for b in &bodies2 {
+        assert!(b.contains("[identity — gene lock, immutable]"));
+        assert!(b.contains("tool numbers(expression) — test arithmetic"));
+        assert!(b.contains("[previous conversation — from session event journal, oldest first]"), "oldest-first history");
+        assert!(b.contains("User: What is 7 + 7?"), "round-2 prompt must carry round-1 user input");
+        assert!(b.contains("Assistant: The answer is 14."), "round-2 prompt must carry round-1 reply");
+        assert!(!b.contains("User: Now add one more to that"), "current turn is not duplicated in history");
+    }
+    let rows2 = read_journal_rows(p2["journal_path"].as_str().unwrap());
+    assert!(rows2.iter().all(|r| r.pointer("/data/kernel/schema") == Some(&json!(1))));
+    let continuation2 = rows2.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("continuation_recorded")))
+        .expect("continuation_recorded row");
+    assert_eq!(continuation2["data"]["resume_from"], period1);
+    assert_eq!(continuation2["data"]["kernel"]["event"]["parent_period_id"], period1);
+    let replay2 = Kernel::replay(
+        &SessionJournal::open_replay(events_dir.clone(), &period2).unwrap(),
+        Arc::new(ZeroClock),
+    ).unwrap();
+    assert_eq!(replay2.state().status, JobStatus::Completed);
+    assert_eq!(replay2.state().parent_period_id.as_deref(), Some(period1.as_str()));
+    assert_eq!(replay2.state().reply.as_deref(), Some("The answer is 14."));
+    assert!(replay2.state().checkpoints.iter().any(|c| c.label == "job_started"));
+
+    // ---------- Round 3: chain continues via period2's response job_id ----------
+    let llm_before = services.llm_requests.lock().unwrap().len();
+    let (status, raw3) = post_chat_sse(&client, &base, json!({
+        "message": "And one more after that", "job_id": period2
+    })).await;
+    assert_eq!(status, 200, "raw={raw3}");
+    let frame3 = single_data_frame(&raw3);
+    let p3: Value = serde_json::from_str(frame3.strip_prefix("data:").unwrap().trim()).unwrap();
+    assert_eq!(p3["done"], true, "p3={p3}");
+    assert_eq!(p3["success"], true, "p3={p3}");
+    let period3 = p3["period_id"].as_str().unwrap().to_string();
+    assert_eq!(p3["job_id"], period3);
+    assert_eq!(p3["parent_period_id"], period2);
+    assert_eq!(live_agent_job_of(frame3).as_deref(), Some(period3.as_str()));
+    assert_eq!(live_agent_reply_of(frame3).as_deref(), Some("The answer is 14."));
+    assert_eq!(live_agent_model_of(frame3).as_deref(), Some("mock-model"));
+    assert_eq!(live_agent_memory_of(frame3).as_deref(), Some("记忆 1 · -"));
+    assert_eq!(live_agent_tools_of(frame3).as_deref(), Some("numbers ✓ 1ms"));
+    let bodies3 = bodies_after(&services.llm_requests, llm_before);
+    assert!(!bodies3.is_empty());
+    for b in &bodies3 {
+        assert!(b.contains("[previous conversation — from session event journal, oldest first]"));
+        assert!(b.contains("User: What is 7 + 7?"));
+        assert!(b.contains("User: Now add one more to that"));
+        assert!(b.contains("Assistant: The answer is 14."));
+        let first = b.find("User: What is 7 + 7?").unwrap();
+        let second = b.find("User: Now add one more to that").unwrap();
+        assert!(first < second, "history must be oldest-first");
+        assert!(b.contains("tool numbers(expression) — test arithmetic"));
+    }
+    let rows3 = read_journal_rows(p3["journal_path"].as_str().unwrap());
+    assert!(rows3.iter().all(|r| r.pointer("/data/kernel/schema") == Some(&json!(1))));
+    let continuation3 = rows3.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("continuation_recorded")))
+        .expect("continuation_recorded row");
+    assert_eq!(continuation3["data"]["resume_from"], period2);
+    let replay3 = Kernel::replay(
+        &SessionJournal::open_replay(events_dir.clone(), &period3).unwrap(),
+        Arc::new(ZeroClock),
+    ).unwrap();
+    assert_eq!(replay3.state().status, JobStatus::Completed);
+    assert_eq!(replay3.state().parent_period_id.as_deref(), Some(period2.as_str()));
+
+    // Existing session reader groups the three periods into one conversation.
+    let summaries = anaphase::session_events::list_periods(&events_dir, usize::MAX).unwrap();
+    let groups = anaphase::session_events::group_into_conversations(summaries);
+    let group = groups.iter().find(|g| g.root.as_deref() == Some(period1.as_str()))
+        .unwrap_or_else(|| panic!("period1 {period1} must be a conversation root; groups={groups:?}"));
+    let ids: Vec<&str> = group.periods.iter().map(|p| p.period_id.as_str()).collect();
+    for pid in [&period1, &period2, &period3] {
+        assert!(ids.contains(&pid.as_str()), "group must include {pid}; ids={ids:?}");
+    }
+
+    // Mind was queried for all three turns.
+    let queries = services.mind_queries.lock().unwrap().clone();
+    for needle in ["What is 7 + 7?", "Now add one more to that", "And one more after that"] {
+        assert!(queries.iter().any(|q| q.contains(needle)), "missing Mind query for {needle}");
+    }
+
+    // ---------- Legacy period stays read-only byte-identical ----------
+    let legacy_pid = try_allocate_period_id("run-1e6a0c", 1_700_000_500).unwrap();
+    let legacy_path = events_dir.join(format!("{legacy_pid}.events.jsonl"));
+    {
+        let mut stream = SessionEventStream::open(events_dir.clone(), &legacy_pid, "run-legacyjob", Redaction::new(vec![])).unwrap();
+        stream.emit("2026-12-30T00:00:00Z", EventType::TurnStart, json!({"job_id": "run-legacyjob"})).unwrap();
+        stream.emit("2026-12-30T00:00:01Z", EventType::TurnEnd, json!({"verdict": "Met"})).unwrap();
+    }
+    let legacy_bytes = std::fs::read(&legacy_path).unwrap();
+    let llm_before = services.llm_requests.lock().unwrap().len();
+    let traces_before = services.tentacle_probe.captured_trace_ids.all().len();
+    let (status, body) = post_chat(&client, &base, json!({"message": "resume old", "job_id": legacy_pid})).await;
+    assert_eq!(status, 409, "body={body}");
+    assert_eq!(body["error"], "legacy_read_only");
+    assert_eq!(body["legacy_read_only"], true);
+    assert!(body["detail"].as_str().unwrap_or("").contains("MissingKernelPayload"));
+    assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes, "legacy bytes unchanged");
+    assert_eq!(services.llm_requests.lock().unwrap().len(), llm_before);
+    assert_eq!(services.tentacle_probe.captured_trace_ids.all().len(), traces_before);
+
+    let _ = child.kill().await;
+    let _out = child.wait_with_output().await.unwrap();
+}
+
+// ---------- Test 1d: parent_unreadable is a named 409 with zero side effects ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_chat_parent_unreadable_is_named_409_with_zero_side_effects() {
+    let dir = temp_dir("parent-unreadable");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let bad_job = "run-deadbeef";
+    let bad_pid = try_allocate_period_id(bad_job, 1_700_000_000).unwrap();
+    {
+        let mut stream = SessionEventStream::open(
+            events_dir.clone(), &bad_pid, bad_job, Redaction::new(vec![]),
+        ).unwrap();
+        stream.emit("2026-12-30T00:00:00Z", EventType::TurnStart, json!({
+            "job_id": bad_job,
+            "kernel": {
+                "schema": 999,
+                "event": {"kind": "job_started", "job_id": bad_job, "at": 1700000000u64}
+            }
+        })).unwrap();
+    }
+    let services = spawn_services(
+        MockTentacle::new().with_tool("numbers", r#"{"series":[7,7]}"#),
+    ).await;
+    let port = free_port();
+    let config_path = write_config(
+        &dir, port, &events_dir, &services.mind_url, &services.tentacle_url,
+        &services.llm_url, &services.flowmodus_url, &services.tuck_url,
+    );
+    let (mut child, base, client) = start_foundation_binary(&config_path, &services.audit_url, port).await;
+    let snapshot = || (
+        event_file_count(&events_dir),
+        services.llm_requests.lock().unwrap().len(),
+        services.gate_requests.lock().unwrap().len(),
+        services.audit_requests.lock().unwrap().len(),
+        services.flowmodus_requests.lock().unwrap().len(),
+        services.tentacle_probe.manifest_calls(),
+        services.tentacle_probe.captured_trace_ids.all().len(),
+    );
+    let before = snapshot();
+    let (status, body) = post_chat(&client, &base, json!({
+        "message": "resume unreadable kernel period", "job_id": bad_pid
+    })).await;
+    assert_eq!(status, 409, "body={body}");
+    assert_eq!(body["runtime"], "foundation");
+    assert_eq!(body["done"], false);
+    assert_eq!(body["success"], false);
+    assert_eq!(body["legacy_read_only"], false);
+    assert_eq!(body["error"], "parent_unreadable", "body={body}");
+    assert_eq!(body["period_id"], bad_pid);
+    assert!(body["detail"].as_str().unwrap_or("").contains("UnsupportedSchema"), "body={body}");
+    assert_eq!(snapshot(), before, "parent_unreadable rejection must cause zero side effects");
+    let _ = child.kill().await;
+    let _out = child.wait_with_output().await.unwrap();
 }
 
 // ---------- Test 2: synthetic HITL approver over the same runtime path ----------

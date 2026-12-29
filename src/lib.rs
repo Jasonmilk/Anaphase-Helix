@@ -36,6 +36,7 @@ pub mod pipeline;
 pub mod rails;
 pub mod security;
 pub mod foundation_entry;
+pub mod identity_prompt;
 
 // Include gRPC auto-generated Helix-Mind API
 pub mod helix_mind_api {

@@ -56,6 +56,22 @@ pub struct MemoryObservation {
     pub degraded: Option<String>,
 }
 
+/// Prompt-identity/tool-catalog assembly observation. Like route/safety
+/// observations this is excluded from `DigestView` so existing checkpoint
+/// digests stay byte-identical; it is still journaled and replayed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct IdentityObservation {
+    #[serde(default)]
+    pub degraded: Vec<String>,
+    #[serde(default)]
+    pub identity_chars: usize,
+    #[serde(default)]
+    pub tool_count: usize,
+    /// Tool names returned by Tentacle's manifest list (empty if unavailable).
+    #[serde(default)]
+    pub tools: Vec<String>,
+}
+
 /// Control-chain observation owned by the kernel (no model-routing types leak
 /// into kernel state; `DigestView` deliberately excludes observations so
 /// existing Foundation 1 checkpoints keep their exact digest).
@@ -109,6 +125,9 @@ pub struct Checkpoint {
 pub enum KernelEvent {
     JobStarted { job_id: String, at: u64 },
     InputRecorded { text: String, at: u64 },
+    /// Explicit continuation lineage: this period continues `parent_period_id`.
+    ContinuationRecorded { parent_period_id: String, at: u64 },
+    IdentityAssembled { observation: IdentityObservation, at: u64 },
     MemoryObserved { observation: MemoryObservation, at: u64 },
     PlanRecorded { calls: Vec<Call>, at: u64 },
     RoundPlanned { round: u32, calls: Vec<Call>, at: u64 },
@@ -132,6 +151,8 @@ impl KernelEvent {
         match self {
             KernelEvent::JobStarted { at, .. }
             | KernelEvent::InputRecorded { at, .. }
+            | KernelEvent::ContinuationRecorded { at, .. }
+            | KernelEvent::IdentityAssembled { at, .. }
             | KernelEvent::MemoryObserved { at, .. }
             | KernelEvent::PlanRecorded { at, .. }
             | KernelEvent::RoundPlanned { at, .. }
@@ -155,6 +176,8 @@ impl KernelEvent {
         match self {
             KernelEvent::JobStarted { .. } => "job_started",
             KernelEvent::InputRecorded { .. } => "input_recorded",
+            KernelEvent::ContinuationRecorded { .. } => "continuation_recorded",
+            KernelEvent::IdentityAssembled { .. } => "identity_assembled",
             KernelEvent::MemoryObserved { .. } => "memory_observed",
             KernelEvent::PlanRecorded { .. } => "plan_recorded",
             KernelEvent::RoundPlanned { .. } => "round_planned",
@@ -195,6 +218,8 @@ pub enum KernelError {
     EvidenceMismatch { expected_job: String, expected_index: u32, got_job: String, got_index: u32 },
     DuplicateEvidence { evidence_id: String },
     DuplicateInput,
+    ContinuationAlreadyRecorded,
+    InvalidContinuation { parent_period_id: String },
     StepEventMismatch { step_id: String, field: &'static str },
     ReplyAlreadyRecorded,
     EmptyReply,
@@ -241,6 +266,11 @@ pub struct JobState {
     pub failure_reason: Option<String>,
     pub wakeups: BTreeMap<String, Wakeup>,
     pub checkpoints: Vec<Checkpoint>,
+    /// Continuation parent period id when this period is a follow-up turn.
+    /// `DigestView` skips it when None, so Foundation 1 checkpoint digests
+    /// remain byte-identical; a continuation period commits its lineage.
+    #[serde(default)]
+    pub parent_period_id: Option<String>,
     #[serde(default)]
     pub last_at: Option<u64>,
 }
@@ -258,6 +288,8 @@ struct DigestView<'a> {
     reply: &'a Option<String>,
     failure_reason: &'a Option<String>,
     wakeups: &'a BTreeMap<String, Wakeup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_period_id: &'a Option<String>,
 }
 
 impl JobState {
@@ -275,6 +307,7 @@ impl JobState {
             failure_reason: None,
             wakeups: BTreeMap::new(),
             checkpoints: Vec::new(),
+            parent_period_id: None,
             last_at: None,
         }
     }
@@ -294,6 +327,7 @@ impl JobState {
             reply: &self.reply,
             failure_reason: &self.failure_reason,
             wakeups: &self.wakeups,
+            parent_period_id: &self.parent_period_id,
         };
         let bytes = serde_json::to_vec(&view).unwrap_or_default();
         let digest = Sha256::digest(&bytes);
@@ -347,6 +381,19 @@ impl JobState {
                     return Err(KernelError::EmptyInput);
                 }
                 self.input = Some(text.clone());
+            }
+            KernelEvent::ContinuationRecorded { parent_period_id, .. } => {
+                self.require_running()?;
+                if self.parent_period_id.is_some() {
+                    return Err(KernelError::ContinuationAlreadyRecorded);
+                }
+                if parent_period_id.trim().is_empty() || parent_period_id == &self.period_id {
+                    return Err(KernelError::InvalidContinuation { parent_period_id: parent_period_id.clone() });
+                }
+                self.parent_period_id = Some(parent_period_id.clone());
+            }
+            KernelEvent::IdentityAssembled { .. } => {
+                self.require_running()?;
             }
             KernelEvent::MemoryObserved { observation, .. } => {
                 self.require_running()?;

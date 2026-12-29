@@ -11,7 +11,7 @@ mod prompt;
 
 pub use action::{ActionPort, ActionResponse, TentacleAction};
 pub use control::{ControlChain, RoutePort};
-pub use period::{inspect_period, PeriodInspection};
+pub use period::{conversation_history, inspect_period, PeriodInspection};
 
 use crate::adapters::{MemoryAdapter, MemoryNode, ReasoningAdapter};
 use crate::contract::{derive_job_id, derive_seen_bloom};
@@ -19,8 +19,8 @@ use crate::criteria::{exec_ok, CheckReport};
 use crate::evidence::EvidenceRecord;
 use crate::hitl::HITLApprover;
 use crate::kernel::{
-    Checkpoint, JobState, JobStatus, Kernel, KernelError, MemoryObservation, RouteObservation,
-    SessionJournal, StepState,
+    Checkpoint, IdentityObservation, JobState, JobStatus, Kernel, KernelError, MemoryObservation,
+    RouteObservation, SessionJournal, StepState,
 };
 use crate::ledger::{Clock, LedgerRecord};
 use crate::session_events::try_allocate_period_id;
@@ -59,6 +59,15 @@ pub struct TaskRequest {
     pub input: String,
 }
 
+/// Explicit continuation context resolved before side effects: the unique
+/// parent period id (recorded as journal lineage) and the bounded previous
+/// conversation text rebuilt deterministically from the existing journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Continuation {
+    pub parent_period_id: String,
+    pub history: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskReport {
     pub period_id: String,
@@ -74,6 +83,15 @@ pub struct TaskReport {
     /// Present when a control chain resolved a model route for this task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<RouteObservation>,
+    /// Continuation parent period id when this period is a follow-up turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_period_id: Option<String>,
+    /// Live-agent-compatible memory summary JSON string (nodes/newest/tools).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_summary: Option<String>,
+    /// Named degradation reasons from the identity/tool prompt assembly.
+    #[serde(default)]
+    pub identity_degraded: Vec<String>,
 }
 
 pub struct FoundationRuntime {
@@ -85,6 +103,7 @@ pub struct FoundationRuntime {
     clock: Arc<dyn Clock>,
     identity_labels: BTreeMap<String, String>,
     control: Option<ControlChain>,
+    identity_observation: Option<IdentityObservation>,
 }
 
 impl FoundationRuntime {
@@ -97,7 +116,7 @@ impl FoundationRuntime {
         clock: Arc<dyn Clock>,
         identity_labels: BTreeMap<String, String>,
     ) -> Self {
-        Self { memory, reason, action, session_events_dir, redact, clock, identity_labels, control: None }
+        Self { memory, reason, action, session_events_dir, redact, clock, identity_labels, control: None, identity_observation: None }
     }
 
     /// Attach the production control chain (route, HITL/safety audit, Tuck
@@ -108,9 +127,29 @@ impl FoundationRuntime {
         self
     }
 
+    /// Attach the identity/tool prompt assembly observation so the controlled
+    /// kernel journal records it (including explicit degradation reasons).
+    pub fn with_identity_observation(mut self, observation: IdentityObservation) -> Self {
+        self.identity_observation = Some(observation);
+        self
+    }
+
     pub async fn run_task(&self, request: TaskRequest) -> Result<TaskReport, RuntimeError> {
+        self.run_task_with_continuation(request, None).await
+    }
+
+    pub async fn run_task_with_continuation(
+        &self,
+        request: TaskRequest,
+        continuation: Option<Continuation>,
+    ) -> Result<TaskReport, RuntimeError> {
         if self.control.is_some() {
-            return self.run_controlled(request).await;
+            return self.run_controlled(request, continuation).await;
+        }
+        if continuation.is_some() {
+            return Err(RuntimeError::InvalidTask(
+                "continuation requires the controlled foundation runtime".to_string(),
+            ));
         }
         if request.input.trim().is_empty() {
             return Err(RuntimeError::InvalidTask("task input is empty".to_string()));
@@ -346,5 +385,8 @@ fn report(kernel: &Kernel, journal: &SessionJournal) -> TaskReport {
         checkpoints: state.checkpoints.clone(),
         journal_path: journal.path().display().to_string(),
         route: None,
+        parent_period_id: state.parent_period_id.clone(),
+        memory_summary: None,
+        identity_degraded: Vec::new(),
     }
 }
