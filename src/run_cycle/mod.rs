@@ -1014,8 +1014,15 @@ impl AgentLoop {
         // its doc comment advertised "finished via an impasse condition". A
         // model answering `{"impasse": true}` was reported as `done, success`.
         let mut seen_impasse = false;
+        // Inner ReAct A→B→A guard: a (calls, current-round evidence) signature that
+        // returns after a different round is the cycle the outer run_cycle_continued
+        // guard can no longer see inside a multi-round period. Consecutive identical
+        // rounds remain on the existing no-progress path so the caller loop can still
+        // issue its continuation prompt (ContinueOnce-style flows).
+        let mut seen_tool_rounds = std::collections::HashSet::<String>::new(); let mut last_tool_round: Option<String> = None;
         let max_visits = HelixState::ALL.len() + 3 * self.run_config.cycle_cap.max(1); for _ in 0..max_visits { if self.current_state == HelixState::Reflection && self.context.steer_inbox.as_ref().map(|q| !q.lock().unwrap().is_empty()).unwrap_or(false) { self.current_state = HelixState::Reasoning; continue; } if self.current_state == HelixState::Reasoning { if let Some(q) = self.context.steer_inbox.clone() { let incoming: Vec<String> = { let mut g = q.lock().unwrap(); std::mem::take(&mut *g) }; for msg in incoming { if let Some(ev) = self.session_events.as_mut() { let ts = crate::ledger::unix_secs_to_rfc3339(self.clock.now()); let _ = ev.emit(&ts, crate::session_events::EventType::UserMessage, serde_json::json!({"text": msg, "steer": true})); } self.context.steer_messages.push(msg); } } }
             let condition = self.execute_current_state().await?;
+            if self.current_state == HelixState::Execution && condition == TransitionCondition::Success { let sig = format!("{:?}|{}", self.context.calls, self.context.evidence.iter().map(|e| format!("{}:{}:{}", e.tool, e.ok, e.data)).collect::<Vec<_>>().join("|")); let repeated_nonconsecutive = !seen_tool_rounds.insert(sig.clone()) && last_tool_round.as_deref() != Some(sig.as_str()); last_tool_round = Some(sig); if repeated_nonconsecutive { outcome.success = false; outcome.impasse = true; self.context.reasoning_output = format!("{}\n\n[自动接续已停止：同样的工具调用与结果重复，无法看到新进展。]", self.context.reasoning_output); self.context.calls.clear(); break; } }
             if condition == TransitionCondition::Impass {
                 seen_impasse = true;
             }
