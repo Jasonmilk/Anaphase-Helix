@@ -928,6 +928,10 @@ def run(root, budget, branch_budget, max_line, check, line_mode='warn', ratchet=
         for k, gf in open_gf:
             print(f"        {k}  (due {gf}) — signed after the rule existed; re-take it deliberately, or the rule means nothing")
     ok = not blocking
+    # An expired waiver is debt even when the ratchet holds. Show it on the pass
+    # path too; the exit code and the no-policy-threshold semantics do not change.
+    for note in expired_note:
+        print(f"WARN  {note}")
     if ok:
         extra = ""
         if long_lines:
@@ -961,8 +965,6 @@ def run(root, budget, branch_budget, max_line, check, line_mode='warn', ratchet=
               f"{'' if line_mode == 'fail' else ' (advisory; does not change the exit code)'}:")
         for rel, i, n in long_lines[:20]:
             print(f"        {rel}:{i}  {n}")
-    for note in expired_note:
-        print(f"WARN  {note}")
     return 1
 
 

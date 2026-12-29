@@ -441,6 +441,36 @@ fn a_waiver_above_a_fix_window_is_not_read_as_one() {
     );
 }
 
+/// An expired waiver is debt on the record even on a PASS, not a warning that
+/// only appears after something else has already failed. The mirror case
+/// (a future-dated waiver) must stay quiet; otherwise the warning is noise and
+/// stops meaning "this one is past due".
+#[test]
+fn expired_waivers_are_visible_on_a_successful_check() {
+    let expired = "[[waiver]]\ncheck=\"CI-6\"\ntarget=\"src/a.rs\"\nreason=\"fixture\"\nowner=\"t\"\ndue=\"2000-01-01\"\n\n";
+    let root = scratch("waiver-expired-pass", &[("src/a.rs", 20)], &[("src/a.rs", 20)], expired);
+    let (code, out, err) = run_checker_at(&root, &[]);
+    assert_eq!(
+        code, 0,
+        "an expired waiver must not change the no-threshold exit code:\n{out}{err}"
+    );
+    assert!(out.contains("PASS  ratchet held"), "the fixture must actually pass:\n{out}{err}");
+    assert!(
+        out.contains("WARN  1 waiver(s) are past due and exempt nothing"),
+        "the expired waiver must be visible on the PASS path:\n{out}{err}"
+    );
+    assert!(out.contains("src/a.rs"), "and must name the target:\n{out}{err}");
+
+    let active = "[[waiver]]\ncheck=\"CI-6\"\ntarget=\"src/a.rs\"\nreason=\"fixture\"\nowner=\"t\"\ndue=\"2099-01-01\"\n\n";
+    let root = scratch("waiver-active-pass", &[("src/a.rs", 20)], &[("src/a.rs", 20)], active);
+    let (code, out, err) = run_checker_at(&root, &[]);
+    assert_eq!(code, 0, "active waiver fixture:\n{out}{err}");
+    assert!(
+        !out.contains("past due"),
+        "an active waiver must not be reported as expired:\n{out}{err}"
+    );
+}
+
 
 /// The counter's SECOND path has its own fixture.
 ///
