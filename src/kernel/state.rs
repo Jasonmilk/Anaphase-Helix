@@ -183,6 +183,7 @@ pub enum KernelError {
     RowTimeMismatch { seq: u64, row_time: String, event_at: u64 },
     RowIdentityMismatch { seq: u64, field: &'static str, expected: String, got: String },
     BadKernelPayload { seq: u64, message: String },
+    CanonicalizationFailed { message: String },
 }
 
 impl fmt::Display for KernelError {

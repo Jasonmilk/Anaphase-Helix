@@ -299,4 +299,4 @@ summary  = "The Tuck /v1/security/gate decision path took the caller's request-b
 [[pit]]
 id       = "FOUNDATION-KR-01"
 recorded = "2026-12-30"
-summary  = "Helix kernel+runtime foundation (db-agent handoff 2026-12-30): the new deterministic kernel under src/kernel/, runtime orchestration under src/runtime/, and CLI binary src/bin/foundation_run.rs add NOCL to the src/ budget. This pit records the measured line-budget registration, not an unrelated defect; SD-03/SD-05 remain OPEN."
+summary  = "Helix kernel+runtime foundation (db-agent handoff 2026-12-30): the new deterministic kernel under src/kernel/, runtime orchestration under src/runtime/, and CLI binary src/bin/foundation_run.rs add NOCL to the src/ budget. Same-day replay/redaction rework adds +11 net NOCL (trace.rs +18 via fix_window, types_and_stream.rs -18, kernel +11) under this pit. This pit records measured line-budget registration, not an unrelated defect; SD-03/SD-05 remain OPEN."

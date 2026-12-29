@@ -226,7 +226,7 @@ impl SessionEventStream {
             job_id: self.job_id.clone(),
             seq: self.seq,
             time: time.to_string(),
-            data: self.redact_value(data),
+            data: self.redact.apply_value(data),
         };
         self.seq += 1;
         let line = serde_json::to_string(&row)
@@ -245,26 +245,6 @@ impl SessionEventStream {
 
     pub fn path(&self) -> &PathBuf {
         &self.path
-    }
-
-    /// Recursive string redaction: credentials never reach the stream.
-    fn redact_value(&self, value: Value) -> Value {
-        match value {
-            Value::String(s) => Value::String(self.redact.apply(&s)),
-            Value::Object(mut map) => {
-                for (_, v) in map.iter_mut() {
-                    *v = self.redact_value(v.take());
-                }
-                Value::Object(map)
-            }
-            Value::Array(mut arr) => {
-                for v in arr.iter_mut() {
-                    *v = self.redact_value(v.take());
-                }
-                Value::Array(arr)
-            }
-            other => other,
-        }
     }
 }
 

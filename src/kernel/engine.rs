@@ -53,6 +53,7 @@ impl Kernel {
                 got_period: format!("{}:{}", journal.period_id(), journal.job_id()),
             });
         }
+        let event = journal.canonicalize_event(&event)?;
         let mut next = self.state.clone();
         next.apply_event(&event)?;
         journal.append(&event)?;

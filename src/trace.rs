@@ -97,6 +97,28 @@ impl Redaction {
         out
     }
 
+    /// Apply the same redaction to every string nested in a JSON value.
+    /// This is the single implementation used both by the session journal
+    /// writer and by the kernel's canonicalization boundary.
+    pub fn apply_value(&self, value: serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(s) => serde_json::Value::String(self.apply(&s)),
+            serde_json::Value::Object(mut map) => {
+                for (_, v) in map.iter_mut() {
+                    *v = self.apply_value(v.take());
+                }
+                serde_json::Value::Object(map)
+            }
+            serde_json::Value::Array(mut arr) => {
+                for v in arr.iter_mut() {
+                    *v = self.apply_value(v.take());
+                }
+                serde_json::Value::Array(arr)
+            }
+            other => other,
+        }
+    }
+
     fn redact_one(text: &str, pat: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;

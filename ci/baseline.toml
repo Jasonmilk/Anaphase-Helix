@@ -840,24 +840,24 @@ reason = "kernel module surface (re-exports only)"
 
 [[seed]]
 target = "src/kernel/state.rs"
-ncloc  = 481
+ncloc  = 482
 counter = 2
 k_id   = "FOUNDATION-KR-01"
-reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors"
+reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors (rework 2026-12-30: named canonicalization error)"
 
 [[seed]]
 target = "src/kernel/journal.rs"
-ncloc  = 261
+ncloc  = 270
 counter = 2
 k_id   = "FOUNDATION-KR-01"
-reason = "SessionJournal adapter over existing SessionEventStream (no second store)"
+reason = "SessionJournal adapter over existing SessionEventStream (no second store); rework 2026-12-30 adds canonicalize_event"
 
 [[seed]]
 target = "src/kernel/engine.rs"
-ncloc  = 166
+ncloc  = 167
 counter = 2
 k_id   = "FOUNDATION-KR-01"
-reason = "Kernel commands and deterministic replay/clock/wakeup owner"
+reason = "Kernel commands and deterministic replay/clock/wakeup owner; rework 2026-12-30 canonicalizes every commit"
 
 [[seed]]
 target = "src/runtime/mod.rs"
@@ -889,6 +889,12 @@ reason = "real CLI entry wiring existing gRPC/HTTP adapters to FoundationRuntime
 
 [[split_window]]
 target    = "src/"
-allowance = 1454
-reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs; handoff explicitly makes line budget non-constraining for this unit, with budget ownership left to lead. Measured; revisit by due date."
+allowance = 1465
+reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL (trace.rs +18, types_and_stream.rs -18, kernel +11) = 1465 measured. Handoff leaves budget ownership with lead; revisit by due date."
 due       = "2027-06-30"
+
+[[fix_window]]
+target = "src/trace.rs"
+cap    = 18
+k_id   = "FOUNDATION-KR-01"
+reason = "canonicalization rework (2026-12-30): Redaction::apply_value is shared by SessionJournal canonicalization and SessionEventStream::emit; measured 261 -> 279 (+18)."

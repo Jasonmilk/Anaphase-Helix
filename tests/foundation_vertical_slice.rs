@@ -258,6 +258,41 @@ async fn vertical_slice_reaches_mind_reasoning_tentacle_evidence_and_reply() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn vertical_slice_revalidates_redacted_task_with_replayable_report() {
+    let mock = MockTentacle::new().with_tool("numbers", r#"{"result":14}"#);
+    let (tentacle_ep, _captured, _t_tx, _t_handle) = spawn_mock_tentacle(mock).await;
+    let (llm_ep, _l_tx, _l_handle) = spawn_mock_llm(vec![
+        plan_for("numbers"),
+        "The answer is 14 with Bearer replysecret.".into(),
+    ]).await;
+    let (mind_ep, _queries, _m_tx, _m_handle) = spawn_mock_mind().await;
+    let dir = temp_dir("vertical-redacted");
+    let runtime = build_runtime(&mind_ep, &tentacle_ep, &llm_ep, dir.clone()).await;
+
+    let report = runtime.run_task(TaskRequest {
+        input: "please explain Bearer supersecret123".into(),
+    }).await.unwrap();
+    assert_eq!(report.status, JobStatus::Completed, "report={report:?}");
+    assert_eq!(
+        report.reply.as_deref(),
+        Some("The answer is 14 with [REDACTED]."),
+        "TaskReport must expose the canonical redacted reply"
+    );
+
+    let text = std::fs::read_to_string(dir.join(format!("{}.events.jsonl", report.period_id))).unwrap();
+    for secret in ["supersecret123", "replysecret"] {
+        assert!(!text.contains(secret), "raw secret {secret:?} leaked into journal: {text}");
+    }
+    let replay_journal = SessionJournal::open_replay(dir.clone(), &report.period_id).unwrap();
+    let replayed = Kernel::replay(&replay_journal, Arc::new(FixedClock(0))).unwrap();
+    assert_eq!(replayed.state().status, JobStatus::Completed);
+    assert_eq!(replayed.state().reply, report.reply);
+    assert_eq!(replayed.state().evidence_ids(), report.evidence_ids);
+    assert_eq!(replayed.state().checkpoints, report.checkpoints);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_binary_runs_the_same_vertical_slice() {
     let mock = MockTentacle::new().with_tool("numbers", r#"{"result":14}"#);

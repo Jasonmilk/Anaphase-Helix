@@ -108,6 +108,128 @@ fn replay_is_deterministic_and_matches_live_state() {
 }
 
 #[test]
+fn redacted_input_replays_with_matching_state_and_checkpoints() {
+    let dir = temp_dir("kernel-replay-redacted-input");
+    let raw_input = "please explain Bearer supersecret123";
+    let job_id = derive_job_id(raw_input);
+    let period_id = try_allocate_period_id(&job_id, 4000).unwrap();
+    let clock = ManualClock::new(4000);
+    let mut journal = SessionJournal::create(
+        dir.clone(),
+        &period_id,
+        &job_id,
+        Redaction::new(vec![]),
+    )
+    .unwrap();
+    let mut kernel = Kernel::new(&period_id, &job_id, clock);
+    kernel.start(&mut journal, raw_input).unwrap();
+    kernel.checkpoint(&mut journal, "job_started").unwrap();
+
+    let live_state = kernel.state().clone();
+    let live_digest = live_state.digest();
+    drop(journal);
+
+    let path = dir.join(format!("{period_id}.events.jsonl"));
+    let raw_log = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !raw_log.contains("supersecret123"),
+        "raw bearer token leaked to the journal: {raw_log}"
+    );
+    assert!(raw_log.contains("[REDACTED]"), "journal has no redaction marker: {raw_log}");
+    assert!(
+        !live_state.input.as_deref().unwrap_or_default().contains("supersecret123"),
+        "live kernel state kept the raw token: {:?}",
+        live_state.input
+    );
+    assert!(live_state.input.as_deref().unwrap_or_default().contains("[REDACTED]"));
+
+    let replay_journal = SessionJournal::open_replay(dir.clone(), &period_id).unwrap();
+    let replayed = Kernel::replay(&replay_journal, ManualClock::new(0))
+        .expect("replay must accept the same redacted representation the journal persisted");
+    assert_eq!(replayed.state(), &live_state, "replay must fold to the identical canonical state");
+    assert_eq!(replayed.state().digest(), live_digest);
+    assert_eq!(replayed.state().checkpoints, live_state.checkpoints);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn redacted_reply_and_evidence_replay_with_matching_state_and_checkpoints() {
+    let dir = temp_dir("kernel-replay-redacted-reply-evidence");
+    let raw_input = "summarize report";
+    let job_id = derive_job_id(raw_input);
+    let period_id = try_allocate_period_id(&job_id, 5000).unwrap();
+    let clock = ManualClock::new(5000);
+    let redaction = Redaction::new(vec!["corp-secret-".to_string()]);
+    let mut journal = SessionJournal::create(dir.clone(), &period_id, &job_id, redaction).unwrap();
+    let mut kernel = Kernel::new(&period_id, &job_id, clock);
+    kernel.start(&mut journal, raw_input).unwrap();
+    kernel.checkpoint(&mut journal, "job_started").unwrap();
+
+    let mut args = BTreeMap::new();
+    args.insert("note".to_string(), serde_json::json!("api_key=plansecrettoken"));
+    kernel.record_plan(&mut journal, vec![Call {
+        tool: "echo".to_string(),
+        args,
+        expect: Some(Expect::Ok),
+    }]).unwrap();
+    kernel.checkpoint(&mut journal, "plan").unwrap();
+
+    let step_id = "s0";
+    kernel.start_step(&mut journal, step_id).unwrap();
+    let evidence = EvidenceRecord::new(
+        &job_id,
+        0,
+        "echo",
+        Expect::Ok,
+        true,
+        "Bearer evidsecret corp-secret-999",
+        7,
+    );
+    kernel.finish_step(&mut journal, step_id, evidence).unwrap();
+    kernel.checkpoint(&mut journal, "step-0").unwrap();
+    kernel.record_reply(&mut journal, "answer Bearer replysecret and corp-secret-888").unwrap();
+    let ids = kernel.state().evidence_ids();
+    kernel.record_ledger(
+        &mut journal,
+        LedgerRecord::met(&job_id, ids.clone(), vec![
+            exec_ok(true).with_provenance("ok", &ids[0]),
+        ]),
+    ).unwrap();
+    kernel.checkpoint(&mut journal, "verdict").unwrap();
+    kernel.complete(&mut journal).unwrap();
+
+    let live_state = kernel.state().clone();
+    let live_digest = live_state.digest();
+    drop(journal);
+
+    let path = dir.join(format!("{period_id}.events.jsonl"));
+    let raw_log = std::fs::read_to_string(&path).unwrap();
+    for secret in ["evidsecret", "replysecret", "plansecrettoken", "corp-secret-999", "corp-secret-888"] {
+        assert!(!raw_log.contains(secret), "raw secret {secret:?} leaked to journal: {raw_log}");
+    }
+    assert!(raw_log.contains("[REDACTED]"), "journal has no redaction marker: {raw_log}");
+    assert_eq!(live_state.steps[step_id].args["note"], serde_json::json!("[REDACTED]"));
+    assert_eq!(
+        live_state.evidence[&format!("{job_id}#0")].data,
+        "[REDACTED] [REDACTED]",
+        "evidence data must be canonical redacted text"
+    );
+    assert_eq!(
+        live_state.reply.as_deref(),
+        Some("answer [REDACTED] and [REDACTED]"),
+        "reply must be canonical redacted text"
+    );
+
+    let replay_journal = SessionJournal::open_replay(dir.clone(), &period_id).unwrap();
+    let replayed = Kernel::replay(&replay_journal, ManualClock::new(0))
+        .expect("replay must accept redacted reply/evidence/plan");
+    assert_eq!(replayed.state(), &live_state);
+    assert_eq!(replayed.state().digest(), live_digest);
+    assert_eq!(replayed.state().checkpoints, live_state.checkpoints);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn tampered_checkpoint_is_rejected_by_replay() {
     let dir = temp_dir("kernel-tamper");
     let job_id = derive_job_id("kernel tamper input");

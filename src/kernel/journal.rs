@@ -99,6 +99,19 @@ impl SessionJournal {
     pub fn path(&self) -> PathBuf { self.dir.join(format!("{}.events.jsonl", self.period_id)) }
     pub fn redact(&self) -> &Redaction { &self.redact }
 
+    /// Canonicalize an event before it enters kernel state: apply the same
+    /// recursive redaction the journal writer uses to disk, so live state,
+    /// checkpoint digests, `TaskReport` and replay all see one representation.
+    pub fn canonicalize_event(&self, event: &KernelEvent) -> Result<KernelEvent, KernelError> {
+        let value = serde_json::to_value(event).map_err(|e| KernelError::CanonicalizationFailed {
+            message: e.to_string(),
+        })?;
+        let redacted = self.redact.apply_value(value);
+        serde_json::from_value(redacted).map_err(|e| KernelError::CanonicalizationFailed {
+            message: e.to_string(),
+        })
+    }
+
     pub fn append(&mut self, event: &KernelEvent) -> Result<(), KernelError> {
         let stream = self.stream.as_mut().ok_or_else(|| KernelError::JournalIo {
             message: "journal opened read-only".to_string(),
