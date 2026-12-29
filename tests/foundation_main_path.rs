@@ -421,6 +421,13 @@ fn kinds(rows: &[Value]) -> Vec<String> {
     rows.iter().filter_map(|r| r.pointer("/data/kernel/event/kind").and_then(|v| v.as_str()).map(str::to_string)).collect()
 }
 
+fn event_file_count(events_dir: &Path) -> usize {
+    std::fs::read_dir(events_dir).unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_file() && e.file_name().to_string_lossy().ends_with(".events.jsonl"))
+        .count()
+}
+
 // ---------- Test 1: real binary HTTP main entry ----------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -657,6 +664,137 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
     let out = child.wait_with_output().await.unwrap();
     let _ = out;
     let _ = handle;
+}
+
+// ---------- Test 1b: continuation parent resolution is never silently downgraded ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_chat_rejects_unresolvable_parent_job_ids_and_kernel_resume() {
+    let dir = temp_dir("resume-boundary");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let (mind_url, _mind_queries) = spawn_mock_mind().await;
+    let tentacle_mock = MockTentacle::new().with_tool("numbers", r#"{"series":[7,7]}"#);
+    let (tentacle_url, captured_traces, shutdown_tx, handle) = spawn_mock_tentacle(tentacle_mock).await;
+    common::keep_mock_alive(shutdown_tx);
+    std::mem::forget(handle);
+
+    let llm_state = LlmState { mode: Arc::new(Mutex::new(LlmMode::SuccessNumbers)), aba_index: Arc::new(Mutex::new(0)) };
+    let (llm_url, llm_requests) = spawn_http(llm_handler(llm_state)).await;
+    let (flowmodus_url, flowmodus_requests) = spawn_http(flowmodus_handler(llm_url.clone())).await;
+    let gate_state = GateState { mode: Arc::new(Mutex::new(GateMode::Pass)) };
+    let (tuck_url, gate_requests) = spawn_http(tuck_handler(gate_state)).await;
+    let audit_state = AuditState { mode: Arc::new(Mutex::new(AuditMode::Allow)) };
+    let (audit_url, audit_requests) = spawn_http(audit_handler(audit_state)).await;
+    save(&events_dir, None, ModelPreference::Manual { supplier_id: "local".into(), model_id: "mock-model".into() }, "2026-12-30T00:00:00Z").unwrap();
+
+    // Two legacy periods share the same legal derived job id -> resolve_one is Ambiguous.
+    let legacy_a = try_allocate_period_id("run-1e6a0c", 1_700_000_100).unwrap();
+    let legacy_b = try_allocate_period_id("run-1e6a0c", 1_700_000_200).unwrap();
+    for pid in [&legacy_a, &legacy_b] {
+        let mut stream = SessionEventStream::open(events_dir.clone(), pid, "run-1e6a0c", Redaction::new(vec![])).unwrap();
+        stream.emit("2026-12-30T00:00:00Z", EventType::TurnStart, json!({"job_id": "run-1e6a0c"})).unwrap();
+        stream.emit("2026-12-30T00:00:01Z", EventType::TurnEnd, json!({"verdict": "Met"})).unwrap();
+    }
+
+    let port = free_port();
+    let config_path = write_config(&dir, port, &events_dir, &mind_url, &tentacle_url, &llm_url, &flowmodus_url, &tuck_url);
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_anaphase"))
+        .arg("--config").arg(&config_path)
+        .arg("--runtime").arg("foundation")
+        .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("ANAPHASE_SECURITY_GATE_URL")
+        .env("ANAPHASE_SAFETY_AUDIT_URL", &audit_url)
+        .env("ANAPHASE_SECURITY_GATE_TOKEN", "synthetic-gate-token")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    if !wait_http_ready(&client, &base).await {
+        let _ = child.kill().await;
+        let out = child.wait_with_output().await.unwrap();
+        panic!("anaphase did not become ready; stderr={}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    let snapshot = |dir: &Path| {
+        (
+            event_file_count(dir),
+            llm_requests.lock().unwrap().len(),
+            gate_requests.lock().unwrap().len(),
+            captured_traces.all().len(),
+            audit_requests.lock().unwrap().len(),
+            flowmodus_requests.lock().unwrap().len(),
+        )
+    };
+    let check_conflict = |status: u16, body: &Value, code: &str| {
+        assert_eq!(status, 409, "body={body}");
+        assert_eq!(body["runtime"], "foundation");
+        assert_eq!(body["done"], false);
+        assert_eq!(body["success"], false);
+        assert_eq!(body["legacy_read_only"], false, "must not masquerade as legacy_read_only: {body}");
+        assert_eq!(body["error"], code, "body={body}");
+    };
+
+    let before_ambiguous = snapshot(&events_dir);
+    assert_eq!(before_ambiguous.0, 2, "only the two legacy period files exist");
+    let (status, body) = post_chat(&client, &base, json!({
+        "message": "resume ambiguous old job", "job_id": "run-1e6a0c"
+    })).await;
+    check_conflict(status, &body, "parent_ambiguous");
+    let detail = body["detail"].as_str().unwrap_or("");
+    assert!(detail.contains(&legacy_a) && detail.contains(&legacy_b), "detail must name candidates: {body}");
+    assert!(body.get("period_id").is_none(), "ambiguous parent must not point at a chosen period: {body}");
+    assert_eq!(snapshot(&events_dir), before_ambiguous, "ambiguous parent must cause zero side effects");
+
+    let (status, body) = post_chat(&client, &base, json!({
+        "message": "resume missing old job", "job_id": "run-deadbeef"
+    })).await;
+    check_conflict(status, &body, "parent_not_found");
+    assert!(body["detail"].as_str().unwrap_or("").contains("run-deadbeef"), "body={body}");
+    assert!(body.get("period_id").is_none());
+    assert_eq!(snapshot(&events_dir), before_ambiguous, "missing parent must cause zero side effects");
+
+    // A directory named *.events.jsonl makes job-id resolution fail while reading.
+    let broken = events_dir.join("broken.events.jsonl");
+    std::fs::create_dir(&broken).unwrap();
+    let (status, body) = post_chat(&client, &base, json!({
+        "message": "resume with unreadable event rows", "job_id": "run-deadbeef"
+    })).await;
+    check_conflict(status, &body, "parent_resolution_failed");
+    assert!(body["detail"].as_str().unwrap_or("").contains("resolve parent job_id"), "body={body}");
+    assert!(body.get("period_id").is_none());
+    assert_eq!(snapshot(&events_dir), before_ambiguous, "resolution failure must cause zero side effects");
+    std::fs::remove_dir(&broken).unwrap();
+
+    // A real completed request creates a kernel period; reusing its period_id must be refused.
+    let (status, body) = post_chat(&client, &base, json!({"message": "create kernel period for resume check"})).await;
+    assert_eq!(status, 200, "body={body}");
+    assert_eq!(body["done"], true, "body={body}");
+    let kernel_pid = body["period_id"].as_str().unwrap().to_string();
+    let after_success = snapshot(&events_dir);
+    assert_eq!(after_success.0, before_ambiguous.0 + 1, "success creates exactly one kernel period file");
+
+    let (status, body) = post_chat(&client, &base, json!({
+        "message": "resume kernel period", "job_id": kernel_pid
+    })).await;
+    check_conflict(status, &body, "resume_not_supported");
+    assert_eq!(body["period_id"], kernel_pid);
+    assert!(body["detail"].as_str().unwrap_or("").contains("in-place kernel resume"), "body={body}");
+    assert_eq!(snapshot(&events_dir), after_success, "unsupported kernel resume must cause zero side effects");
+
+    // Blank job_id is still treated as absent and starts a normal new kernel period.
+    let (status, body) = post_chat(&client, &base, json!({"message": "What is 7 + 7?", "job_id": "   "})).await;
+    assert_eq!(status, 200, "body={body}");
+    assert_eq!(body["done"], true, "body={body}");
+    assert_eq!(body["success"], true, "body={body}");
+    assert_eq!(event_file_count(&events_dir), after_success.0 + 1, "blank job_id behaves as a fresh period");
+
+    let _ = child.kill().await;
+    let out = child.wait_with_output().await.unwrap();
+    let _ = out;
 }
 
 // ---------- Test 2: synthetic HITL approver over the same runtime path ----------

@@ -928,10 +928,10 @@ reason = "deployment-layer HTTP safety audit adapter (ANAPHASE_SAFETY_AUDIT_URL)
 
 [[seed]]
 target = "src/foundation_entry.rs"
-ncloc  = 292
+ncloc  = 318
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers"
+reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26)"
 
 [[fix_window]]
 target = "src/run_cycle/safety_gate.rs"
@@ -941,8 +941,8 @@ reason = "FOUNDATION-MAINPATH-02 adds admit_detailed (named HITL four-value outc
 
 [[split_window]]
 target    = "src/"
-allowance = 1504
-reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; allowance raised 1465 -> 1504 (measured, no broad re-base). Handoff leaves budget ownership with lead; revisit by due date."
+allowance = 1530
+reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; allowance raised 1465 -> 1504 -> 1530 (measured, no broad re-base). Handoff leaves budget ownership with lead; revisit by due date."
 due       = "2027-06-30"
 
 [[fix_window]]

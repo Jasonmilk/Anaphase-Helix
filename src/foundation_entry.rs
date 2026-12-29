@@ -192,6 +192,28 @@ fn parse_labels(raw: Option<Value>) -> Result<BTreeMap<String, String>, ChatErro
     }
 }
 
+fn resolve_parent_period(events_dir: &str, key: &str) -> Result<String, ChatError> {
+    use crate::session_events::{ambiguous_error, not_found_error, resolve_period, PeriodRef, Resolved};
+    match resolve_period(Path::new(events_dir), &PeriodRef::parse(key)) {
+        Ok(Resolved::One(period_id)) => Ok(period_id),
+        Ok(Resolved::Ambiguous(candidates)) => Err(ChatError::Conflict {
+            code: "parent_ambiguous".into(),
+            detail: ambiguous_error(key, &candidates).to_string(),
+            period_id: None,
+        }),
+        Ok(Resolved::None) => Err(ChatError::Conflict {
+            code: "parent_not_found".into(),
+            detail: not_found_error(key).to_string(),
+            period_id: None,
+        }),
+        Err(e) => Err(ChatError::Conflict {
+            code: "parent_resolution_failed".into(),
+            detail: format!("resolve parent job_id {key:?}: {e}"),
+            period_id: None,
+        }),
+    }
+}
+
 async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: BTreeMap<String, String>) -> Result<TaskReport, ChatError> {
     let acfg = &cfg.anaphase;
     let events_dir = required(&acfg.session_events_path, "session_events_path")?;
@@ -200,29 +222,34 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
     let reasoning_ep = required(&acfg.reasoning_endpoint, "reasoning_endpoint")?;
     let tuck_ep = required(&acfg.tuck_endpoint, "tuck_endpoint")?;
     let _ = reasoning_ep;
-    crate::health::gate_ok(acfg).map_err(|e| ChatError::Unavailable(format!("tuck_unreachable: {e}")))?;
 
     if let Some(key) = parent_job.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(period_id) = crate::session_events::resolve_one(Path::new(events_dir), key) {
-            match inspect_period(Path::new(events_dir), &period_id) {
-                Ok(info) if info.status == "legacy_read_only" => {
-                    return Err(ChatError::Conflict {
-                        code: "legacy_read_only".into(),
-                        detail: info.reason.unwrap_or_else(|| "legacy_read_only: MissingKernelPayload".into()),
-                        period_id: Some(period_id),
-                    });
-                }
-                Ok(_) => {
-                    return Err(ChatError::Conflict {
-                        code: "resume_not_supported".into(),
-                        detail: "foundation runtime starts a new period; in-place kernel resume is not implemented".into(),
-                        period_id: Some(period_id),
-                    });
-                }
-                Err(e) => return Err(ChatError::Internal(format!("inspect referenced period: {e}"))),
+        let period_id = resolve_parent_period(events_dir, key)?;
+        match inspect_period(Path::new(events_dir), &period_id) {
+            Ok(info) if info.status == "legacy_read_only" => {
+                return Err(ChatError::Conflict {
+                    code: "legacy_read_only".into(),
+                    detail: info.reason.unwrap_or_else(|| "legacy_read_only: MissingKernelPayload".into()),
+                    period_id: Some(period_id),
+                });
+            }
+            Ok(_) => {
+                return Err(ChatError::Conflict {
+                    code: "resume_not_supported".into(),
+                    detail: "foundation runtime starts a new period; in-place kernel resume is not implemented".into(),
+                    period_id: Some(period_id),
+                });
+            }
+            Err(e) => {
+                return Err(ChatError::Conflict {
+                    code: "parent_unreadable".into(),
+                    detail: format!("inspect referenced period {period_id}: {e}"),
+                    period_id: Some(period_id),
+                });
             }
         }
     }
+    crate::health::gate_ok(acfg).map_err(|e| ChatError::Unavailable(format!("tuck_unreachable: {e}")))?;
 
     let mind = GrpcMindAdapter::new(mind_ep, Default::default()).await
         .map_err(|e| ChatError::Unavailable(format!("mind_unavailable: {e}")))?;
