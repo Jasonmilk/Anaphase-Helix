@@ -1,18 +1,14 @@
 //! The cognitive loop: one `AgentLoop`, one state machine, one cycle.
 //!
-//! Split out of a single 2094-line file (ADR-0042). This module keeps the loop's
-//! identity — the state and condition vocabulary, the engine struct, its builder,
-//! and the cycle driver. The per-state work lives in submodules so that a state
-//! can be read without the other six.
+//! Split out of a single file (ADR-0042). This module keeps the loop's identity —
+//! the state and condition vocabulary, the engine struct, its builder,
+//! and the cycle driver. `execute_current_state` routes the seven `HelixState`
+//! arms: MemoryRetrieval, Reasoning and Reflection delegate to sibling modules,
+//! while the other four arms remain inline.
 //!
 //! Nothing here was rewritten in the move. The public path is unchanged:
 //! `crate::run_cycle::AgentLoop` resolves exactly as before, because a directory
 //! module and a file module are the same path.
-//!
-//! STAGE 1 OF 2. `execute_current_state` is still one 863-line match over seven
-//! `HelixState` arms. Stage 2 lifts each arm into its own module. Until then this
-//! file is over budget on purpose and carries the surviving waiver, so that
-//! "the file moved" cannot be read as "the debt was paid".
 
 use crate::adapters::*;
 use crate::config::{Mode, RunCycleConfig};
