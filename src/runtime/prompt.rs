@@ -54,6 +54,24 @@ pub fn final_prompt(input: &str, nodes: &[MemoryNode], evidence: &[EvidenceRecor
     )
 }
 
+pub fn continue_prompt(input: &str, nodes: &[MemoryNode], evidence: &[EvidenceRecord]) -> String {
+    let facts = if evidence.is_empty() {
+        "(no tool evidence)".to_string()
+    } else {
+        evidence.iter().take(MAX_EVIDENCE).map(|e| {
+            let body: String = e.data.chars().take(EVIDENCE_CHARS).collect();
+            format!("- {} ok={} expect={} data={}", e.tool, e.ok, e.expect.as_str(), body)
+        }).collect::<Vec<_>>().join("\n")
+    };
+    format!(
+        "Task:\n{input}\n\nMemory:\n{}\n\nTool evidence:\n{facts}\n\n\
+         Either write the final natural-language answer if the task is complete, or respond with one \
+         JSON object {{\"calls\":[{{\"tool\":\"<name>\",\"args\":{{}},\"expect\":\"ok\"}}]}} if another tool \
+         round is required. Do not mix prose and a plan.",
+        memory_block(nodes)
+    )
+}
+
 /// Structured plan or plain answer; malformed plan-shaped output is an error.
 pub fn interpret_plan(raw: &str) -> Result<PlanDecision, String> {
     let trimmed = raw.trim();

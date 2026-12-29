@@ -39,6 +39,16 @@ impl CapturedBloom {
     }
 }
 
+/// Captures every identity_labels map that reaches the mock Tentacle (wire-layer assertion).
+#[derive(Clone, Default)]
+pub struct CapturedIdentityLabels(Arc<Mutex<Vec<HashMap<String, String>>>>);
+
+impl CapturedIdentityLabels {
+    pub fn all(&self) -> Vec<HashMap<String, String>> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
 /// Mock Tentacle service. ExecuteTool returns a preset JSON payload keyed by tool
 /// name, or an explicit failure for tools registered via `with_failing_tool`.
 #[derive(Clone, Default)]
@@ -47,6 +57,7 @@ pub struct MockTentacle {
     failing_tools: Arc<Mutex<HashMap<String, String>>>,
     pub captured_trace_ids: CapturedTraceIds,
     pub captured_bloom: CapturedBloom,
+    pub captured_identity_labels: CapturedIdentityLabels,
 }
 
 impl MockTentacle {
@@ -58,6 +69,7 @@ impl MockTentacle {
             failing_tools: self.failing_tools.clone(),
             captured_trace_ids: self.captured_trace_ids.clone(),
             captured_bloom: self.captured_bloom.clone(),
+            captured_identity_labels: self.captured_identity_labels.clone(),
         }
     }
 
@@ -106,6 +118,7 @@ impl TentacleService for MockTentacle {
         let req = request.into_inner();
         self.captured_trace_ids.0.lock().unwrap().push(req.trace_id.clone());
         self.captured_bloom.0.lock().unwrap().push(req.seen_entropy_bloom.clone());
+        self.captured_identity_labels.0.lock().unwrap().push(req.identity_labels.clone());
         if let Some(err) = self.failing_tools.lock().unwrap().get(&req.tool).cloned() {
             return Ok(Response::new(ExecuteToolResponse {
                 ok: false,

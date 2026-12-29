@@ -3,7 +3,7 @@
 //! adopts the new state (the journal is the source of truth).
 
 use super::journal::SessionJournal;
-use super::state::{JobState, KernelError, KernelEvent, MemoryObservation, WakeupStatus};
+use super::state::{JobState, KernelError, KernelEvent, MemoryObservation, RouteObservation, WakeupStatus};
 use crate::contract::Call;
 use crate::evidence::EvidenceRecord;
 use crate::ledger::{Clock, LedgerRecord};
@@ -82,6 +82,28 @@ impl Kernel {
     pub fn record_plan(&mut self, journal: &mut SessionJournal, calls: Vec<Call>) -> Result<(), KernelError> {
         let at = self.clock.now();
         self.commit(journal, KernelEvent::PlanRecorded { calls, at })
+    }
+
+    pub fn record_round_plan(&mut self, journal: &mut SessionJournal, round: u32, calls: Vec<Call>) -> Result<(), KernelError> {
+        let at = self.clock.now();
+        self.commit(journal, KernelEvent::RoundPlanned { round, calls, at })
+    }
+
+    pub fn record_route_observation(&mut self, journal: &mut SessionJournal, observation: RouteObservation) -> Result<(), KernelError> {
+        let at = self.clock.now();
+        self.commit(journal, KernelEvent::ModelRouted { observation, at })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_safety_checked(&mut self, journal: &mut SessionJournal, tool: &str, index: u32, high_risk: bool, hitl_outcome: &str, audit_outcome: Option<String>, cleared: bool, reason: Option<String>) -> Result<(), KernelError> {
+        let at = self.clock.now();
+        self.commit(journal, KernelEvent::SafetyChecked { tool: tool.to_string(), index, high_risk, hitl_outcome: hitl_outcome.to_string(), audit_outcome, cleared, reason, at })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_security_gate_checked(&mut self, journal: &mut SessionJournal, tool: &str, index: u32, presence: &str, verdict: &str, permits: bool, reason: Option<String>) -> Result<(), KernelError> {
+        let at = self.clock.now();
+        self.commit(journal, KernelEvent::SecurityGateChecked { tool: tool.to_string(), index, presence: presence.to_string(), verdict: verdict.to_string(), permits, reason, at })
     }
 
     pub fn start_step(&mut self, journal: &mut SessionJournal, step_id: &str) -> Result<(), KernelError> {

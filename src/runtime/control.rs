@@ -1,0 +1,32 @@
+//! Optional control chain for the Foundation runtime main path. Nothing here
+//! replaces the adapters: routing is the existing FlowModus resolver, HITL and
+//! safety audit are the existing `safety_gate` control, and the Tuck gate is
+//! the existing `SecurityGate` contract. The chain only lets the runtime call
+//! them at the right points and journal what they answered.
+
+use crate::adapters::SafetyAdapter;
+use crate::hitl::HITLApprover;
+use crate::kernel::RouteObservation;
+use crate::security::SecurityGate;
+use async_trait::async_trait;
+use std::sync::Arc;
+
+/// Model routing port. The production implementation calls
+/// `model_routing::resolve_turn_route` and pins the resulting `RouteSlot`.
+#[async_trait]
+pub trait RoutePort: Send + Sync {
+    async fn resolve(&self, input: &str, period_id: &str) -> RouteObservation;
+}
+
+/// Control checks applied to every planned tool step before Tentacle runs it.
+pub struct ControlChain {
+    pub route: Option<Arc<dyn RoutePort>>,
+    pub hitl: HITLApprover,
+    pub safety: Arc<dyn SafetyAdapter>,
+    pub gate: Option<Arc<dyn SecurityGate>>,
+    /// Admission scope sent to Tuck `/v1/security/gate` (same source as the
+    /// pipeline's `PipelineConfig.caller_scope`: the package name).
+    pub scope: String,
+    /// Bounded multi-round planning; equal to the configured `cycle_cap`.
+    pub max_rounds: usize,
+}

@@ -3,6 +3,7 @@ pub mod mind; pub mod tentacle;
 pub mod http_reasoning;
 // The door the production path was missing: an HTTP SecurityGate (see the module docs).
 pub mod security_gate;
+pub mod safety_audit;
 pub mod usage;
 
 use async_trait::async_trait;

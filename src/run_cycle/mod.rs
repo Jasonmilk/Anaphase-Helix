@@ -1552,7 +1552,7 @@ mod reflection;
 mod memory_retrieval;
 pub mod plan_extract;
 pub use memory_retrieval::memory_status_line_with_time;
-mod safety_gate;
+pub mod safety_gate;
 #[cfg(test)]
 mod safety_gate_tests;
 

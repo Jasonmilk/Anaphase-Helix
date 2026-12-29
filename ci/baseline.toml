@@ -231,11 +231,12 @@ reason = "sees the impasse as it happens and reports it at the source, because t
 # wiring in main.rs (measured 1196 -> 1201 NOCL; cap 162 -> 167).
 [[fix_window]]
 target = "src/main.rs"
-cap    = 167
-k_id   = "B22,B17,K16-M2,K16-M16,K17-L2-CLAIM,SD-01"
+cap    = 175
+k_id   = "B22,B17,K16-M2,K16-M16,K17-L2-CLAIM,SD-01,FOUNDATION-MAINPATH-02"
 reason = "K16 M2 (2026-10-09): the door on `do` is now INSTALLED on the production path — `resolve_pipeline` used to be the end of the line, and `security.rs` had recorded since 2026-09-20 that no gate was installed anywhere (`with_security_gate` was called only from tests). The wiring is observation-only: Tuck answers `pass` and NAMES `gate=none` when no admission table is loaded, so behaviour is unchanged (that naming is the point: an absent door must not look like a door that passed). The 17 lines are the wiring plus the comment explaining why the endpoint is DERIVED from `tuck_endpoint` rather than given a new config field (`AnaphaseConfig` has no `Default` and 6+ bare literals in tests/ — adding a field breaks them all at once)."
 reason = "the HTTP channel carries the whole verdict instead of only `done`, so an impasse is distinguishable from a normal end; and the startup line that reports an ungoverned engine"
 reason = "K14 (2026-12-16, owner-approved budget adjustment): give the session-events limit default a single named source (`DEFAULT_SESSION_EVENTS_LIMIT`) instead of two bare 50 literals; +3 lines"
+reason = "FOUNDATION-MAINPATH-02 (2026-12-30): explicit --runtime switch, /v1/runtime/info and /v1/runtime/period routes, and the foundation-mode /v1/chat branch; measured 1201 -> 1209 NOCL (+8, cap 167 -> 175). Also makes the existing identity-head startup log char-boundary-safe (previously panicked on Chinese identity text)."
 
 # B17 is a FEATURE, not a fix, and the ratio rule said so before I did: appending
 # governance to a 198-line health.rs is a 60% increase, far past the tenth that a
@@ -265,9 +266,9 @@ reason = "src/governance.rs (56 NCLOC) plus the payload key and startup line, me
 
 [[fix_window]]
 target = "src/lib.rs"
-cap    = 5
-k_id   = "B17,FOUNDATION-KR-01"
-reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines)"
+cap    = 6
+k_id   = "B17,FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
+reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines); FOUNDATION-MAINPATH-02 declares foundation_entry (measured 43 -> 44, +1 line)"
 
 # This file was SEEDED MID-DEVELOPMENT: D6 seeds a new file at birth, and the first
 # run happened while it was 56 lines, before the contract assertions added the two
@@ -459,9 +460,9 @@ reason = "security_gate.rs (103 NCLOC of production code) plus its one-line modu
 
 [[fix_window]]
 target = "src/adapters/mod.rs"
-cap    = 24
-k_id   = "K-044,K-045,K17-L2-CLAIM"
-reason = "one `pub mod` line registering the new HTTP security gate"
+cap    = 25
+k_id   = "K-044,K-045,K17-L2-CLAIM,FOUNDATION-MAINPATH-02"
+reason = "one `pub mod` line registering the new HTTP security gate; FOUNDATION-MAINPATH-02 adds one `pub mod safety_audit` line (measured +1)"
 
 # B7: absence of a gate stops being permission. A safety fix, not debt — the growth is
 # the second match arm plus the explicit opt-out message, and the alternative (leaving
@@ -720,11 +721,21 @@ reason = "章 B 第一步：按官方 AG-UI 1.0 副本（sha256_16=4b5c93226838a
 # k_id 指向它闭合的坑（anaphase `security.rs` 自注 "Tracked as K16 M2"）。
 # SD-01 (2026-12-30): AuthFailure/GateUnavailable verdict variants and their
 # permit tests add 38 NOCL (measured 72 -> 111; cap 5 -> 43).
+# FOUNDATION-MAINPATH-02 (2026-12-30): the single-source verdict label and
+# SD-01 blocked-reason vocabulary add +26 (measured 111 -> 137). The fix
+# ceiling for a 68-line baseline is max(47, 27) = 47, so the fix window rises
+# to its ceiling and the remaining 22 lines use a bounded, dated file window.
 [[fix_window]]
 target = "src/security.rs"
-cap    = 43
-k_id   = "K16-M3,SD-01"
+cap    = 47
+k_id   = "K16-M3,SD-01,FOUNDATION-MAINPATH-02"
 reason = "enrol `Observed` as a verdict: the gate may return a decision it does not enforce"
+
+[[split_window]]
+target    = "src/security.rs"
+allowance = 22
+reason    = "FOUNDATION-MAINPATH-02 (2026-12-30): GateVerdict::label/blocked_reason centralise the SD-01 401/403/503/200 reason mapping for the kernel main path (measured 111 -> 137 NOCL, +26; 4 covered by raising the fix cap to the ceiling, 22 by this bounded window). The mapping lives beside GateVerdict because splitting it away would scatter one security vocabulary across modules; revisit by due date."
+due       = "2027-06-30"
 
 # Q6（2026-12-03）：agent 声明的确认按钮（12 行）+ 目录合计同步。
 [[fix_window]]
@@ -840,31 +851,31 @@ reason = "kernel module surface (re-exports only)"
 
 [[seed]]
 target = "src/kernel/state.rs"
-ncloc  = 482
+ncloc  = 546
 counter = 2
-k_id   = "FOUNDATION-KR-01"
-reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors (rework 2026-12-30: named canonicalization error)"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
+reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors (rework 2026-12-30: named canonicalization error); FOUNDATION-MAINPATH-02 adds observation events and RoundPlanned for the controlled main path (measured 482 -> 546)"
 
 [[seed]]
 target = "src/kernel/journal.rs"
-ncloc  = 270
+ncloc  = 296
 counter = 2
-k_id   = "FOUNDATION-KR-01"
-reason = "SessionJournal adapter over existing SessionEventStream (no second store); rework 2026-12-30 adds canonicalize_event"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
+reason = "SessionJournal adapter over existing SessionEventStream (no second store); rework 2026-12-30 adds canonicalize_event; FOUNDATION-MAINPATH-02 journals model/safety/gate observations and round plans in the same stream (measured 270 -> 296)"
 
 [[seed]]
 target = "src/kernel/engine.rs"
-ncloc  = 167
+ncloc  = 185
 counter = 2
-k_id   = "FOUNDATION-KR-01"
-reason = "Kernel commands and deterministic replay/clock/wakeup owner; rework 2026-12-30 canonicalizes every commit"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
+reason = "Kernel commands and deterministic replay/clock/wakeup owner; rework 2026-12-30 canonicalizes every commit; FOUNDATION-MAINPATH-02 adds record_round_plan/route/safety/gate commands (measured 167 -> 185)"
 
 [[seed]]
 target = "src/runtime/mod.rs"
-ncloc  = 304
+ncloc  = 320
 counter = 2
-k_id   = "FOUNDATION-KR-01"
-reason = "FoundationRuntime orchestration: Mind memory, reasoning, Tentacle action, evidence, ledger, report"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
+reason = "FoundationRuntime orchestration: Mind memory, reasoning, Tentacle action, evidence, ledger, report; FOUNDATION-MAINPATH-02 adds optional ControlChain dispatch and RouteObservation on reports (measured 304 -> 320)"
 
 [[seed]]
 target = "src/runtime/action.rs"
@@ -875,10 +886,10 @@ reason = "ActionPort contract boundary wrapping GrpcTentacleAdapter::execute_too
 
 [[seed]]
 target = "src/runtime/prompt.rs"
-ncloc  = 77
+ncloc  = 94
 counter = 2
-k_id   = "FOUNDATION-KR-01"
-reason = "prompt construction and structured plan/final answer validation for the foundation slice"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
+reason = "prompt construction and structured plan/final answer validation for the foundation slice; FOUNDATION-MAINPATH-02 adds continue_prompt for multi-round plans (measured 77 -> 94)"
 
 [[seed]]
 target = "src/bin/foundation_run.rs"
@@ -887,10 +898,51 @@ counter = 2
 k_id   = "FOUNDATION-KR-01"
 reason = "real CLI entry wiring existing gRPC/HTTP adapters to FoundationRuntime"
 
+[[seed]]
+target = "src/runtime/control.rs"
+ncloc  = 18
+counter = 2
+k_id   = "FOUNDATION-MAINPATH-02"
+reason = "ControlChain + RoutePort contract boundary for routing/HITL/audit/gate on the foundation runtime main path"
+
+[[seed]]
+target = "src/runtime/main_path.rs"
+ncloc  = 253
+counter = 2
+k_id   = "FOUNDATION-MAINPATH-02"
+reason = "controlled kernel main-path execution: routing observation, safety gate, Tuck gate, Tentacle action, multi-round no-progress stop"
+
+[[seed]]
+target = "src/runtime/period.rs"
+ncloc  = 57
+counter = 2
+k_id   = "FOUNDATION-MAINPATH-02"
+reason = "read-only period inspection and explicit legacy_read_only/MissingKernelPayload reporting"
+
+[[seed]]
+target = "src/adapters/safety_audit.rs"
+ncloc  = 61
+counter = 2
+k_id   = "FOUNDATION-MAINPATH-02"
+reason = "deployment-layer HTTP safety audit adapter (ANAPHASE_SAFETY_AUDIT_URL); unconfigured/unreachable/non-2xx/bad reply all return Err so D2=A fails closed"
+
+[[seed]]
+target = "src/foundation_entry.rs"
+ncloc  = 292
+counter = 2
+k_id   = "FOUNDATION-MAINPATH-02"
+reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers"
+
+[[fix_window]]
+target = "src/run_cycle/safety_gate.rs"
+cap    = 26
+k_id   = "FOUNDATION-MAINPATH-02"
+reason = "FOUNDATION-MAINPATH-02 adds admit_detailed (named HITL four-value outcome, audit outcome, named refusal reason) while keeping admit as a delegate; measured 57 -> 83 NOCL (+26, cap at measured growth under the 47-line ceiling)."
+
 [[split_window]]
 target    = "src/"
-allowance = 1465
-reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL (trace.rs +18, types_and_stream.rs -18, kernel +11) = 1465 measured. Handoff leaves budget ownership with lead; revisit by due date."
+allowance = 1504
+reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; allowance raised 1465 -> 1504 (measured, no broad re-base). Handoff leaves budget ownership with lead; revisit by due date."
 due       = "2027-06-30"
 
 [[fix_window]]

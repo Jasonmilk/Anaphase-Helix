@@ -19,7 +19,7 @@ use crate::contract::{derive_seen_bloom, parse_llm_calls, Call, TtJob};
 use crate::criteria::{run_for_expect, CheckReport, RuleParams};
 use crate::evidence::{EvidenceRecord, EvidenceStore};
 use crate::ledger::{Clock, Ledger, LedgerRecord, SystemClock, VerdictStatus};
-use crate::security::{GateAuthFailureKind, GateCheck, GateVerdict, SecurityGate}; use crate::adapters::tentacle::GrpcTentacleAdapter;
+use crate::security::{GateCheck, GateVerdict, SecurityGate}; use crate::adapters::tentacle::GrpcTentacleAdapter;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -128,18 +128,7 @@ pub fn memory_when_answer(index: &[(String, Option<String>, String)], args: &ser
 /// `HitlRequired` keeps its own name: "ask a human" is only ever an explicit
 /// `hitl_required` decision, never a 401/403/5xx fallback.
 fn blocked_reason(verdict: &GateVerdict) -> String {
-    match verdict {
-        GateVerdict::Reject(reason) => format!("gate_reject: {reason}"),
-        GateVerdict::HitlRequired(reason) => format!("gate_hitl_required: {reason}"),
-        GateVerdict::AuthFailure { kind, reason } => match kind {
-            GateAuthFailureKind::Unauthenticated => format!("gate_auth_failed: {reason}"),
-            GateAuthFailureKind::InsufficientScope => format!("gate_insufficient_scope: {reason}"),
-        },
-        GateVerdict::GateUnavailable(reason) => format!("gate_unavailable: {reason}"),
-        GateVerdict::Pass | GateVerdict::HardOverride | GateVerdict::Observed(_) => {
-            "blocked by security gate".to_string()
-        }
-    }
+    verdict.blocked_reason()
 }
 
 impl Pipeline {

@@ -4,9 +4,14 @@
 //! and persistence only through the kernel's existing session-event journal.
 
 pub mod action;
+pub mod control;
+mod main_path;
+mod period;
 mod prompt;
 
 pub use action::{ActionPort, ActionResponse, TentacleAction};
+pub use control::{ControlChain, RoutePort};
+pub use period::{inspect_period, PeriodInspection};
 
 use crate::adapters::{MemoryAdapter, MemoryNode, ReasoningAdapter};
 use crate::contract::{derive_job_id, derive_seen_bloom};
@@ -14,8 +19,8 @@ use crate::criteria::{exec_ok, CheckReport};
 use crate::evidence::EvidenceRecord;
 use crate::hitl::HITLApprover;
 use crate::kernel::{
-    Checkpoint, JobState, JobStatus, Kernel, KernelError, MemoryObservation, SessionJournal,
-    StepState,
+    Checkpoint, JobState, JobStatus, Kernel, KernelError, MemoryObservation, RouteObservation,
+    SessionJournal, StepState,
 };
 use crate::ledger::{Clock, LedgerRecord};
 use crate::session_events::try_allocate_period_id;
@@ -66,6 +71,9 @@ pub struct TaskReport {
     pub memory_degraded: Option<String>,
     pub checkpoints: Vec<Checkpoint>,
     pub journal_path: String,
+    /// Present when a control chain resolved a model route for this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteObservation>,
 }
 
 pub struct FoundationRuntime {
@@ -76,6 +84,7 @@ pub struct FoundationRuntime {
     redact: Redaction,
     clock: Arc<dyn Clock>,
     identity_labels: BTreeMap<String, String>,
+    control: Option<ControlChain>,
 }
 
 impl FoundationRuntime {
@@ -88,10 +97,21 @@ impl FoundationRuntime {
         clock: Arc<dyn Clock>,
         identity_labels: BTreeMap<String, String>,
     ) -> Self {
-        Self { memory, reason, action, session_events_dir, redact, clock, identity_labels }
+        Self { memory, reason, action, session_events_dir, redact, clock, identity_labels, control: None }
+    }
+
+    /// Attach the production control chain (route, HITL/safety audit, Tuck
+    /// gate, bounded multi-round planning). Without it Foundation 1 behavior
+    /// is unchanged.
+    pub fn with_control(mut self, control: ControlChain) -> Self {
+        self.control = Some(control);
+        self
     }
 
     pub async fn run_task(&self, request: TaskRequest) -> Result<TaskReport, RuntimeError> {
+        if self.control.is_some() {
+            return self.run_controlled(request).await;
+        }
         if request.input.trim().is_empty() {
             return Err(RuntimeError::InvalidTask("task input is empty".to_string()));
         }
@@ -325,5 +345,6 @@ fn report(kernel: &Kernel, journal: &SessionJournal) -> TaskReport {
         memory_degraded,
         checkpoints: state.checkpoints.clone(),
         journal_path: journal.path().display().to_string(),
+        route: None,
     }
 }

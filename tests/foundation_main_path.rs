@@ -1,0 +1,742 @@
+//! Foundation 2 main-path proof: the real `anaphase` binary is spawned with
+//! `--runtime foundation`; its HTTP `POST /v1/chat` handler runs the kernel
+//! runtime against local contract-compatible services (gRPC Mind/Tentacle,
+//! FlowModus contract/route, Tuck `/v1/security/gate`, safety-audit fixture,
+//! scripted model upstream). Synthetic credentials only; no paid API key.
+
+mod common;
+
+use anaphase::adapters::http_reasoning::HttpReasoningAdapter;
+use anaphase::adapters::mind::GrpcMindAdapter;
+use anaphase::adapters::safety_audit::HttpSafetyAudit;
+use anaphase::adapters::security_gate::HttpSecurityGate;
+use anaphase::adapters::tentacle::GrpcTentacleAdapter;
+use anaphase::config::AnaphaseConfig;
+use anaphase::helix_mind_api::helix_mind_server::{HelixMind, HelixMindServer};
+use anaphase::helix_mind_api::{
+    AdvancedQueryRequest, CognitiveMode, ForgetRequest, ForgetResponse, HelixConsolidateRequest,
+    HelixConsolidateResult, HelixCraftRequest, HelixCraftResult, HelixQueryRequest,
+    HelixQueryResult, Node, QueryKeywordsRequest, QueryKeywordsResponse, QueryRequest,
+    QueryResponse, RememberRequest, RememberResponse,
+};
+use anaphase::hitl::{ApprovalOutcome, HITLApprover};
+use anaphase::kernel::{JobStatus, Kernel, SessionJournal};
+use anaphase::ledger::Clock;
+use anaphase::model_preference::{save, ModelPreference};
+use anaphase::runtime::{
+    inspect_period, ControlChain, FoundationRuntime, TaskRequest, TentacleAction,
+};
+use anaphase::session_events::{try_allocate_period_id, SessionEventStream, EventType};
+use anaphase::trace::Redaction;
+use common::{spawn_mock_tentacle, MockTentacle};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::{Request, Response, Status};
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("anaphase-mainpath-{name}-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+// ---------- Mock Mind (gRPC) ----------
+
+fn node() -> Node {
+    Node {
+        id: "n1".into(),
+        node_type: "L3".into(),
+        content_json: "context: seven plus seven is fourteen".into(),
+        heat: 0.5,
+        is_hypothetical: false,
+        is_recessive: false,
+        sensitivity: "private".into(),
+        generation: 1,
+        created_at: None,
+        last_accessed_at: None,
+        access_count: 0,
+        initial_impact: 0.0,
+        corrected_by: "".into(),
+        notes: "".into(),
+        derived_from: vec![],
+        phase_state: "liquid".into(),
+        subject_dependency: "low".into(),
+        concentration: "medium".into(),
+        tension: 0.0,
+        abstract_provenance: String::new(),
+    }
+}
+
+#[derive(Default)]
+struct MockMind {
+    queries: Arc<Mutex<Vec<String>>>,
+}
+
+fn unused<T>() -> Result<Response<T>, Status> {
+    Err(Status::unimplemented("not used by foundation main-path test"))
+}
+
+#[tonic::async_trait]
+impl HelixMind for MockMind {
+    async fn helix_query(&self, request: Request<HelixQueryRequest>) -> Result<Response<HelixQueryResult>, Status> {
+        let req = request.into_inner();
+        self.queries.lock().unwrap().push(req.query.clone());
+        Ok(Response::new(HelixQueryResult {
+            effective_mode: CognitiveMode::Skilled as i32,
+            mode_negotiation: "mock: deterministic test double".into(),
+            nodes: vec![node()],
+            edges: vec![],
+            trace_id: "mock-mind-trace".into(),
+            latency_ms: 1,
+            tokens_consumed: 0,
+            is_partial: false,
+            exhaustion_reason: "".into(),
+            impasse_level: 0,
+            stages_attempted: 1,
+            suggested_actions: vec![],
+            activation_vector: vec![],
+            traceparent: req.traceparent,
+        }))
+    }
+    async fn query_keywords(&self, _: Request<QueryKeywordsRequest>) -> Result<Response<QueryKeywordsResponse>, Status> {
+        Ok(Response::new(QueryKeywordsResponse { keywords: vec!["seven".into()] }))
+    }
+    async fn remember(&self, _: Request<RememberRequest>) -> Result<Response<RememberResponse>, Status> { unused() }
+    async fn query(&self, _: Request<QueryRequest>) -> Result<Response<QueryResponse>, Status> { unused() }
+    async fn advanced_query(&self, _: Request<AdvancedQueryRequest>) -> Result<Response<QueryResponse>, Status> { unused() }
+    async fn forget(&self, _: Request<ForgetRequest>) -> Result<Response<ForgetResponse>, Status> { unused() }
+    async fn helix_consolidate(&self, _: Request<HelixConsolidateRequest>) -> Result<Response<HelixConsolidateResult>, Status> { unused() }
+    async fn ana_wakeup(&self, _: Request<anaphase::helix_mind_api::AnaWakeupRequest>) -> Result<Response<anaphase::helix_mind_api::AnaWakeupResult>, Status> { unused() }
+    async fn ana_wakeup_ack(&self, _: Request<anaphase::helix_mind_api::AnaWakeupAckRequest>) -> Result<Response<anaphase::helix_mind_api::AnaWakeupAckResult>, Status> { unused() }
+    async fn federated_dag_share(&self, _: Request<anaphase::helix_mind_api::FederatedDagShareRequest>) -> Result<Response<anaphase::helix_mind_api::FederatedDagShareResponse>, Status> { unused() }
+    async fn trigger_reincarnation(&self, _: Request<anaphase::helix_mind_api::TriggerReincarnationRequest>) -> Result<Response<anaphase::helix_mind_api::TriggerReincarnationResponse>, Status> { unused() }
+    async fn reload_gene_lock(&self, _: Request<anaphase::helix_mind_api::ReloadGeneLockRequest>) -> Result<Response<anaphase::helix_mind_api::ReloadGeneLockResponse>, Status> { unused() }
+    async fn sync_human_view(&self, _: Request<anaphase::helix_mind_api::SyncHumanViewRequest>) -> Result<Response<anaphase::helix_mind_api::SyncHumanViewResponse>, Status> { unused() }
+    async fn helix_craft(&self, _: Request<HelixCraftRequest>) -> Result<Response<HelixCraftResult>, Status> { unused() }
+    async fn assemble_context(&self, _: Request<anaphase::helix_mind_api::AssembleContextRequest>) -> Result<Response<anaphase::helix_mind_api::AssembleContextResult>, Status> { unused() }
+    async fn need_arbitration(&self, _: Request<anaphase::helix_mind_api::ArbitrationRequest>) -> Result<Response<anaphase::helix_mind_api::ArbitrationResult>, Status> { unused() }
+    async fn lodestone_list(&self, _: Request<anaphase::helix_mind_api::LodestoneListRequest>) -> Result<Response<anaphase::helix_mind_api::LodestoneListResult>, Status> { unused() }
+    async fn lodestone_read(&self, _: Request<anaphase::helix_mind_api::LodestoneReadRequest>) -> Result<Response<anaphase::helix_mind_api::LodestoneReadResult>, Status> { unused() }
+    async fn lodestone_apply(&self, _: Request<anaphase::helix_mind_api::LodestoneApplyRequest>) -> Result<Response<anaphase::helix_mind_api::LodestoneApplyResult>, Status> { unused() }
+    async fn conversation_append(&self, _: Request<anaphase::helix_mind_api::ConversationAppendRequest>) -> Result<Response<anaphase::helix_mind_api::ConversationAppendResult>, Status> { unused() }
+    async fn conversation_tail(&self, _: Request<anaphase::helix_mind_api::ConversationTailRequest>) -> Result<Response<anaphase::helix_mind_api::ConversationTailResult>, Status> { unused() }
+    async fn conversation_card(&self, _: Request<anaphase::helix_mind_api::ConversationCardRequest>) -> Result<Response<anaphase::helix_mind_api::ConversationCardResult>, Status> { unused() }
+    async fn l2_claim_list(&self, _: Request<anaphase::helix_mind_api::L2ClaimListRequest>) -> Result<Response<anaphase::helix_mind_api::L2ClaimListResult>, Status> { unused() }
+    async fn l2_claim_get(&self, _: Request<anaphase::helix_mind_api::L2ClaimGetRequest>) -> Result<Response<anaphase::helix_mind_api::L2ClaimGetResult>, Status> { unused() }
+    async fn l2_verify_derivation(&self, _: Request<anaphase::helix_mind_api::L2VerifyDerivationRequest>) -> Result<Response<anaphase::helix_mind_api::L2VerifyDerivationResult>, Status> { unused() }
+    async fn l2_admit_derivation(&self, _: Request<anaphase::helix_mind_api::L2AdmitDerivationRequest>) -> Result<Response<anaphase::helix_mind_api::L2AdmitDerivationResult>, Status> { unused() }
+}
+
+async fn spawn_mock_mind() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let svc = HelixMindServer::new(MockMind { queries: queries.clone() });
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = tonic::transport::Server::builder()
+            .add_service(svc)
+            .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async { let _ = rx.await; })
+            .await;
+    });
+    std::mem::forget(tx);
+    (format!("http://{addr}"), queries)
+}
+
+// ---------- Minimal HTTP/1.1 contract server ----------
+
+#[derive(Clone, Debug)]
+struct HttpReq {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+impl HttpReq {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+    }
+}
+
+fn parse_http(buf: &[u8]) -> Option<HttpReq> {
+    let text = std::str::from_utf8(buf).ok()?;
+    let pos = text.find("\r\n\r\n")?;
+    let head = &text[..pos];
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.split_whitespace();
+    let method = first.next()?.to_string();
+    let path = first.next()?.to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let start = pos + 4;
+    if buf.len() < start + len {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&buf[start..start + len]).to_string();
+    Some(HttpReq { method, path, headers, body })
+}
+
+type Handler = Arc<dyn Fn(&HttpReq) -> (u16, String) + Send + Sync>;
+
+async fn serve_conn(mut stream: TcpStream, handler: Handler, requests: Arc<Mutex<Vec<HttpReq>>>) {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    loop {
+        let n = match stream.read(&mut tmp).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(req) = parse_http(&buf) {
+            requests.lock().unwrap().push(req.clone());
+            let (status, body) = handler(&req);
+            let resp = format!(
+                "HTTP/1.1 {status} Status\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(), body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            return;
+        }
+        if buf.len() > 2_000_000 {
+            return;
+        }
+    }
+}
+
+async fn spawn_http<F>(handler: F) -> (String, Arc<Mutex<Vec<HttpReq>>>)
+where
+    F: Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handler: Handler = Arc::new(handler);
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let reqs = requests.clone();
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let h = handler.clone();
+                    let r = reqs.clone();
+                    tokio::spawn(async move { serve_conn(stream, h, r).await; });
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (format!("http://{addr}"), requests)
+}
+
+// ---------- Scripted LLM / FlowModus / Tuck / Audit fixtures ----------
+
+#[derive(Clone, Debug)]
+enum LlmMode {
+    SuccessNumbers,
+    SuccessHighRisk,
+    Aba,
+}
+
+#[derive(Clone)]
+struct LlmState {
+    mode: Arc<Mutex<LlmMode>>,
+    aba_index: Arc<Mutex<usize>>,
+}
+
+fn llm_handler(state: LlmState) -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
+    move |req| {
+        let mode = state.mode.lock().unwrap().clone();
+        let content = match mode {
+            LlmMode::SuccessNumbers => {
+                if req.body.contains("Tool evidence:") {
+                    "The answer is 14.".to_string()
+                } else {
+                    r#"{"calls":[{"tool":"numbers","args":{},"expect":"ok"}]}"#.to_string()
+                }
+            }
+            LlmMode::SuccessHighRisk => {
+                if req.body.contains("Tool evidence:") {
+                    "Removal complete.".to_string()
+                } else {
+                    r#"{"calls":[{"tool":"rm","args":{},"expect":"ok"}]}"#.to_string()
+                }
+            }
+            LlmMode::Aba => {
+                let mut idx = state.aba_index.lock().unwrap();
+                let i = *idx;
+                *idx += 1;
+                match i {
+                    0 | 2 => r#"{"calls":[{"tool":"echo_a","args":{"v":"A"},"expect":"ok"}]}"#.to_string(),
+                    1 => r#"{"calls":[{"tool":"echo_b","args":{"v":"B"},"expect":"ok"}]}"#.to_string(),
+                    _ => "SHOULD_NOT_BE_CALLED".to_string(),
+                }
+            }
+        };
+        let body = json!({ "choices": [{ "message": { "content": content } }] }).to_string();
+        (200, body)
+    }
+}
+
+fn flowmodus_handler(llm_url: String) -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
+    move |req| {
+        if req.method == "GET" && req.path == "/api/contract" {
+            (200, json!({
+                "registry_digest": "sha256:test-contract",
+                "models": [{
+                    "supplier_id": "local",
+                    "model_id": "mock-model",
+                    "supplier_base_url": llm_url,
+                    "capabilities": { "context_window": 4096, "max_output_tokens": 512 }
+                }]
+            }).to_string())
+        } else if req.method == "POST" && req.path == "/api/route" {
+            (200, json!({
+                "contract_digest": "sha256:test-contract",
+                "supplier_id": "local",
+                "model_id": "mock-model",
+                "endpoint_url": llm_url,
+                "policy": "manual_exact",
+                "reason": "mock FlowModus route accepted"
+            }).to_string())
+        } else {
+            (404, json!({"error":"not found"}).to_string())
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum GateMode {
+    Pass,
+    Reject,
+    Status(u16),
+}
+
+#[derive(Clone)]
+struct GateState { mode: Arc<Mutex<GateMode>> }
+
+fn tuck_handler(state: GateState) -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
+    move |_req| {
+        let mode = state.mode.lock().unwrap().clone();
+        match mode {
+            GateMode::Pass => (200, json!({"decision":"pass","reason":"mock gate pass"}).to_string()),
+            GateMode::Reject => (200, json!({"decision":"reject","reason":"mock policy denied"}).to_string()),
+            GateMode::Status(401) => (401, json!({"error":{"type":"unauthenticated","message":"missing or bad credential"}}).to_string()),
+            GateMode::Status(403) => (403, json!({"error":{"type":"forbidden","message":"caller lacks scope"}}).to_string()),
+            GateMode::Status(503) => (503, json!({"error":{"type":"unavailable","message":"gate backend down"}}).to_string()),
+            GateMode::Status(other) => (other, json!({"error":{"type":"http","message":"other"}}).to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum AuditMode { Allow, Reject, Http500 }
+
+#[derive(Clone)]
+struct AuditState { mode: Arc<Mutex<AuditMode>> }
+
+fn audit_handler(state: AuditState) -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
+    move |_req| match state.mode.lock().unwrap().clone() {
+        AuditMode::Allow => (200, json!({"allow":true}).to_string()),
+        AuditMode::Reject => (200, json!({"allow":false,"reason":"fixture audit reject"}).to_string()),
+        AuditMode::Http500 => (500, json!({"error":"audit backend down"}).to_string()),
+    }
+}
+
+fn write_config(
+    dir: &Path,
+    port: u16,
+    events_dir: &Path,
+    mind_url: &str,
+    tentacle_url: &str,
+    llm_url: &str,
+    flowmodus_url: &str,
+    tuck_url: &str,
+) -> PathBuf {
+    let cfg = format!(
+        r#"[anaphase]
+cap_http_enabled = true
+cap_http_port = {port}
+mind_endpoint = "{mind_url}"
+tentacle_endpoint = "{tentacle_url}"
+tuck_endpoint = "{tuck_url}"
+reasoning_endpoint = "{llm_url}"
+reasoning_model = "mock-model"
+reasoning_supplier_id = "local"
+reasoning_api_key = "synthetic-test-key"
+flowmodus_contract_endpoint = "{flowmodus_url}"
+session_events_path = "{}"
+bind_state_path = "{}"
+"#,
+        events_dir.display(),
+        dir.join("bind-state.json").display(),
+    );
+    let path = dir.join("config.toml");
+    std::fs::write(&path, cfg).unwrap();
+    path
+}
+
+async fn wait_http_ready(client: &reqwest::Client, base: &str) -> bool {
+    for _ in 0..80 {
+        if let Ok(resp) = client.get(format!("{base}/v1/runtime/info")).send().await {
+            if resp.status().is_success() {
+                return true;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+async fn post_chat(client: &reqwest::Client, base: &str, body: Value) -> (u16, Value) {
+    let resp = client.post(format!("{base}/v1/chat")).json(&body).send().await.unwrap();
+    let status = resp.status().as_u16();
+    let value = resp.json::<Value>().await.unwrap_or(Value::Null);
+    (status, value)
+}
+
+fn read_journal_rows(path: &str) -> Vec<Value> {
+    std::fs::read_to_string(path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+fn kinds(rows: &[Value]) -> Vec<String> {
+    rows.iter().filter_map(|r| r.pointer("/data/kernel/event/kind").and_then(|v| v.as_str()).map(str::to_string)).collect()
+}
+
+// ---------- Test 1: real binary HTTP main entry ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_only() {
+    let dir = temp_dir("http");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let (mind_url, mind_queries) = spawn_mock_mind().await;
+    let tentacle_mock = MockTentacle::new()
+        .with_tool("numbers", r#"{"series":[7,7]}"#)
+        .with_tool("echo_a", r#"{"v":"A"}"#)
+        .with_tool("echo_b", r#"{"v":"B"}"#);
+    let tentacle_capture = tentacle_mock.clone();
+    let (tentacle_url, captured_traces, shutdown_tx, handle) = spawn_mock_tentacle(tentacle_mock).await;
+    common::keep_mock_alive(shutdown_tx);
+    std::mem::forget(handle);
+
+    let llm_state = LlmState { mode: Arc::new(Mutex::new(LlmMode::SuccessNumbers)), aba_index: Arc::new(Mutex::new(0)) };
+    let (llm_url, llm_requests) = spawn_http(llm_handler(llm_state.clone())).await;
+    let (flowmodus_url, flowmodus_requests) = spawn_http(flowmodus_handler(llm_url.clone())).await;
+    let gate_state = GateState { mode: Arc::new(Mutex::new(GateMode::Pass)) };
+    let (tuck_url, gate_requests) = spawn_http(tuck_handler(gate_state.clone())).await;
+    let audit_state = AuditState { mode: Arc::new(Mutex::new(AuditMode::Allow)) };
+    let (audit_url, audit_requests) = spawn_http(audit_handler(audit_state.clone())).await;
+
+    // Explicit manual preference triggers the real FlowModus route path.
+    save(&events_dir, None, ModelPreference::Manual { supplier_id: "local".into(), model_id: "mock-model".into() }, "2026-12-30T00:00:00Z").unwrap();
+
+    let port = free_port();
+    let config_path = write_config(&dir, port, &events_dir, &mind_url, &tentacle_url, &llm_url, &flowmodus_url, &tuck_url);
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_anaphase"))
+        .arg("--config").arg(&config_path)
+        .arg("--runtime").arg("foundation")
+        .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("ANAPHASE_SECURITY_GATE_URL")
+        .env("ANAPHASE_SAFETY_AUDIT_URL", &audit_url)
+        .env("ANAPHASE_SECURITY_GATE_TOKEN", "synthetic-gate-token")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    if !wait_http_ready(&client, &base).await {
+        let _ = child.kill().await;
+        let out = child.wait_with_output().await.unwrap();
+        panic!("anaphase did not become ready; stderr={}", String::from_utf8_lossy(&out.stderr));
+    }
+    let info = client.get(format!("{base}/v1/runtime/info")).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(info["runtime"], "foundation");
+
+    // --- success path ---
+    let (status, body) = post_chat(&client, &base, json!({
+        "message": "What is 7 + 7?",
+        "identity_labels": {"identity": "synthetic-caller", "tenant": "test"}
+    })).await;
+    assert_eq!(status, 200, "body={body}");
+    assert_eq!(body["runtime"], "foundation");
+    assert_eq!(body["done"], true, "body={body}");
+    assert_eq!(body["success"], true);
+    assert_eq!(body["reply"], "The answer is 14.");
+    assert_eq!(body["reason"], "completed");
+    assert_eq!(body["memory_node_ids"], json!(["n1"]));
+    let route = &body["route"];
+    assert_eq!(route["ok"], true, "route={route}");
+    assert_eq!(route["mode"], "manual");
+    assert_eq!(route["policy"], "manual_exact");
+    assert_eq!(route["supplier_id"], "local");
+    assert_eq!(route["model_id"], "mock-model");
+    assert_eq!(body["evidence_ids"].as_array().unwrap().len(), 1);
+    let period_id = body["period_id"].as_str().unwrap().to_string();
+    let journal_path = body["journal_path"].as_str().unwrap().to_string();
+    assert!(period_id.starts_with("run-"));
+    assert_eq!(captured_traces.all(), vec![format!("{period_id}#0")]);
+
+    let rows = read_journal_rows(&journal_path);
+    assert!(rows.iter().all(|r| r.pointer("/data/kernel/schema") == Some(&json!(1))), "every row must carry data.kernel");
+    let ks = kinds(&rows);
+    for expected in ["model_routed", "safety_checked", "security_gate_checked", "step_started", "step_finished", "job_completed"] {
+        assert!(ks.contains(&expected.to_string()), "missing {expected}; kinds={ks:?}");
+    }
+    let route_row = rows.iter().find(|r| r["type"] == "assistant/model_route").expect("model_route row");
+    assert_eq!(route_row["data"]["kernel"]["event"]["observation"]["ok"], true);
+    assert_eq!(route_row["data"]["kernel"]["event"]["observation"]["model_id"], "mock-model");
+    let gate_row = rows.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("security_gate_checked"))).unwrap();
+    assert_eq!(gate_row["data"]["kernel"]["event"]["verdict"], "pass");
+    assert_eq!(gate_row["data"]["kernel"]["event"]["permits"], true);
+    let safety_row = rows.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("safety_checked"))).unwrap();
+    assert_eq!(safety_row["data"]["kernel"]["event"]["high_risk"], false);
+    assert_eq!(safety_row["data"]["kernel"]["event"]["cleared"], true);
+    assert_eq!(safety_row["data"]["kernel"]["event"]["hitl_outcome"], "allowed_once");
+    assert_eq!(safety_row["data"]["kernel"]["event"]["audit_outcome"], "allow");
+
+    // replay must agree with live state
+    let replay_journal = SessionJournal::open_replay(events_dir.clone(), &period_id).unwrap();
+    struct ZeroClock;
+    impl Clock for ZeroClock { fn now(&self) -> u64 { 0 } }
+    let replayed = Kernel::replay(&replay_journal, Arc::new(ZeroClock)).unwrap();
+    assert_eq!(replayed.state().status, JobStatus::Completed);
+    assert_eq!(replayed.state().reply.as_deref(), Some("The answer is 14."));
+
+    // external control-chain observations
+    let gate_reqs = gate_requests.lock().unwrap().clone();
+    assert_eq!(gate_reqs.len(), 1);
+    let g = gate_reqs[0].json();
+    assert_eq!(gate_reqs[0].path, "/v1/security/gate");
+    assert_eq!(gate_reqs[0].header("authorization"), Some("Bearer synthetic-gate-token"));
+    assert_eq!(g["tool"], "numbers");
+    assert_eq!(g["args_json"], "{}");
+    assert_eq!(g["job_id"], period_id);
+    assert_eq!(g["index"], 0);
+    assert_eq!(g["identity_labels"]["identity"], "synthetic-caller");
+    assert_eq!(g["identity_labels"]["tenant"], "test");
+    let tentacle_labels = tentacle_capture.captured_identity_labels.all();
+    assert_eq!(tentacle_labels.len(), 1);
+    assert_eq!(tentacle_labels[0].get("identity").map(String::as_str), Some("synthetic-caller"));
+    assert_eq!(tentacle_labels[0].get("tenant").map(String::as_str), Some("test"));
+    let audit_reqs = audit_requests.lock().unwrap().clone();
+    assert_eq!(audit_reqs.len(), 1);
+    assert_eq!(audit_reqs[0].json()["content"], "numbers");
+    let fm_reqs = flowmodus_requests.lock().unwrap().clone();
+    assert!(fm_reqs.iter().any(|r| r.method == "GET" && r.path == "/api/contract"));
+    assert!(fm_reqs.iter().any(|r| r.method == "POST" && r.path == "/api/route"));
+    assert!(mind_queries.lock().unwrap().iter().any(|q| q.contains("What is 7 + 7")));
+
+    // --- Tuck 401/403/503/reject: distinct SD-01 reasons, fail closed ---
+    let cases = [
+        (GateMode::Status(401), "blocked: gate_auth_failed:", "auth_failed:unauthenticated"),
+        (GateMode::Status(403), "blocked: gate_insufficient_scope:", "auth_failed:insufficient_scope"),
+        (GateMode::Status(503), "blocked: gate_unavailable:", "gate_unavailable"),
+        (GateMode::Reject, "blocked: gate_reject: mock policy denied", "reject"),
+    ];
+    for (mode, prefix, verdict_label) in cases {
+        *gate_state.mode.lock().unwrap() = mode;
+        *audit_state.mode.lock().unwrap() = AuditMode::Allow;
+        let before = captured_traces.all().len();
+        let (status, body) = post_chat(&client, &base, json!({"message": "gate failure case"})).await;
+        assert_eq!(status, 200, "body={body}");
+        assert_eq!(body["runtime"], "foundation");
+        assert_eq!(body["done"], false);
+        let reason = body["reason"].as_str().unwrap_or("");
+        assert!(reason.starts_with(prefix), "expected prefix {prefix:?}, got {reason:?}");
+        assert_eq!(captured_traces.all().len(), before, "blocked call must never reach Tentacle");
+        let rows = read_journal_rows(body["journal_path"].as_str().unwrap());
+        let gate_row = rows.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("security_gate_checked"))).unwrap();
+        assert_eq!(gate_row["data"]["kernel"]["event"]["verdict"], verdict_label);
+        assert_eq!(gate_row["data"]["kernel"]["event"]["permits"], false);
+        let blocked = rows.iter().find(|r| r.pointer("/data/kernel/event/record/record_type") == Some(&json!("blocked")));
+        assert!(blocked.is_some(), "blocked ledger record must be in journal; kinds={:?}", kinds(&rows));
+        let blocked_reason = blocked.unwrap().pointer("/data/kernel/event/record/reason").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(blocked_reason.starts_with(prefix.trim_start_matches("blocked: ")), "blocked_reason={blocked_reason:?}");
+    }
+
+    // --- audit reject / audit unavailable: Block, never reach gate or Tentacle ---
+    *gate_state.mode.lock().unwrap() = GateMode::Pass;
+    for (mode, prefix) in [(AuditMode::Reject, "blocked: audit_rejected"), (AuditMode::Http500, "blocked: audit_unavailable: safety audit returned HTTP 500")] {
+        *audit_state.mode.lock().unwrap() = mode;
+        let gate_before = gate_requests.lock().unwrap().len();
+        let tentacle_before = captured_traces.all().len();
+        let (status, body) = post_chat(&client, &base, json!({"message": "audit failure case"})).await;
+        assert_eq!(status, 200, "body={body}");
+        assert_eq!(body["done"], false);
+        assert!(body["reason"].as_str().unwrap().starts_with(prefix), "body={body}");
+        assert_eq!(gate_requests.lock().unwrap().len(), gate_before, "audit block must happen before Tuck check");
+        assert_eq!(captured_traces.all().len(), tentacle_before);
+    }
+
+    // --- HITL unavailable (default approver): high-risk blocked, no gate/Tentacle ---
+    *audit_state.mode.lock().unwrap() = AuditMode::Allow;
+    *llm_state.mode.lock().unwrap() = LlmMode::SuccessHighRisk;
+    let gate_before = gate_requests.lock().unwrap().len();
+    let tentacle_before = captured_traces.all().len();
+    let (status, body) = post_chat(&client, &base, json!({"message": "please remove things"})).await;
+    assert_eq!(status, 200, "body={body}");
+    assert_eq!(body["done"], false);
+    assert!(body["reason"].as_str().unwrap().starts_with("blocked: hitl_unavailable:"), "body={body}");
+    assert_eq!(gate_requests.lock().unwrap().len(), gate_before);
+    assert_eq!(captured_traces.all().len(), tentacle_before);
+
+    // --- A→B→A no-progress early stop (bounded, no 4th model call) ---
+    *llm_state.mode.lock().unwrap() = LlmMode::Aba;
+    *llm_state.aba_index.lock().unwrap() = 0;
+    let llm_before = llm_requests.lock().unwrap().len();
+    let tentacle_before = captured_traces.all().len();
+    let (status, body) = post_chat(&client, &base, json!({"message": "loop test"})).await;
+    assert_eq!(status, 200, "body={body}");
+    assert_eq!(body["done"], false);
+    assert!(body["reason"].as_str().unwrap().starts_with("no_progress_stop:"), "body={body}");
+    assert_eq!(llm_requests.lock().unwrap().len() - llm_before, 3, "must stop before a 4th model call");
+    assert_eq!(captured_traces.all().len() - tentacle_before, 3, "A, B, A calls only");
+    let rows = read_journal_rows(body["journal_path"].as_str().unwrap());
+    let ks = kinds(&rows);
+    assert!(ks.contains(&"no_progress_stop".to_string()) == false, "no_progress_stop is a checkpoint label, not event kind");
+    let started: Vec<(String, String)> = rows.iter().filter(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("step_started")))
+        .map(|r| (r["data"]["kernel"]["event"]["tool"].as_str().unwrap().to_string(), r["data"]["kernel"]["event"]["index"].to_string())).collect();
+    assert_eq!(started, vec![("echo_a".into(), "0".into()), ("echo_b".into(), "1".into()), ("echo_a".into(), "2".into())]);
+    let cps: Vec<&str> = rows.iter().filter(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("checkpointed")))
+        .filter_map(|r| r.pointer("/data/kernel/event/label").and_then(|v| v.as_str())).collect();
+    assert!(cps.contains(&"no_progress_stop"));
+    assert!(ks.contains(&"round_planned".to_string()));
+    let replay_journal = SessionJournal::open_replay(events_dir.clone(), body["period_id"].as_str().unwrap()).unwrap();
+    let replayed = Kernel::replay(&replay_journal, Arc::new(ZeroClock)).unwrap();
+    assert_eq!(replayed.state().status, JobStatus::Failed);
+
+    // --- legacy period: read-only, MissingKernelPayload, never rewritten ---
+    let legacy_pid = try_allocate_period_id("run-1e6a0c", 1_700_000_000).unwrap();
+    {
+        let mut stream = SessionEventStream::open(events_dir.clone(), &legacy_pid, "run-legacyjob", Redaction::new(vec![])).unwrap();
+        stream.emit("2026-12-30T00:00:00Z", EventType::TurnStart, json!({"job_id": "run-legacyjob"})).unwrap();
+        stream.emit("2026-12-30T00:00:01Z", EventType::TurnEnd, json!({"verdict": "Met"})).unwrap();
+    }
+    let legacy_path = events_dir.join(format!("{legacy_pid}.events.jsonl"));
+    let legacy_bytes = std::fs::read(&legacy_path).unwrap();
+    let resp = client.get(format!("{base}/v1/runtime/period?id={legacy_pid}")).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let inspected: Value = resp.json().await.unwrap();
+    assert_eq!(inspected["status"], "legacy_read_only", "inspected={inspected}");
+    assert_eq!(inspected["legacy_read_only"], true);
+    assert_eq!(inspected["missing_kernel_payload"], true);
+    assert!(inspected["reason"].as_str().unwrap().contains("MissingKernelPayload"));
+    assert_eq!(inspected["rows"], 2);
+
+    let llm_before = llm_requests.lock().unwrap().len();
+    let (status, body) = post_chat(&client, &base, json!({"message": "resume old", "job_id": legacy_pid})).await;
+    assert_eq!(status, 409, "body={body}");
+    assert_eq!(body["error"], "legacy_read_only");
+    assert_eq!(body["legacy_read_only"], true);
+    assert!(body["detail"].as_str().unwrap().contains("MissingKernelPayload"));
+    assert_eq!(llm_requests.lock().unwrap().len(), llm_before, "legacy period must not start model work");
+    assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_bytes, "legacy file must stay byte-identical");
+
+    let _ = child.kill().await;
+    let out = child.wait_with_output().await.unwrap();
+    let _ = out;
+    let _ = handle;
+}
+
+// ---------- Test 2: synthetic HITL approver over the same runtime path ----------
+
+struct FixedClock(u64);
+impl Clock for FixedClock { fn now(&self) -> u64 { self.0 } }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
+    let dir = temp_dir("hitl");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let (mind_url, _) = spawn_mock_mind().await;
+    let tentacle_mock = MockTentacle::new().with_tool("rm", r#"{"removed":true}"#);
+    let (tentacle_url, captured_traces, shutdown_tx, handle) = spawn_mock_tentacle(tentacle_mock).await;
+    common::keep_mock_alive(shutdown_tx);
+    std::mem::forget(handle);
+    let llm_state = LlmState { mode: Arc::new(Mutex::new(LlmMode::SuccessHighRisk)), aba_index: Arc::new(Mutex::new(0)) };
+    let (llm_url, _) = spawn_http(llm_handler(llm_state)).await;
+    let gate_state = GateState { mode: Arc::new(Mutex::new(GateMode::Pass)) };
+    let (tuck_url, gate_requests) = spawn_http(tuck_handler(gate_state)).await;
+    let audit_state = AuditState { mode: Arc::new(Mutex::new(AuditMode::Allow)) };
+    let (audit_url, _) = spawn_http(audit_handler(audit_state)).await;
+
+    let outcomes = [
+        (ApprovalOutcome::AllowedOnce, None, "allowed_once"),
+        (ApprovalOutcome::Rejected, Some("blocked: hitl_rejected:"), "rejected"),
+        (ApprovalOutcome::Cancelled, Some("blocked: hitl_cancelled:"), "cancelled"),
+        (ApprovalOutcome::Unavailable, Some("blocked: hitl_unavailable:"), "unavailable"),
+    ];
+    for (i, (outcome, expected_block, label)) in outcomes.into_iter().enumerate() {
+        let mut cfg = AnaphaseConfig::default();
+        cfg.reasoning_endpoint = Some(llm_url.clone());
+        cfg.reasoning_model = Some("mock-model".into());
+        let mind = GrpcMindAdapter::new(&mind_url, Default::default()).await.unwrap();
+        let reason = HttpReasoningAdapter::new(&cfg, None);
+        let tentacle = GrpcTentacleAdapter::new(&tentacle_url).await.unwrap();
+        let hitl = HITLApprover::new(Arc::new(move |_cmd: &str, _args: &[String]| outcome));
+        let gate = HttpSecurityGate::new(&format!("{tuck_url}/v1/security/gate"), Duration::from_millis(800));
+        let control = ControlChain {
+            route: None,
+            hitl,
+            safety: Arc::new(HttpSafetyAudit::new(Some(format!("{audit_url}/audit")))),
+            gate: Some(Arc::new(gate)),
+            scope: "anaphase".into(),
+            max_rounds: 3,
+        };
+        let runtime = FoundationRuntime::new(
+            Arc::new(mind),
+            Arc::new(reason),
+            Arc::new(TentacleAction::new(tentacle)),
+            events_dir.clone(),
+            Redaction::new(vec![]),
+            Arc::new(FixedClock(1_800_000_000 + i as u64)),
+            BTreeMap::from([("identity".to_string(), "synthetic-caller".to_string())]),
+        ).with_control(control);
+        let before = captured_traces.all().len();
+        let gate_before = gate_requests.lock().unwrap().len();
+        let report = runtime.run_task(TaskRequest { input: format!("remove case {i}") }).await.unwrap();
+        let rows = read_journal_rows(&report.journal_path);
+        let safety = rows.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("safety_checked"))).expect("safety row");
+        assert_eq!(safety["data"]["kernel"]["event"]["high_risk"], true);
+        assert_eq!(safety["data"]["kernel"]["event"]["hitl_outcome"], label);
+        match expected_block {
+            None => {
+                assert_eq!(report.status, JobStatus::Completed, "report={report:?}");
+                assert_eq!(captured_traces.all().len(), before + 1, "approved high-risk reaches Tentacle once");
+                assert_eq!(gate_requests.lock().unwrap().len(), gate_before + 1);
+                assert_eq!(safety["data"]["kernel"]["event"]["cleared"], true);
+            }
+            Some(prefix) => {
+                assert_eq!(report.status, JobStatus::Failed);
+                assert!(report.failure_reason.as_deref().unwrap_or("").starts_with(prefix), "report={report:?}");
+                assert_eq!(captured_traces.all().len(), before, "blocked high-risk never reaches Tentacle");
+                assert_eq!(gate_requests.lock().unwrap().len(), gate_before, "HITL block stops before Tuck check");
+                assert_eq!(safety["data"]["kernel"]["event"]["cleared"], false);
+                assert!(safety["data"]["kernel"]["event"]["audit_outcome"].is_null());
+            }
+        }
+        let inspected = inspect_period(&events_dir, &report.period_id).unwrap();
+        assert_eq!(inspected.status, "kernel");
+    }
+}

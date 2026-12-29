@@ -16,6 +16,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(cfg_path) = args.windows(2).find(|w| w[0] == "--config").map(|w| w[1].clone()) {
         std::env::set_var("ANAPHASE_CONFIG", cfg_path);
     }
+    if let Some(mode) = args.windows(2).find(|w| w[0] == "--runtime").map(|w| w[1].clone()) {
+        std::env::set_var(anaphase::foundation_entry::RUNTIME_ENV, mode);
+    }
+    if let Err(e) = anaphase::foundation_entry::validate_runtime_mode() {
+        eprintln!("runtime mode error: {e}");
+        std::process::exit(2);
+    }
     // Resource base: repo-relative paths (fixture-codex, …) must resolve
     // from the config's own directory, not the launcher cwd (TUI child).
     // Safe for the daemon too — its cwd is already the repo root.
@@ -518,6 +525,18 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
                 let acfg = config.anaphase.clone();
                 move || async move { Json(anaphase::health::checks(&acfg)) }
             }))
+            .route("/v1/runtime/info", get(|| async { Json(anaphase::foundation_entry::runtime_info()) }))
+            .route("/v1/runtime/period", get({
+                let dir = config.anaphase.session_events_path.clone();
+                move |Query(params): Query<HashMap<String, String>>| {
+                    let dir = dir.clone();
+                    async move {
+                        let id = params.get("id").or_else(|| params.get("period_id")).map(String::as_str).unwrap_or("");
+                        let (status, body) = anaphase::foundation_entry::period_info_response(dir.as_deref(), id);
+                        (status, Json(body))
+                    }
+                }
+            }))
             .route("/v1/bind/start", post({
                 let acfg = config.anaphase.clone();
                 let st = bind_state.clone();
@@ -581,6 +600,15 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("")
                         .contains("text/event-stream");
+                    if anaphase::foundation_entry::is_foundation_mode() {
+                        return anaphase::foundation_entry::http_chat(
+                            &cfg,
+                            &msg,
+                            body.get("job_id").and_then(|v| v.as_str()),
+                            body.get("identity_labels").cloned(),
+                            &headers,
+                        ).await;
+                    }
                     let mut built = build_agent(&cfg).await; if let Some(tk) = body.get("turn_key").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) { built.agent.context.conversation_turn_key = Some(tk.to_string()); }
                     // Explicit continuation (ADR-0026): `job_id` names a
                     // previous experience; its last round is injected as
@@ -963,10 +991,11 @@ async fn build_agent(config: &config::Config) -> BuiltAgent {
         // authoritative channel (system), not the contextual one (user).
         let identity_system = build_identity_block(&config).await;
         if !identity_system.is_empty() {
+            let identity_head: String = identity_system.chars().take(240).collect();
             eprintln!(
                 "[Identity] system prompt ({} chars) head: {}",
                 identity_system.len(),
-                &identity_system[..identity_system.len().min(240)]
+                identity_head
             );
         } else {
             eprintln!("[Identity] system prompt EMPTY — no gene lock or tools");

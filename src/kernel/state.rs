@@ -56,6 +56,26 @@ pub struct MemoryObservation {
     pub degraded: Option<String>,
 }
 
+/// Control-chain observation owned by the kernel (no model-routing types leak
+/// into kernel state; `DigestView` deliberately excludes observations so
+/// existing Foundation 1 checkpoints keep their exact digest).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteObservation {
+    pub mode: String,
+    pub policy: String,
+    #[serde(default)]
+    pub supplier_id: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    pub ok: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WakeupStatus {
@@ -91,6 +111,10 @@ pub enum KernelEvent {
     InputRecorded { text: String, at: u64 },
     MemoryObserved { observation: MemoryObservation, at: u64 },
     PlanRecorded { calls: Vec<Call>, at: u64 },
+    RoundPlanned { round: u32, calls: Vec<Call>, at: u64 },
+    ModelRouted { observation: RouteObservation, at: u64 },
+    SafetyChecked { tool: String, index: u32, high_risk: bool, hitl_outcome: String, audit_outcome: Option<String>, cleared: bool, reason: Option<String>, at: u64 },
+    SecurityGateChecked { tool: String, index: u32, presence: String, verdict: String, permits: bool, reason: Option<String>, at: u64 },
     StepStarted { step_id: String, tool: String, index: u32, args: BTreeMap<String, serde_json::Value>, at: u64 },
     StepFinished { step_id: String, evidence: EvidenceRecord, at: u64 },
     StepBlocked { step_id: String, tool: String, index: u32, reason: String, at: u64 },
@@ -110,6 +134,10 @@ impl KernelEvent {
             | KernelEvent::InputRecorded { at, .. }
             | KernelEvent::MemoryObserved { at, .. }
             | KernelEvent::PlanRecorded { at, .. }
+            | KernelEvent::RoundPlanned { at, .. }
+            | KernelEvent::ModelRouted { at, .. }
+            | KernelEvent::SafetyChecked { at, .. }
+            | KernelEvent::SecurityGateChecked { at, .. }
             | KernelEvent::StepStarted { at, .. }
             | KernelEvent::StepFinished { at, .. }
             | KernelEvent::StepBlocked { at, .. }
@@ -129,6 +157,10 @@ impl KernelEvent {
             KernelEvent::InputRecorded { .. } => "input_recorded",
             KernelEvent::MemoryObserved { .. } => "memory_observed",
             KernelEvent::PlanRecorded { .. } => "plan_recorded",
+            KernelEvent::RoundPlanned { .. } => "round_planned",
+            KernelEvent::ModelRouted { .. } => "model_routed",
+            KernelEvent::SafetyChecked { .. } => "safety_checked",
+            KernelEvent::SecurityGateChecked { .. } => "security_gate_checked",
             KernelEvent::StepStarted { .. } => "step_started",
             KernelEvent::StepFinished { .. } => "step_finished",
             KernelEvent::StepBlocked { .. } => "step_blocked",
@@ -155,6 +187,7 @@ pub enum KernelError {
     EmptyInput,
     MemoryAlreadyObserved,
     PlanAlreadyRecorded,
+    RoundOutOfOrder { round: u32 },
     UnknownStep { step_id: String },
     StepNotPending { step_id: String, status: StepStatus },
     StepNotRunning { step_id: String, status: StepStatus },
@@ -341,6 +374,41 @@ impl JobState {
                         blocked_reason: None,
                     });
                 }
+            }
+            KernelEvent::RoundPlanned { round, calls, .. } => {
+                self.require_running()?;
+                if *round == 0 || calls.is_empty() {
+                    return Err(KernelError::RoundOutOfOrder { round: *round });
+                }
+                if self.steps.is_empty() || self.steps.values().any(|s| s.status != StepStatus::Succeeded) {
+                    return Err(KernelError::RoundOutOfOrder { round: *round });
+                }
+                let last = self.steps.values().max_by_key(|s| s.index).expect("steps non-empty");
+                let start = last.index as usize + 1;
+                let mut prev_id = last.id.clone();
+                for (i, call) in calls.iter().enumerate() {
+                    let id = format!("r{round}s{i}");
+                    if self.steps.contains_key(&id) {
+                        return Err(KernelError::RoundOutOfOrder { round: *round });
+                    }
+                    let deps = vec![prev_id.clone()];
+                    self.steps.insert(id.clone(), StepState {
+                        id: id.clone(),
+                        index: (start + i) as u32,
+                        tool: call.tool.clone(),
+                        args: call.args.clone(),
+                        expect: call.expect.clone().unwrap_or(Expect::Ok),
+                        deps,
+                        status: StepStatus::Pending,
+                        blocked_reason: None,
+                    });
+                    prev_id = id;
+                }
+            }
+            KernelEvent::ModelRouted { .. }
+            | KernelEvent::SafetyChecked { .. }
+            | KernelEvent::SecurityGateChecked { .. } => {
+                self.require_running()?;
             }
             KernelEvent::StepStarted { step_id, tool, index, args, .. } => {
                 self.require_running()?;

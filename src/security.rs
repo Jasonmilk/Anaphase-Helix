@@ -135,6 +135,37 @@ impl GateVerdict {
     pub fn permits(&self) -> bool {
         matches!(self, Self::Pass | Self::HardOverride | Self::Observed(_))
     }
+
+    /// Stable short label for journal evidence (no policy decision is lost).
+    pub fn label(&self) -> String {
+        match self {
+            Self::Pass => "pass".into(),
+            Self::Reject(_) => "reject".into(),
+            Self::HitlRequired(_) => "hitl_required".into(),
+            Self::Observed(_) => "observed".into(),
+            Self::HardOverride => "hard_override".into(),
+            Self::AuthFailure { kind, .. } => match kind {
+                GateAuthFailureKind::Unauthenticated => "auth_failed:unauthenticated".into(),
+                GateAuthFailureKind::InsufficientScope => "auth_failed:insufficient_scope".into(),
+            },
+            Self::GateUnavailable(_) => "gate_unavailable".into(),
+        }
+    }
+
+    /// The one shared SD-01 blocked-reason vocabulary: 401, 403, 503 and
+    /// policy refusals stay distinct and are never collapsed into one error.
+    pub fn blocked_reason(&self) -> String {
+        match self {
+            Self::Reject(reason) => format!("gate_reject: {reason}"),
+            Self::HitlRequired(reason) => format!("gate_hitl_required: {reason}"),
+            Self::AuthFailure { kind, reason } => match kind {
+                GateAuthFailureKind::Unauthenticated => format!("gate_auth_failed: {reason}"),
+                GateAuthFailureKind::InsufficientScope => format!("gate_insufficient_scope: {reason}"),
+            },
+            Self::GateUnavailable(reason) => format!("gate_unavailable: {reason}"),
+            Self::Pass | Self::HardOverride | Self::Observed(_) => "blocked by security gate".into(),
+        }
+    }
 }
 
 /// Security gate contract — implemented by the deployment/test layer.

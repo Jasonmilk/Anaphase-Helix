@@ -25,6 +25,38 @@ pub(super) enum ToolGateOutcome {
     Refused(TransitionCondition),
 }
 
+/// Detailed admission result used by the kernel runtime so HITL's four-value
+/// closed set, the audit outcome, and the named refusal reason all reach the
+/// single session journal instead of collapsing into one boolean.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateAdmission {
+    pub cleared: bool,
+    pub high_risk: bool,
+    pub hitl_outcome: crate::hitl::ApprovalOutcome,
+    pub audit: Option<Result<bool, String>>,
+    pub refusal_reason: Option<String>,
+}
+
+impl GateAdmission {
+    pub fn hitl_label(&self) -> &'static str {
+        match self.hitl_outcome {
+            crate::hitl::ApprovalOutcome::AllowedOnce => "allowed_once",
+            crate::hitl::ApprovalOutcome::Rejected => "rejected",
+            crate::hitl::ApprovalOutcome::Cancelled => "cancelled",
+            crate::hitl::ApprovalOutcome::Unavailable => "unavailable",
+        }
+    }
+
+    pub fn audit_label(&self) -> Option<String> {
+        match &self.audit {
+            None => None,
+            Some(Ok(true)) => Some("allow".to_string()),
+            Some(Ok(false)) => Some("reject".to_string()),
+            Some(Err(e)) => Some(format!("unavailable: {e}")),
+        }
+    }
+}
+
 /// HITL approval, then the safety audit.
 ///
 /// HITL blocking — including its `Err` — is `Failure` at **both** sites, so it is
@@ -39,35 +71,49 @@ pub(super) async fn admit(
     tool: &str,
     actions: &[String],
 ) -> ToolGateOutcome {
+    let detail = admit_detailed(hitl, safety, tool, actions).await;
+    if detail.cleared {
+        ToolGateOutcome::Cleared
+    } else {
+        ToolGateOutcome::Refused(TransitionCondition::Failure)
+    }
+}
+
+/// One shared admission path for legacy `run_cycle` and the kernel runtime.
+pub async fn admit_detailed(
+    hitl: &HITLApprover,
+    safety: &dyn SafetyAdapter,
+    tool: &str,
+    actions: &[String],
+) -> GateAdmission {
+    let args = actions.first().map(String::as_str).unwrap_or("");
+    let high_risk = HITLApprover::is_high_risk(tool) || HITLApprover::is_high_risk_call(tool, args);
     match hitl.check_approval(tool, actions) {
-        /* THE FOUR ANSWERS KEEP FOUR NAMES (Cellrix:ADR-0048 §226) — in the LOG, because the verdict's
-         * payload type cannot carry them yet: `ToolGateOutcome::Refused(TransitionCondition)` holds a
-         * state-machine condition, not a reason. So the folding is one layer deeper than the
-         * boolean was: the closed set now flows out of the approver, and the next pipe to widen is
-         * this payload (a third `ToolGateOutcome` variant carrying a reason). Recorded, not papered. */
+        /* THE FOUR ANSWERS KEEP FOUR NAMES (Cellrix:ADR-0048 §226) — in the LOG and
+         * in GateAdmission so the kernel journal can carry the named outcome. */
         crate::hitl::ApprovalOutcome::AllowedOnce => {}
         crate::hitl::ApprovalOutcome::Rejected => {
             warn!("[SafetyGate] HITL rejected {tool:?} (hitl-rejected: a human refused)");
-            return ToolGateOutcome::Refused(TransitionCondition::Failure);
+            return GateAdmission { cleared: false, high_risk, hitl_outcome: crate::hitl::ApprovalOutcome::Rejected, audit: None, refusal_reason: Some("hitl_rejected: a human refused".to_string()) };
         }
         crate::hitl::ApprovalOutcome::Cancelled => {
             warn!("[SafetyGate] HITL cancelled {tool:?} (hitl-cancelled: withdrawn mid-question)");
-            return ToolGateOutcome::Refused(TransitionCondition::Failure);
+            return GateAdmission { cleared: false, high_risk, hitl_outcome: crate::hitl::ApprovalOutcome::Cancelled, audit: None, refusal_reason: Some("hitl_cancelled: withdrawn mid-question".to_string()) };
         }
         crate::hitl::ApprovalOutcome::Unavailable => {
             warn!("[SafetyGate] HITL unavailable for {tool:?}, blocked (fail-closed) (hitl-unavailable: no channel could answer)");
-            return ToolGateOutcome::Refused(TransitionCondition::Failure);
+            return GateAdmission { cleared: false, high_risk, hitl_outcome: crate::hitl::ApprovalOutcome::Unavailable, audit: None, refusal_reason: Some("hitl_unavailable: no channel could answer".to_string()) };
         }
     }
     match safety.audit("execute", tool).await {
-        Ok(true) => ToolGateOutcome::Cleared,
+        Ok(true) => GateAdmission { cleared: true, high_risk, hitl_outcome: crate::hitl::ApprovalOutcome::AllowedOnce, audit: Some(Ok(true)), refusal_reason: None },
         Ok(false) => {
             warn!("[SafetyGate] Safety audit rejected {tool:?}");
-            ToolGateOutcome::Refused(TransitionCondition::Failure)
+            GateAdmission { cleared: false, high_risk, hitl_outcome: crate::hitl::ApprovalOutcome::AllowedOnce, audit: Some(Ok(false)), refusal_reason: Some("audit_rejected: safety audit rejected".to_string()) }
         }
         Err(e) => {
             warn!("[SafetyGate] Safety audit unavailable for {tool:?}, blocked (fail-closed): {e}");
-            ToolGateOutcome::Refused(TransitionCondition::Failure)
+            GateAdmission { cleared: false, high_risk, hitl_outcome: crate::hitl::ApprovalOutcome::AllowedOnce, audit: Some(Err(e.clone())), refusal_reason: Some(format!("audit_unavailable: {e}")) }
         }
     }
 }
