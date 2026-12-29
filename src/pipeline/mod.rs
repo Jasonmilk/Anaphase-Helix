@@ -19,7 +19,7 @@ use crate::contract::{derive_seen_bloom, parse_llm_calls, Call, TtJob};
 use crate::criteria::{run_for_expect, CheckReport, RuleParams};
 use crate::evidence::{EvidenceRecord, EvidenceStore};
 use crate::ledger::{Clock, Ledger, LedgerRecord, SystemClock, VerdictStatus};
-use crate::security::{GateCheck, GateVerdict, SecurityGate}; use crate::adapters::tentacle::GrpcTentacleAdapter;
+use crate::security::{GateAuthFailureKind, GateCheck, GateVerdict, SecurityGate}; use crate::adapters::tentacle::GrpcTentacleAdapter;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -123,6 +123,25 @@ pub fn memory_when_answer(index: &[(String, Option<String>, String)], args: &ser
     serde_json::json!({ "nodes": rows, "available_ids": index.iter().take(20).map(|(id, _, _)| id.as_str()).collect::<Vec<_>>(), "scope": "this_round_retrieval", "note": "只覆盖本轮检索命中；未命中不等于没记过" })
 }
 
+/// Named `blocked` reason for a non-permitting gate verdict (SD-01 contract §2.2).
+///
+/// `HitlRequired` keeps its own name: "ask a human" is only ever an explicit
+/// `hitl_required` decision, never a 401/403/5xx fallback.
+fn blocked_reason(verdict: &GateVerdict) -> String {
+    match verdict {
+        GateVerdict::Reject(reason) => format!("gate_reject: {reason}"),
+        GateVerdict::HitlRequired(reason) => format!("gate_hitl_required: {reason}"),
+        GateVerdict::AuthFailure { kind, reason } => match kind {
+            GateAuthFailureKind::Unauthenticated => format!("gate_auth_failed: {reason}"),
+            GateAuthFailureKind::InsufficientScope => format!("gate_insufficient_scope: {reason}"),
+        },
+        GateVerdict::GateUnavailable(reason) => format!("gate_unavailable: {reason}"),
+        GateVerdict::Pass | GateVerdict::HardOverride | GateVerdict::Observed(_) => {
+            "blocked by security gate".to_string()
+        }
+    }
+}
+
 impl Pipeline {
     pub fn new(
         tentacle: GrpcTentacleAdapter,
@@ -219,9 +238,9 @@ impl Pipeline {
             if call.tool == "lodestone" { let started = std::time::Instant::now(); let outcome = match self.lodestone.clone() { Some(m) => m.lodestone(&serde_json::json!(call.args)).await, None => Err("lodestone unavailable: no memory adapter on this pipeline".to_string()) }; let (ok, data) = match outcome { Ok(v) => (true, v.to_string()), Err(e) => (false, serde_json::json!({ "error": e }).to_string()) }; records.push(EvidenceRecord::new(&job.job_id, i as u32, "lodestone", call.expect.clone().unwrap_or(crate::contract::Expect::Ok), ok, &data, started.elapsed().as_millis() as u64)); self.emit_event(&job.job_id, 3, "end", &format!("lodestone {}", if ok { "ok" } else { "err" })); continue; }
             if call.tool == "verify_derivation" { let started = std::time::Instant::now(); let outcome = match self.lodestone.clone() { Some(m) => m.verify_derivation(&serde_json::json!(call.args)).await, None => Err("verify_derivation unavailable: no memory adapter on this pipeline".to_string()) }; let (ok, data) = match outcome { Ok(v) => (true, v.to_string()), Err(e) => (false, serde_json::json!({ "error": e }).to_string()) }; records.push(EvidenceRecord::new(&job.job_id, i as u32, "verify_derivation", call.expect.clone().unwrap_or(crate::contract::Expect::Ok), ok, &data, started.elapsed().as_millis() as u64)); self.emit_event(&job.job_id, 3, "end", &format!("verify_derivation {}", if ok { "ok" } else { "err" })); continue; }
 
-            // Security gate before execution (ADR-0008 D'-2). Reject/HITL
-            // block the call and write a `blocked` ledger record — the
-            // action never reaches Tentacle.
+            // Security gate before execution (ADR-0008 D'-2). Every non-permitting
+            // verdict blocks the call and writes a `blocked` ledger record with a
+            // named reason — the action never reaches Tentacle.
             let block_reason = match &self.security_gate {
                 Some(gate) => {
                     let verdict = gate
@@ -237,10 +256,7 @@ impl Pipeline {
                     if verdict.permits() {
                         None
                     } else {
-                        Some(match &verdict {
-                            GateVerdict::Reject(r) | GateVerdict::HitlRequired(r) => r.clone(),
-                            _ => "blocked by security gate".to_string(),
-                        })
+                        Some(blocked_reason(&verdict))
                     }
                 }
                 // B7: **no gate is not permission.** A call that would have been gated

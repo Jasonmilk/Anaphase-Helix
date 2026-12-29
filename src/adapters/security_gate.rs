@@ -10,22 +10,29 @@
 //! # Fail-closed, and why every error path is spelled out
 //!
 //! P6: an optional must default to **strict**, not to absent. A gate that cannot be
-//! reached has not approved anything, so **every** failure below returns
-//! `HitlRequired` and **never** `Pass`:
+//! reached has not approved anything. Returning `Pass` on any of these is the same
+//! defect H5 fixed for `soft_reflex`: an unavailable check becomes indistinguishable
+//! from a passed one. Since SD-01 (2026-12-30) the blocking verdict names *why*
+//! instead of folding everything into `HitlRequired`:
 //!
 //! | failure | verdict |
 //! |---|---|
-//! | transport error / timeout | `HitlRequired` |
-//! | non-2xx status | `HitlRequired` |
-//! | body is not the expected JSON | `HitlRequired` |
-//! | decision string not recognised | `HitlRequired` |
-//! | the check cannot even be serialised | `HitlRequired` |
+//! | HTTP 401 — no credential / invalid credential | `AuthFailure{Unauthenticated}` |
+//! | HTTP 403 — authenticated, scope insufficient | `AuthFailure{InsufficientScope}` |
+//! | any other non-2xx (400/404/429/5xx …) | `GateUnavailable` |
+//! | transport error / timeout | `GateUnavailable` |
+//! | body is not the expected JSON (2xx) | `GateUnavailable` |
+//! | decision string not recognised (2xx) | `GateUnavailable` |
+//! | the check cannot even be serialised | `GateUnavailable` |
 //!
-//! Returning `Pass` on any of these is the same defect H5 fixed for `soft_reflex`:
-//! an unavailable check becomes indistinguishable from a passed one. The message names
-//! its direction on purpose — a fail-open and a fail-closed branch that both log at
-//! `warn!` have the same loudness and opposite meanings, so loudness alone cannot tell
-//! a reader which one fired.
+//! `HitlRequired` is reserved for an explicit `hitl_required` decision — asking a
+//! human is not the same event as an unreachable gate or a rejected credential.
+//! 401/403 are checked before the body is parsed, so an `observe_only: true` field
+//! in an error body can never turn an identity refusal into `Observed`.
+//!
+//! The message names its direction on purpose — a fail-open and a fail-closed branch
+//! that both log at `warn!` have the same loudness and opposite meanings, so loudness
+//! alone cannot tell a reader which one fired.
 //!
 //! # Shape: one untestable call, everything else tested
 //!
@@ -44,10 +51,16 @@
 //! (`an_unreachable_gate_does_not_permit`); the success direction goes through the fake.
 //! Restoring a real success-direction socket test is tracked in the ledger.
 
-use crate::security::{GateCheck, GateVerdict, SecurityGate};
+use crate::security::{GateAuthFailureKind, GateCheck, GateVerdict, SecurityGate};
 use async_trait::async_trait;
 use serde::Deserialize;
 use std::time::Duration;
+
+/// Env var carrying the optional gate bearer credential (the only source in this step).
+pub const GATE_TOKEN_ENV: &str = "ANAPHASE_SECURITY_GATE_TOKEN";
+
+/// Upper bound on the gate-provided error text kept in a verdict reason.
+const MAX_ERROR_REASON_CHARS: usize = 256;
 
 /// One gate decision must not outlive the cycle it guards.
 pub const DEFAULT_GATE_TIMEOUT: Duration = Duration::from_millis(800);
@@ -68,9 +81,41 @@ struct GateResponse {
     observe_only: bool,
 }
 
+/// Error envelope Tuck returns for 401/403/503 (`{"error":{"type","message"}}`).
+/// Only `message` is read, for a human-readable verdict reason; classification is
+/// by HTTP status code and never depends on this body.
+#[derive(Deserialize)]
+struct GateErrorEnvelope {
+    error: GateErrorBody,
+}
+
+#[derive(Deserialize)]
+struct GateErrorBody {
+    #[serde(default)]
+    message: String,
+}
+
 /// A gate that could not be consulted has **not** approved anything.
 fn unreachable_verdict(why: &str) -> GateVerdict {
-    GateVerdict::HitlRequired(format!("security gate unreachable: {why}"))
+    GateVerdict::GateUnavailable(format!("security gate unreachable: {why}"))
+}
+
+/// Best-effort human reason for an identity-layer refusal. Bounded, and never
+/// derived from anything the caller sent (the credential is not read here).
+fn error_reason(status: u16, body: &str) -> String {
+    let message = serde_json::from_str::<GateErrorEnvelope>(body)
+        .map(|envelope| envelope.error.message.trim().to_string())
+        .unwrap_or_default();
+    if message.is_empty() {
+        return format!("security gate returned HTTP {status}");
+    }
+    let mut chars = message.chars();
+    let bounded: String = chars.by_ref().take(MAX_ERROR_REASON_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{bounded}…")
+    } else {
+        bounded
+    }
 }
 
 /// Flatten an error and its causes. A bare `reqwest` message ("error sending request
@@ -88,9 +133,29 @@ fn describe(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 /// Map an already-read response onto a verdict. Pure.
+///
+/// Status comes first: 401/403 are identity-layer refusals and are classified
+/// before the body is parsed, so no body content (e.g. a stray `observe_only`)
+/// can soften them. `HitlRequired` has exactly one source: a 2xx body whose
+/// `decision` is literally `"hitl_required"`.
 fn verdict_for(status: u16, body: &str) -> GateVerdict {
-    if !(200..300).contains(&status) {
-        return GateVerdict::HitlRequired(format!("security gate returned HTTP {status}"));
+    match status {
+        401 => {
+            return GateVerdict::AuthFailure {
+                kind: GateAuthFailureKind::Unauthenticated,
+                reason: error_reason(status, body),
+            }
+        }
+        403 => {
+            return GateVerdict::AuthFailure {
+                kind: GateAuthFailureKind::InsufficientScope,
+                reason: error_reason(status, body),
+            }
+        }
+        s if !(200..300).contains(&s) => {
+            return GateVerdict::GateUnavailable(format!("security gate returned HTTP {status}"))
+        }
+        _ => {}
     }
     match serde_json::from_str::<GateResponse>(body) {
         /* 观察态：判定照记、不拦（ADR-0005 H-6）——门会照实说 `reject`，是否真拦看这个字段。
@@ -105,12 +170,12 @@ fn verdict_for(status: u16, body: &str) -> GateVerdict {
             // execution path as `Pass`; the audit evidence lives on the far side of the
             // contract (`SecurityGateResponse.audit_entry_id`), not here.
             "hard_override" => GateVerdict::HardOverride,
-            other => GateVerdict::HitlRequired(format!(
+            other => GateVerdict::GateUnavailable(format!(
                 "security gate returned an unknown decision {other:?}"
             )),
             }
         }
-        Err(e) => GateVerdict::HitlRequired(format!("security gate response is not parseable: {e}")),
+        Err(e) => GateVerdict::GateUnavailable(format!("security gate response is not parseable: {e}")),
     }
 }
 
@@ -118,7 +183,19 @@ fn verdict_for(status: u16, body: &str) -> GateVerdict {
 #[async_trait]
 pub trait GateTransport: Send + Sync + std::fmt::Debug {
     /// Returns `(status, body)`, or a transport failure already flattened to text.
-    async fn post_json(&self, url: &str, body: String) -> Result<(u16, String), String>;
+    /// `bearer` is the raw credential (no `Bearer ` prefix); `None` sends no
+    /// `Authorization` header. Implementations must never echo it into errors.
+    async fn post_json(
+        &self,
+        url: &str,
+        body: String,
+        bearer: Option<&str>,
+    ) -> Result<(u16, String), String>;
+}
+
+/// The `Authorization` header value for a bearer credential.
+fn bearer_header_value(token: &str) -> String {
+    format!("Bearer {token}")
 }
 
 #[derive(Debug)]
@@ -126,11 +203,20 @@ struct ReqwestTransport(reqwest::Client);
 
 #[async_trait]
 impl GateTransport for ReqwestTransport {
-    async fn post_json(&self, url: &str, body: String) -> Result<(u16, String), String> {
-        let resp = self
+    async fn post_json(
+        &self,
+        url: &str,
+        body: String,
+        bearer: Option<&str>,
+    ) -> Result<(u16, String), String> {
+        let mut request = self
             .0
             .post(url)
-            .header("content-type", "application/json")
+            .header("content-type", "application/json");
+        if let Some(token) = bearer {
+            request = request.header("authorization", bearer_header_value(token));
+        }
+        let resp = request
             .body(body)
             .send()
             .await
@@ -160,17 +246,41 @@ pub fn gate_url(tuck_endpoint: Option<&str>, gate_url: Option<&str>) -> Option<S
     Some(format!("{}/v1/security/gate", base.trim_end_matches('/')))
 }
 
+/// Trim and drop an empty credential, so "unset" and "blank" behave identically.
+fn normalize_token(raw: Option<String>) -> Option<String> {
+    raw.map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty())
+}
+
 /// Asks a door-keeper over HTTP. The URL is the **full** decision endpoint and comes
 /// from configuration — the path is a deployment fact, not a constant in this file
 /// (DNA principle 11: 0 hardcoding).
-#[derive(Debug)]
+///
+/// The optional bearer credential is sent as `Authorization: Bearer <token>` when
+/// configured and omitted otherwise (an old door-keeper ignores the header either
+/// way). `Debug` is hand-written so the credential can never reach a log line.
 pub struct HttpSecurityGate {
     url: String,
+    bearer: Option<String>,
     transport: Box<dyn GateTransport>,
+}
+
+impl std::fmt::Debug for HttpSecurityGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpSecurityGate")
+            .field("url", &self.url)
+            .field("credential", &self.bearer.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl HttpSecurityGate {
     pub fn new(url: &str, timeout: Duration) -> Self {
+        Self::with_token(url, timeout, None)
+    }
+
+    /// Same as [`new`](Self::new), with an optional bearer credential.
+    pub fn with_token(url: &str, timeout: Duration, token: Option<String>) -> Self {
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(timeout)
@@ -178,6 +288,7 @@ impl HttpSecurityGate {
             .expect("reqwest client build");
         Self {
             url: url.to_string(),
+            bearer: normalize_token(token),
             transport: Box::new(ReqwestTransport(client)),
         }
     }
@@ -187,6 +298,20 @@ impl HttpSecurityGate {
     fn with_transport(url: &str, transport: Box<dyn GateTransport>) -> Self {
         Self {
             url: url.to_string(),
+            bearer: None,
+            transport,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_transport_and_token(
+        url: &str,
+        transport: Box<dyn GateTransport>,
+        token: Option<String>,
+    ) -> Self {
+        Self {
+            url: url.to_string(),
+            bearer: normalize_token(token),
             transport,
         }
     }
@@ -202,7 +327,16 @@ impl SecurityGate for HttpSecurityGate {
             // transport's own error path.
             Err(e) => return unreachable_verdict(&format!("cannot serialise the check: {e}")),
         };
-        match self.transport.post_json(&self.url, body).await {
+        // A credential that cannot be a header value is refused before any socket is
+        // touched; the message never echoes the value.
+        if let Some(token) = self.bearer.as_deref() {
+            if reqwest::header::HeaderValue::from_str(&bearer_header_value(token)).is_err() {
+                return unreachable_verdict(
+                    "bearer credential is not a valid HTTP header value",
+                );
+            }
+        }
+        match self.transport.post_json(&self.url, body, self.bearer.as_deref()).await {
             Ok((status, body)) => verdict_for(status, &body),
             Err(e) => unreachable_verdict(&e),
         }

@@ -70,6 +70,9 @@ Cellrix（`FLOWMODUS_CONTRACT_ENDPOINT`）；FlowModus 不可达时明确打印�
 - 常用覆盖：`ANAPHASE_REASONING_ENDPOINT` / `_MODEL` / `_API_KEY` / `_SUPPLIER_ID`、
   `ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT`、`ANAPHASE_TUCK_ENDPOINT`、`ANAPHASE_TENTACLE_ENDPOINT`、
   `ANAPHASE_MIND_ENDPOINT`、`ANAPHASE_CELLRIX_ENDPOINT`、`ANAPHASE_SESSION_EVENTS_PATH`。
+- `ANAPHASE_SECURITY_GATE_TOKEN`：可选的安全门 Bearer 凭据（只从环境读取，不新增配置字段）。设置后调用
+  Tuck `/v1/security/gate` 时携带 `Authorization: Bearer <token>`；未设置或空白时不发头（旧 Tuck 忽略
+  该头，向后兼容）。凭据绝不进日志、事件、账本、错误文案或提交。
 - key 只进本地配置或环境变量，不进事件、快照、日志或提交。
 
 ## 测试与门

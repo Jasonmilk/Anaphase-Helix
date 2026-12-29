@@ -11,8 +11,12 @@
 //!   3. Tuck (edge physical gate)  <-- this module's wiring point
 //!
 //! `None` gate = legacy behavior; the pipeline runs exactly as before
-//! (110-test baseline untouched). Pass / HardOverride proceed;
-//! Reject / HitlRequired block the call and write a `blocked` ledger record.
+//! (110-test baseline untouched). Pass / HardOverride proceed; Observed proceeds
+//! on the gate's explicit `observe_only`; Reject / HitlRequired block the call.
+//! Identity-layer refusals (`AuthFailure`: 401/403) and infrastructure/protocol
+//! failures (`GateUnavailable`: 5xx, timeout, unparseable) block as well, and stay
+//! separate from `HitlRequired` so that "ask a human" only ever means an explicit
+//! `hitl_required` decision (SD-01 contract, 2026-12-30).
 //!
 //! # ⚠️ MEASURED 2026-09-20: no gate is installed anywhere on the production path
 //!
@@ -78,6 +82,20 @@ pub struct GateCheck {
     pub identity_labels: std::collections::BTreeMap<String, String>,
 }
 
+/// Which identity-layer refusal a security gate reported.
+///
+/// Both kinds block; they are kept apart because they call for different
+/// responses: `Unauthenticated` means the credential is absent or unknown
+/// (fix the caller's credential), `InsufficientScope` means the caller is known
+/// but does not hold the scope it asked for (fix the grant or the request).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateAuthFailureKind {
+    /// 401 — no credential, or the credential could not be verified.
+    Unauthenticated,
+    /// 403 — authenticated, but the principal does not hold the requested scope.
+    InsufficientScope,
+}
+
 /// Decision returned by a security gate.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GateVerdict {
@@ -99,6 +117,17 @@ pub enum GateVerdict {
     /// (`SecurityGateResponse.audit_entry_id`). A label is an index; the criterion is the
     /// gate. With no gate installed, nothing here is audited by anything.
     HardOverride,
+    /// Block execution: the gate refused at the identity layer (HTTP 401/403).
+    /// Never produced by observe mode and never folded into `HitlRequired`.
+    AuthFailure {
+        kind: GateAuthFailureKind,
+        reason: String,
+    },
+    /// Block execution: the gate could not deliver a usable verdict — 5xx/other
+    /// non-2xx status, transport error, timeout, unparseable body, unknown decision.
+    /// Fail-closed, and distinct from `HitlRequired`: this is an infrastructure or
+    /// protocol failure, not a request for a human decision.
+    GateUnavailable(String),
 }
 
 impl GateVerdict {
@@ -179,5 +208,35 @@ mod tests {
         assert!(GateVerdict::HardOverride.permits());
         assert!(!GateVerdict::Reject("no".into()).permits());
         assert!(!GateVerdict::HitlRequired("ask".into()).permits());
+        assert!(!GateVerdict::AuthFailure {
+            kind: GateAuthFailureKind::Unauthenticated,
+            reason: "HTTP 401".into(),
+        }
+        .permits());
+        assert!(!GateVerdict::AuthFailure {
+            kind: GateAuthFailureKind::InsufficientScope,
+            reason: "HTTP 403".into(),
+        }
+        .permits());
+        assert!(!GateVerdict::GateUnavailable("unreachable".into()).permits());
+    }
+
+    #[test]
+    fn identity_refusals_stay_distinct_from_reject_and_hitl() {
+        let unauthenticated = GateVerdict::AuthFailure {
+            kind: GateAuthFailureKind::Unauthenticated,
+            reason: "missing".into(),
+        };
+        let insufficient = GateVerdict::AuthFailure {
+            kind: GateAuthFailureKind::InsufficientScope,
+            reason: "missing".into(),
+        };
+        assert_ne!(unauthenticated, insufficient, "the two kinds must not collapse");
+        assert_ne!(unauthenticated, GateVerdict::HitlRequired("missing".into()));
+        assert_ne!(insufficient, GateVerdict::Reject("missing".into()));
+        assert_ne!(
+            GateVerdict::GateUnavailable("missing".into()),
+            GateVerdict::HitlRequired("missing".into())
+        );
     }
 }

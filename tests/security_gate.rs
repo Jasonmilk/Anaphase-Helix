@@ -36,7 +36,7 @@ use std::sync::Arc;
 use anaphase::adapters::tentacle::GrpcTentacleAdapter;
 use anaphase::ledger::{FakeClock, LedgerRecord};
 use anaphase::pipeline::{Pipeline, PipelineConfig, PipelineInput};
-use anaphase::security::{GateCheck, GateVerdict, SecurityGate};
+use anaphase::security::{GateAuthFailureKind, GateCheck, GateVerdict, SecurityGate};
 
 mod common;
 use common::{spawn_mock_tentacle, MockTentacle};
@@ -228,7 +228,8 @@ async fn reject_gate_blocks_and_records_blocked() {
             assert_eq!(job_id, "tt_job-gate");
             assert_eq!(tool, "numbers");
             assert_eq!(*index, 0);
-            assert_eq!(reason, "policy: catastrophic");
+            // SD-01 contract §2.2: every non-permitting verdict carries a named prefix.
+            assert_eq!(reason, "gate_reject: policy: catastrophic");
         }
         _ => unreachable!(),
     }
@@ -244,15 +245,103 @@ async fn hitl_required_blocks_and_records_blocked() {
 
     let err = pipeline.run(input()).await.unwrap_err();
     assert!(err.contains("human confirmation required"), "err = {err}");
+    assert!(err.contains("blocked by security gate:"), "err = {err}");
+    assert!(err.contains("gate_hitl_required: "), "err = {err}");
     assert!(mock.captured_trace_ids.all().is_empty());
 
-    let blocked = pipeline
+    let blocked: Vec<_> = pipeline
         .ledger
         .records()
         .iter()
-        .filter(|r| matches!(r, LedgerRecord::Blocked { .. }))
-        .count();
-    assert_eq!(blocked, 1);
+        .filter_map(|r| match r {
+            LedgerRecord::Blocked { reason, .. } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blocked, vec!["gate_hitl_required: human confirmation required"]);
+}
+
+/// SD-01 (2026-12-30): identity-layer refusals block with their own names and are
+/// never folded into `HitlRequired`; the call never reaches Tentacle and the ledger
+/// carries exactly one `blocked` row (no double record).
+#[tokio::test]
+async fn auth_failures_block_with_named_reasons_not_hitl_required() {
+    let cases = [
+        (
+            GateAuthFailureKind::Unauthenticated,
+            "gate_auth_failed: missing bearer credential",
+            "gate_auth_failed: ",
+        ),
+        (
+            GateAuthFailureKind::InsufficientScope,
+            "gate_insufficient_scope: requested scope is not held",
+            "gate_insufficient_scope: ",
+        ),
+    ];
+    for (kind, expected_reason, expected_prefix) in cases {
+        let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0,4.0]}"#);
+        let mut pipeline = wired(mock.clone()).await;
+        pipeline = pipeline.with_security_gate(Some(Arc::new(FixedGate(
+            GateVerdict::AuthFailure {
+                kind,
+                reason: expected_reason.trim_start_matches(expected_prefix).to_string(),
+            },
+        ))));
+
+        let err = pipeline.run(input()).await.unwrap_err();
+        assert!(err.contains("blocked by security gate: "), "err = {err}");
+        assert!(err.contains(expected_prefix), "err = {err}");
+        assert!(
+            !err.contains("gate_hitl_required"),
+            "an auth failure must not be reported as HITL: {err}"
+        );
+        assert!(mock.captured_trace_ids.all().is_empty(), "blocked call reached Tentacle");
+
+        let records = pipeline.ledger.records();
+        let blocked: Vec<_> = records
+            .iter()
+            .filter_map(|r| match r {
+                LedgerRecord::Blocked { reason, .. } => Some(reason.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(blocked, vec![expected_reason.to_string()]);
+        let exec_failed = records
+            .iter()
+            .filter(|r| matches!(r, LedgerRecord::ExecutionFailed { .. }))
+            .count();
+        assert_eq!(exec_failed, 0, "gate block must not also record ExecutionFailed");
+    }
+}
+
+/// An unavailable gate (5xx/timeout/timeout-like transport failure) blocks with
+/// `gate_unavailable`, stays fail-closed, and is not `HitlRequired`.
+#[tokio::test]
+async fn gate_unavailable_blocks_with_named_reason() {
+    let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0,4.0]}"#);
+    let mut pipeline = wired(mock.clone()).await;
+    pipeline = pipeline.with_security_gate(Some(Arc::new(FixedGate(
+        GateVerdict::GateUnavailable("security gate unreachable: operation timed out".into()),
+    ))));
+
+    let err = pipeline.run(input()).await.unwrap_err();
+    assert!(err.contains("blocked by security gate: "), "err = {err}");
+    assert!(err.contains("gate_unavailable: "), "err = {err}");
+    assert!(!err.contains("gate_hitl_required"), "err = {err}");
+    assert!(mock.captured_trace_ids.all().is_empty());
+
+    let records = pipeline.ledger.records();
+    let blocked: Vec<_> = records
+        .iter()
+        .filter_map(|r| match r {
+            LedgerRecord::Blocked { reason, .. } => Some(reason.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        blocked,
+        vec!["gate_unavailable: security gate unreachable: operation timed out"]
+    );
 }
 
 #[tokio::test]

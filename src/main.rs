@@ -1141,10 +1141,18 @@ let reflex = ReflexArc::with_default_rules(); let model_window_tokens = match co
                     std::env::var("ANAPHASE_SECURITY_GATE_URL").ok().as_deref(),
                 );
                 if let Some(u) = gate_url {
+                    /* SD-01 第 1 步（2026-12-30）：可选 Bearer 凭据只从环境变量读取，
+                     * 不新增配置字段、不打印、不进事件/账本。未设置或空白 ⇒ 不发头，
+                     * 旧 Tuck 忽略该头 ⇒ 向后兼容（B 变体迁移顺序）。 */
+                    let gate_token = std::env::var(
+                        anaphase::adapters::security_gate::GATE_TOKEN_ENV,
+                    )
+                    .ok();
                     pipeline = pipeline.with_security_gate(Some(std::sync::Arc::new(
-                        anaphase::adapters::security_gate::HttpSecurityGate::new(
+                        anaphase::adapters::security_gate::HttpSecurityGate::with_token(
                             &u,
                             anaphase::adapters::security_gate::DEFAULT_GATE_TIMEOUT,
+                            gate_token,
                         ),
                     )));
                 }
