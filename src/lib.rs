@@ -23,6 +23,7 @@ pub mod trace;
 pub mod session_events;
 pub mod health;
 pub mod governance;
+pub mod shutdown;
 #[cfg(test)]
 mod governance_tests;
 pub mod bind;

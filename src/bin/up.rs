@@ -31,6 +31,7 @@ use std::io::{IsTerminal, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 use anaphase::adapters::security_gate::{
     gate_url, HttpSecurityGate, DEFAULT_GATE_TIMEOUT, GATE_TOKEN_ENV,
@@ -42,6 +43,8 @@ use anaphase::security::{GateCheck, GateVerdict, SecurityGate};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 
 /// Max wait for a component to become ready (protocol default; Tentacle
 /// boots in <1s, Anaphase compiles-free binary in <2s on a warm target).
@@ -68,6 +71,13 @@ const CALLER_KEY_SCOPES: [&str; 2] = ["manifest:read", "execute"];
 const EPHEMERAL_CALLER_KEY_ID: &str = "anaphase-up";
 const ANAPHASE_CREDENTIAL_FILE: &str = "anaphase-caller-credential";
 const ANAPHASE_LAUNCHER_FILE: &str = "anaphase-launcher.sh";
+/// Orderly-shutdown poll cadence and force-kill grace for dependency children.
+const SHUTDOWN_POLL: Duration = Duration::from_millis(100);
+const DEPENDENCY_STOP_WAIT: Duration = Duration::from_secs(5);
+/// Signals captured by `up` (Unix numbers; 0 = none).
+const SIGINT_NUM: i32 = 2;
+const SIGTERM_NUM: i32 = 15;
+static SIGNAL_RECEIVED: AtomicI32 = AtomicI32::new(0);
 
 /// A missing component with a concrete build hint (G-5 prereq guide).
 struct Missing {
@@ -171,6 +181,254 @@ fn fail_closed(message: &str) -> ! {
     println!("  [✗] {message}");
     println!("      fail-closed：未宣称工具链就绪。");
     std::process::exit(2);
+}
+
+/// Install SIGTERM/SIGINT capture with a direct async-signal-safe handler
+/// (only stores the signal number in an AtomicI32; menu/hold loops poll it).
+#[cfg(unix)]
+extern "C" fn record_up_signal(sig: i32) {
+    SIGNAL_RECEIVED.store(sig, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_signal_capture() {
+    anaphase::shutdown::unblock_shutdown_signals();
+    extern "C" {
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    unsafe {
+        signal(SIGTERM_NUM, record_up_signal as *const () as usize);
+        signal(SIGINT_NUM, record_up_signal as *const () as usize);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signal_capture() {}
+
+fn signal_received() -> Option<&'static str> {
+    match SIGNAL_RECEIVED.load(Ordering::SeqCst) {
+        SIGTERM_NUM => Some("SIGTERM"),
+        SIGINT_NUM => Some("SIGINT"),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+fn send_signal_to(pid: i32, sig: i32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    unsafe { kill(pid, sig) == 0 }
+}
+
+#[cfg(not(unix))]
+fn send_signal_to(_pid: i32, _sig: i32) -> bool {
+    false
+}
+
+fn anaphase_wait_window() -> Duration {
+    let anaphase_grace = std::env::var(anaphase::shutdown::GRACE_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(anaphase::shutdown::DEFAULT_GRACE_SECS);
+    Duration::from_secs(anaphase_grace.saturating_add(5))
+}
+
+/// Stop one child with SIGTERM, poll until exit, and only SIGKILL after the
+/// finite wait. Returns false when force-kill was required.
+fn stop_child_gracefully(slot: &mut Option<Child>, name: &str, wait: Duration) -> bool {
+    let Some(child) = slot.as_mut() else {
+        println!("[shutdown] {name}: not running");
+        return true;
+    };
+    if let Ok(Some(status)) = child.try_wait() {
+        println!("[shutdown] {name} stopped (already exited: {status})");
+        *slot = None;
+        return true;
+    }
+    #[cfg(unix)]
+    let _ = send_signal_to(child.id() as i32, SIGTERM_NUM);
+    #[cfg(not(unix))]
+    let _ = child.kill();
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            println!("[shutdown] {name} stopped (graceful: {status})");
+            *slot = None;
+            return true;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(SHUTDOWN_POLL);
+    }
+    eprintln!(
+        "[shutdown] timeout: {name} did not exit within {}s — forcing SIGKILL",
+        wait.as_secs()
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    *slot = None;
+    false
+}
+
+/// Send SIGTERM to the main Anaphase daemon and wait for its own graceful
+/// drain (HTTP server drains in-flight requests/SSE within its grace window).
+/// Returns (exited_without_force, exit_code).
+fn stop_anaphase_gracefully(child: &mut Child, wait: Duration) -> (bool, Option<i32>) {
+    if let Ok(Some(status)) = child.try_wait() {
+        println!("[shutdown] Anaphase stopped (already exited: {status})");
+        return (true, status.code());
+    }
+    #[cfg(unix)]
+    let _ = send_signal_to(child.id() as i32, SIGTERM_NUM);
+    #[cfg(not(unix))]
+    let _ = child.kill();
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            match status.code() {
+                Some(0) => println!("[shutdown] Anaphase stopped (graceful: {status})"),
+                Some(code) if code == anaphase::shutdown::TIMEOUT_EXIT_CODE => {
+                    eprintln!("[shutdown] Anaphase drain timeout (exit code {}) — named timeout; stopping dependencies next", anaphase::shutdown::TIMEOUT_EXIT_CODE);
+                }
+                Some(code) => {
+                    eprintln!("[shutdown] Anaphase stopped (nonzero exit code {code}: {status}) — propagating exit code {code}");
+                }
+                None => {
+                    eprintln!("[shutdown] Anaphase stopped (terminated by signal: {status}) — propagating exit code {}", anaphase::shutdown::TIMEOUT_EXIT_CODE);
+                }
+            }
+            return (true, status.code());
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(SHUTDOWN_POLL);
+    }
+    eprintln!(
+        "[shutdown] timeout: Anaphase did not exit within {}s — forcing SIGKILL",
+        wait.as_secs()
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    (false, None)
+}
+
+#[cfg(unix)]
+fn process_group_alive(pgid: u32) -> bool {
+    send_signal_to(-(pgid as i32), 0)
+}
+
+/// Stop Cellrix WebUI (its own process group) and wait for its `--exec` stdio
+/// Anaphase child to exit after stdin closes; force-kill only on timeout.
+/// Returns `(clean, confirmed_stopped)`: `clean` is false when grace timed out
+/// or SIGKILL was needed (exit-code accounting); `confirmed_stopped` is true
+/// only after the whole process group is observed gone (gates artifact cleanup).
+fn stop_cellrix_group(slot: &mut Option<Child>, wait: Duration) -> (bool, bool) {
+    let Some(pgid) = slot.as_ref().map(|c| c.id()) else {
+        println!("[shutdown] Cellrix: not running");
+        return (true, true);
+    };
+    let mut one = slot.take();
+    let graceful = stop_child_gracefully(&mut one, "Cellrix", wait);
+    *slot = None;
+    #[cfg(unix)]
+    {
+        let deadline = Instant::now() + wait;
+        while process_group_alive(pgid) && Instant::now() < deadline {
+            std::thread::sleep(SHUTDOWN_POLL);
+        }
+        if process_group_alive(pgid) {
+            eprintln!("[shutdown] timeout: Cellrix descendants did not exit within {}s — forcing SIGKILL to group {pgid}", wait.as_secs());
+            let _ = send_signal_to(-(pgid as i32), 9);
+            let confirm_deadline = Instant::now() + Duration::from_secs(5);
+            while process_group_alive(pgid) && Instant::now() < confirm_deadline {
+                std::thread::sleep(SHUTDOWN_POLL);
+            }
+            if process_group_alive(pgid) {
+                eprintln!("[shutdown] error: Cellrix process group {pgid} still alive after SIGKILL — descendants NOT confirmed stopped");
+                return (false, false);
+            }
+            eprintln!("[shutdown] Cellrix process group {pgid} confirmed gone after SIGKILL");
+            return (false, true);
+        }
+    }
+    (graceful, true)
+}
+
+/// Anaphase's own exit code must be propagated: 0 stays success, 3 stays the
+/// named timeout, any other nonzero (e.g. drain server error 1) must not be
+/// flattened to 0. A signal death / forced kill maps to the named timeout 3.
+fn anaphase_exit_code(own_exit: bool, code: Option<i32>) -> i32 {
+    if !own_exit {
+        return anaphase::shutdown::TIMEOUT_EXIT_CODE;
+    }
+    match code {
+        Some(0) => 0,
+        Some(c) => c,
+        None => anaphase::shutdown::TIMEOUT_EXIT_CODE,
+    }
+}
+
+fn cleanup_caller_artifacts(state_dir: &Path) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for name in [ANAPHASE_CREDENTIAL_FILE, ANAPHASE_LAUNCHER_FILE] {
+        let path = state_dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    if failed.is_empty() {
+        println!("[shutdown] cleared caller credential and launcher");
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
+/// Ordered shutdown shared by signal, menu exit and EOF: Anaphase drains
+/// first, then Cellrix/Mind/FlowModus/Tuck/Tentacle, and only after every
+/// descendant is gone are the protected credential + launcher deleted.
+fn shutdown_stack(
+    signal: Option<&str>,
+    state_dir: &Path,
+    anaphase: &mut Child,
+    web: &mut Option<Child>,
+    mind: &mut Option<Child>,
+    flowmodus: &mut Option<Child>,
+    tuck: &mut Option<Child>,
+    tentacle: &mut Option<Child>,
+) -> i32 {
+    println!("[shutdown] begin signal={}", signal.unwrap_or("menu-exit"));
+    let (own_exit, code) = stop_anaphase_gracefully(anaphase, anaphase_wait_window());
+    let mut exit_code = anaphase_exit_code(own_exit, code);
+    let mut deps_ok = true;
+    let (cellrix_clean, cellrix_stopped) = stop_cellrix_group(web, DEPENDENCY_STOP_WAIT);
+    deps_ok &= cellrix_clean;
+    let all_stopped = cellrix_stopped;
+    deps_ok &= stop_child_gracefully(mind, "Mind", DEPENDENCY_STOP_WAIT);
+    deps_ok &= stop_child_gracefully(flowmodus, "FlowModus", DEPENDENCY_STOP_WAIT);
+    deps_ok &= stop_child_gracefully(tuck, "Tuck", DEPENDENCY_STOP_WAIT);
+    deps_ok &= stop_child_gracefully(tentacle, "Tentacle", DEPENDENCY_STOP_WAIT);
+    if !deps_ok && exit_code == 0 {
+        exit_code = 4;
+    }
+    if all_stopped {
+        if let Err(e) = cleanup_caller_artifacts(state_dir) {
+            eprintln!("[shutdown] cleanup_failed: {e}");
+            if exit_code == 0 {
+                exit_code = 5;
+            }
+        }
+        println!("[shutdown] all descendants stopped");
+    } else {
+        eprintln!("[shutdown] cleanup skipped: descendants not confirmed stopped");
+    }
+    exit_code
 }
 
 fn kill_child(slot: &mut Option<Child>) {
@@ -436,6 +694,7 @@ fn probe_tuck_gate(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    install_signal_capture();
     // -- welcome ----------------------------------------------------------
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
     println!("  Helix 后端引导 (up)");
@@ -640,7 +899,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //      dependency for the conscious loop).
     // Option<Child> keeps the handle alive until up exits (process-group
     // cleanup on Ctrl+C); liveness is probed, the handle itself is not read.
-    let mind: Option<Child> = if mind_bin.exists() {
+    let mut mind: Option<Child> = if mind_bin.exists() {
         if !mind_cfg.exists() {
             std::fs::create_dir_all(&mind_cfg_dir)?;
             write_minimal_mind_config(&mind_cfg, &mind_cfg_dir, mind_port, &workspace_root)?;
@@ -714,6 +973,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::remove_var("FLOWMODUS_CONTRACT_ENDPOINT");
     }
 
+    // 5d. B17 single source: hand Anaphase the same non-secret Tuck config
+    // path that Tuck itself was launched with (no secret, no copied default).
+    if tuck_ep.is_some() && tuck_cfg.exists()
+        && std::env::var("ANAPHASE_TUCK_CONFIG").map_or(true, |v| v.trim().is_empty())
+    {
+        let abs = std::fs::canonicalize(&tuck_cfg).unwrap_or_else(|_| tuck_cfg.clone());
+        std::env::set_var("ANAPHASE_TUCK_CONFIG", &abs);
+        println!("  [ok] Anaphase governance source (Tuck config): {}", abs.display());
+    }
+
     // 6. Start Anaphase with the endpoints injected via env.
     // Process-global like the Mind endpoint: the cockpit stdio agent and
     // every child inherit the Tentacle endpoint without per-command copies.
@@ -770,6 +1039,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         without_caller_key_env(&mut web_cmd);
+        #[cfg(unix)]
+        web_cmd.process_group(0);
         match web_cmd.spawn() {
             Ok(child) => { web = Some(child); match wait_for_port(web_port, "cellrix web") {
                 Ok(()) => println!("  [ok] WebUI 就绪: http://127.0.0.1:{web_port}（界面·半成品）"),
@@ -780,6 +1051,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else { println!("  [warn] cellrix-cli 未找到 → WebUI 跳过（cd Cellrix && cargo build -p cellrix-cli）"); }
 
     // 8. Interactive menu (G-6) when stdin is a terminal; otherwise hold.
+    // Both modes capture SIGTERM/SIGINT and share the ordered shutdown below.
     let tty = std::io::stdin().is_terminal();
     if tty {
         menu_loop(
@@ -793,20 +1065,91 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             anaphase::session_events::mode_wire_opt(anaphase_cfg.run_cycle.mode).unwrap_or("undeclared"),
         )?;
     } else {
-        println!("\n== stack up — Ctrl+C 退出（非交互模式）==");
+        println!("\n== stack up — Ctrl+C/SIGTERM 退出（非交互模式）==");
         wait_for_signal();
     }
 
-    // 9. Down: drop children in reverse order.
-    drop(anaphase);
-    if let Some(mut f) = flowmodus { let _ = f.kill(); }
-    if let Some(mut t) = tuck { let _ = t.kill(); }
-    if let Some(mut t) = web { let _ = t.kill(); }
-    if let Some(mut t) = tentacle {
-        let _ = t.kill();
-    }
+    // 9. Down: Anaphase drains first, then dependencies, then protected
+    // credential/launcher are removed only after all descendants stopped.
+    let signal = signal_received();
+    let code = shutdown_stack(
+        signal,
+        &state_dir,
+        &mut anaphase,
+        &mut web,
+        &mut mind,
+        &mut flowmodus,
+        &mut tuck,
+        &mut tentacle,
+    );
     println!("\n== stack down ==");
+    if code != 0 {
+        std::process::exit(code);
+    }
     Ok(())
+}
+
+/// Background stdin reader so the TTY menu can observe SIGTERM/SIGINT while
+/// blocked waiting for a choice (read_line itself is blocking).
+struct MenuInput {
+    rx: std::sync::mpsc::Receiver<Option<String>>,
+}
+
+impl MenuInput {
+    fn spawn() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let stdin = std::io::stdin();
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match stdin.read_line(&mut line) {
+                    Ok(0) | Err(_) => {
+                        let _ = tx.send(None);
+                        break;
+                    }
+                    Ok(_) => {
+                        if tx.send(Some(line.clone())).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        Self { rx }
+    }
+
+    /// `None` on signal or EOF; polls so signal capture is responsive.
+    fn next_line(&self) -> Option<String> {
+        loop {
+            if signal_received().is_some() {
+                return None;
+            }
+            match self.rx.recv_timeout(SHUTDOWN_POLL) {
+                Ok(Some(line)) => return Some(line),
+                Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            }
+        }
+    }
+}
+
+/// Run the interactive cockpit child while observing `up` shutdown signals.
+fn run_cockpit_interruptible(
+    cmd: &mut Command,
+) -> Result<Option<std::process::ExitStatus>, std::io::Error> {
+    let mut child = cmd.spawn()?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if signal_received().is_some() {
+            let mut slot = Some(child);
+            let _ = stop_child_gracefully(&mut slot, "cockpit", DEPENDENCY_STOP_WAIT);
+            return Ok(None);
+        }
+        std::thread::sleep(SHUTDOWN_POLL);
+    }
 }
 
 /// Interactive choice loop (G-6): after one command, the user only answers
@@ -821,7 +1164,11 @@ fn menu_loop(
     web_port: u16,
     mode: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let input = MenuInput::spawn();
     loop {
+        if signal_received().is_some() {
+            break;
+        }
         println!("\n──────────────────────────────────────────────");
         println!("  状态: Tentacle:{grpc_port}  Anaphase:{snapshot_port}  模式: {mode}  WebUI: http://127.0.0.1:{web_port}");
         println!("──────────────────────────────────────────────");
@@ -833,8 +1180,7 @@ fn menu_loop(
         print!("  选择: ");
         std::io::stdout().flush()?;
 
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line)?;
+        let Some(line) = input.next_line() else { break };
         match parse_choice(&line) {
             Some(Choice::Cockpit) => {
                 if cellrix_cli.exists() {
@@ -850,8 +1196,10 @@ fn menu_loop(
                         .arg(&exec)
                         .args(["--anaphase-endpoint", &format!("http://127.0.0.1:{snapshot_port}")]);
                     without_caller_key_env(&mut cockpit_cmd);
-                    let status = cockpit_cmd.status()?;
-                    println!("  驾驶舱已退出（{}）", status);
+                    match run_cockpit_interruptible(&mut cockpit_cmd)? {
+                        Some(status) => println!("  驾驶舱已退出（{}）", status),
+                        None => break,
+                    }
                 } else {
                     println!("  [warn] Cellrix 二进制未找到 → 跳过（构建后重试）");
                 }
@@ -1022,18 +1370,57 @@ fn wait_for_port(port: u16, what: &str) -> Result<(), Box<dyn std::error::Error>
     Err(format!("{what} not ready on :{port} within {READY_TIMEOUT:?}").into())
 }
 
-/// Block until SIGINT. Children spawned via `Command` live in the same
-/// foreground process group, so terminal Ctrl+C delivers SIGINT to the whole
-/// stack (tentacle/anaphase/cockpit) together — no explicit kill needed.
+/// Block until the signal capture thread records SIGINT or SIGTERM; the
+/// caller then runs the ordered graceful shutdown (never relies on group kill).
 fn wait_for_signal() {
-    loop {
-        std::thread::sleep(Duration::from_secs(3600));
+    while signal_received().is_none() {
+        std::thread::sleep(SHUTDOWN_POLL);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_stack_returns_anaphase_nonzero_exit_code() {
+        let state_dir = std::env::temp_dir().join(format!("up-test-exitcode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state_dir);
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 1"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let mut web: Option<Child> = None;
+        let mut mind: Option<Child> = None;
+        let mut flowmodus: Option<Child> = None;
+        let mut tuck: Option<Child> = None;
+        let mut tentacle: Option<Child> = None;
+        let code = shutdown_stack(
+            Some("TEST"),
+            &state_dir,
+            &mut child,
+            &mut web,
+            &mut mind,
+            &mut flowmodus,
+            &mut tuck,
+            &mut tentacle,
+        );
+        assert_eq!(code, 1, "Anaphase exit code 1 must be propagated, not flattened to 0");
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn anaphase_exit_code_propagates_nonzero() {
+        assert_eq!(anaphase_exit_code(true, Some(0)), 0);
+        assert_eq!(anaphase_exit_code(true, Some(3)), 3);
+        assert_eq!(anaphase_exit_code(true, Some(1)), 1);
+        assert_eq!(anaphase_exit_code(true, Some(2)), 2);
+        assert_eq!(anaphase_exit_code(true, None), 3);
+        assert_eq!(anaphase_exit_code(false, Some(0)), 3);
+        assert_eq!(anaphase_exit_code(false, None), 3);
+    }
 
     #[test]
     fn parse_choice_default_is_cockpit() {

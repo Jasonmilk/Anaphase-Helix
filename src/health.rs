@@ -100,8 +100,27 @@ fn check_endpoint(name: &str, configured: Option<&String>) -> Value {
     }
 }
 
-/// Run every self-check over the config. Pure (no side effects beyond TCP
-/// probes), deterministic for a given config + network state.
+/// Tuck is not judged by an open TCP port: the check asks whether the gate
+/// capability answers as a Tuck gate (same probe as `gate_ok` / governance).
+fn check_tuck_gate(cfg: &AnaphaseConfig) -> Value {
+    match cfg.tuck_endpoint.as_ref().filter(|s| !s.trim().is_empty()) {
+        Some(ep) => match crate::governance::gate_available(cfg) {
+            Ok(()) => json!({
+                "name": "tuck", "configured": true, "ok": true,
+                "detail": format!("gate capability verified ({ep})")
+            }),
+            Err(e) => json!({
+                "name": "tuck", "configured": true, "ok": false, "detail": e
+            }),
+        },
+        None => json!({
+            "name": "tuck", "configured": false, "ok": true, "detail": "not configured"
+        }),
+    }
+}
+
+/// Run every self-check over the config. Pure (no side effects beyond TCP and
+/// gate capability probes), deterministic for a given config + network state.
 pub fn checks(cfg: &AnaphaseConfig) -> Value {
     let mut checks = vec![
         check_path("trace", cfg.reasoning_trace_path.as_ref()),
@@ -109,7 +128,7 @@ pub fn checks(cfg: &AnaphaseConfig) -> Value {
         check_path("session_notes", cfg.session_notes_path.as_ref()),
         check_endpoint("tentacle", cfg.tentacle_endpoint.as_ref()),
         check_endpoint("mind", cfg.mind_endpoint.as_ref()),
-        check_endpoint("tuck", cfg.tuck_endpoint.as_ref()),
+        check_tuck_gate(cfg),
         check_endpoint("cellrix", cfg.cellrix_endpoint.as_ref()),
         check_endpoint("reasoning", cfg.reasoning_endpoint.as_ref()),
     ];
@@ -149,8 +168,9 @@ pub fn checks(cfg: &AnaphaseConfig) -> Value {
 }
 
 /// Fail-closed gate: when Tuck is configured (audit/LLM gateway), the
-/// engine refuses to reason while Tuck is unreachable — Tuck down = Helix
-/// stops thinking (SPOF explicitly accepted, 网关可用性换审计完整性).
+/// engine refuses to reason while Tuck's gate capability is unavailable — a
+/// bare open TCP port or non-gate HTTP service does not pass. Tuck down =
+/// Helix stops thinking (SPOF explicitly accepted, 网关可用性换审计完整性).
 /// Unconfigured → pass (按需驱动: nothing to gate).
 ///
 /// **This is a deliberate policy, not an oversight.** Round 29 read the
@@ -160,8 +180,9 @@ pub fn checks(cfg: &AnaphaseConfig) -> Value {
 /// supplies that, and this function is left alone because whether an ungoverned
 /// engine should refuse to start is a policy question, not a reporting one.
 pub fn gate_ok(cfg: &AnaphaseConfig) -> Result<(), String> {
-    match cfg.tuck_endpoint.as_ref().filter(|s| !s.is_empty()) {
-        Some(ep) => tcp_reachable(ep).map_err(|e| format!("tuck unreachable ({ep}): {e}")),
+    match cfg.tuck_endpoint.as_ref().filter(|s| !s.trim().is_empty()) {
+        Some(ep) => crate::governance::gate_available(cfg)
+            .map_err(|e| format!("tuck gate unavailable ({ep}): {e}")),
         None => Ok(()),
     }
 }
@@ -236,17 +257,46 @@ mod tests {
     static PORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    fn gate_configured_reachable_passes() {
+    fn gate_configured_capability_route_passes() {
+        use std::io::{Read, Write};
         let _guard = PORT_LOCK.lock().unwrap();
         // Fixed test port (37901): a random :0 port is not isolated across
         // concurrent test binaries — a freed port can be re-bound by a
         // parallel listener, flipping refused->reachable and flaking.
         let listener = TcpListener::bind("127.0.0.1:37901").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(
+                b"HTTP/1.1 405 Method Not Allowed\r\nallow: POST\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+        });
         let mut c = base();
         c.tuck_endpoint = Some(format!("http://127.0.0.1:{port}"));
         let g = gate_ok(&c);
-        reachable_or_unmeasurable(g.is_ok(), &format!("{g:?}"));
+        let _ = handle.join();
+        assert!(g.is_ok(), "gate route 405 Allow: POST must pass: {g:?}");
+    }
+
+    // guards: gate-probe-not-tcp
+    #[test]
+    fn bare_tcp_listener_is_not_a_gate() {
+        let _guard = PORT_LOCK.lock().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:37903").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        });
+        let mut c = base();
+        c.tuck_endpoint = Some(format!("http://127.0.0.1:{port}"));
+        let g = gate_ok(&c);
+        let _ = handle.join();
+        assert!(g.is_err(), "bare TCP port must not satisfy gate_ok: {g:?}");
     }
 
     #[test]

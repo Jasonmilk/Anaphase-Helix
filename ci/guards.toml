@@ -45,41 +45,60 @@ id     = "hitl-error-blocks"
 test   = "pc1_a_low_risk_tool_is_not_consulted_and_a_high_risk_one_is"
 kind   = "lib"
 file   = "src/run_cycle/safety_gate.rs"
-from   = "            warn!(\"[SafetyGate] HITL unavailable for {tool:?}, blocked (fail-closed) (hitl-unavailable: no channel could answer)\");\n            return ToolGateOutcome::Refused(TransitionCondition::Failure);"
-to     = "            warn!(\"[SafetyGate] HITL unavailable for {tool:?}: ALLOWING (fail-open) (hitl-unavailable)\");\n            return ToolGateOutcome::Cleared;"
+from   = "            warn!(\"[SafetyGate] HITL unavailable for {tool:?}, blocked (fail-closed) (hitl-unavailable: no channel could answer)\");\n            return GateAdmission { cleared: false, high_risk, hitl_outcome: crate::hitl::ApprovalOutcome::Unavailable, audit: None, refusal_reason: Some(\"hitl_unavailable: no channel could answer\".to_string()) };"
+to     = "            warn!(\"[SafetyGate] HITL unavailable for {tool:?}: ALLOWING (fail-open) (hitl-unavailable)\");\n            return GateAdmission { cleared: true, high_risk, hitl_outcome: crate::hitl::ApprovalOutcome::AllowedOnce, audit: Some(Ok(true)), refusal_reason: None };"
 k_id   = "K-033"
 # 2026-10-27（K-131）：旧 `to` 用了早已不存在的 `{e}`（当时是 `Err(e)` 分支）⇒ 变异体根本编不过，
 # 而 `from` 也已漂成 0 次。现在：注入体必须**能编过**（否则测的是编译错误、不是行为），
 # 且方向必须反（fail-closed ⇒ Cleared/fail-open），否则测的是「改了没坏」而不是「判据会叫」。
 
-[[guard]]
-id     = "governed-is-dead"
-test   = "governed_is_dead_code_until_a_precondition_gains_a_source"
-kind   = "lib"
-file   = "src/governance.rs"
-from   = "    &[\"tuck_audit_path\"]"
-to     = "    &[]"
-k_id   = "B17"
-
+# 2026-12-31（B17 返修）：`governed-is-dead` 与 `undefined-names-stay-loud` 退役——
+# 两条前提现在都有真实来源，旧“无来源/幽灵名”断言随之删除；由下面四条真实能力/状态守卫
+# 接管：状态机不得忽略 unknown、probes=false 不得探测或宣称 governed、认证/审计失败不得
+# 被当成满足、gate_ok 不得用裸 TCP 端口冒充 Tuck 能力。
 [[guard]]
 id     = "governance-states"
-test   = "preconditions_that_are_not_readable_here_do_not_let_the_engine_claim_governed"
+test   = "probes_false_never_governed_and_real_probe_reaches_governed"
 kind   = "lib"
 file   = "src/governance.rs"
-from   = "    } else if !unlocated.is_empty() || !undefined.is_empty() {"
+from   = "    } else if !unknown.is_empty() {"
 to     = "    } else if false {"
 k_id   = "B17"
 
-# The ghost pin. A name B17 lists that this repository cannot define is reported in
-# its own field and excluded from the total; the mutation simulates someone finally
-# resolving it, which must force the re-derivation K-040 asked for.
 [[guard]]
-id     = "undefined-names-stay-loud"
-test   = "b17s_undefined_precondition_is_still_unresolved"
+id     = "probes-false-never-governed"
+test   = "probes_false_never_governed_and_real_probe_reaches_governed"
 kind   = "lib"
 file   = "src/governance.rs"
-from   = "    &[\"anaphase_endpoint\"]"
-to     = "    &[]"
+from   = "            if !probes {"
+to     = "            if false {"
+k_id   = "B17"
+
+[[guard]]
+id     = "audit-growth-required"
+test   = "port_open_but_audit_cannot_persist_is_ungoverned_not_governed"
+kind   = "lib"
+file   = "src/governance.rs"
+from   = "                                        if audit_grew(before, after) {"
+to     = "                                        if true {"
+k_id   = "B17"
+
+[[guard]]
+id     = "auth-failure-blocks"
+test   = "auth_failure_and_gate_unavailable_are_ungoverned_not_governed"
+kind   = "lib"
+file   = "src/governance.rs"
+from   = "                                    Ok(GateVerdict::AuthFailure { kind, reason }) => {\n                                        unmet.push(\"tuck_endpoint\");"
+to     = "                                    Ok(GateVerdict::AuthFailure { kind, reason }) => {\n                                        let _ = (&kind, &reason);"
+k_id   = "B17"
+
+[[guard]]
+id     = "gate-probe-not-tcp"
+test   = "bare_tcp_listener_is_not_a_gate"
+kind   = "lib"
+file   = "src/health.rs"
+from   = "        Some(ep) => crate::governance::gate_available(cfg)\n            .map_err(|e| format!(\"tuck gate unavailable ({ep}): {e}\")),"
+to     = "        Some(ep) => tcp_reachable(ep)\n            .map_err(|e| format!(\"tuck gate unavailable ({ep}): {e}\")),"
 k_id   = "B17"
 
 [[guard]]
@@ -97,8 +116,8 @@ id     = "config-fields-classified"
 test   = "every_option_config_field_is_classified"
 kind   = "lib"
 file   = "src/governance_tests.rs"
-from   = "        \"bind_state_path\", \"events_log_path\", \"gene_lock_path\", \"reasoning_trace_path\","
-to     = "        \"events_log_path\", \"gene_lock_path\", \"reasoning_trace_path\","
+from   = "        \"bind_state_path\",\n        \"events_log_path\","
+to     = "        \"events_log_path\","
 k_id   = "B17"
 
 # H5's ruling, in the form CI-7 can verify: revert the branch and the guard must go red.

@@ -323,6 +323,20 @@ fn flowmodus_handler(llm_url: String) -> impl Fn(&HttpReq) -> (u16, String) + Se
     }
 }
 
+fn gate_decision_requests(requests: &Arc<Mutex<Vec<HttpReq>>>) -> Vec<HttpReq> {
+    requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.method == "POST" && r.path == "/v1/security/gate")
+        .cloned()
+        .collect()
+}
+
+fn gate_decision_count(requests: &Arc<Mutex<Vec<HttpReq>>>) -> usize {
+    gate_decision_requests(requests).len()
+}
+
 #[derive(Clone, Debug)]
 enum GateMode {
     Pass,
@@ -334,7 +348,12 @@ enum GateMode {
 struct GateState { mode: Arc<Mutex<GateMode>> }
 
 fn tuck_handler(state: GateState) -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
-    move |_req| {
+    move |req| {
+        // Read-only route capability probe (`gate_ok`/health) must not consume
+        // the decision mode; only POST /v1/security/gate carries the mode.
+        if req.method == "GET" && req.path == "/v1/security/gate" {
+            return (200, json!({"decision":"pass","reason":"mock route probe"}).to_string());
+        }
         let mode = state.mode.lock().unwrap().clone();
         match mode {
             GateMode::Pass => (200, json!({"decision":"pass","reason":"mock gate pass"}).to_string()),
@@ -688,7 +707,7 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
     assert!(llm_requests.lock().unwrap().iter().any(|r| r.body.contains("[source discipline — no silent guessing]")));
 
     // external control-chain observations
-    let gate_reqs = gate_requests.lock().unwrap().clone();
+    let gate_reqs = gate_decision_requests(&gate_requests);
     assert_eq!(gate_reqs.len(), 1);
     let g = gate_reqs[0].json();
     assert_eq!(gate_reqs[0].path, "/v1/security/gate");
@@ -743,26 +762,26 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
     *gate_state.mode.lock().unwrap() = GateMode::Pass;
     for (mode, prefix) in [(AuditMode::Reject, "blocked: audit_rejected"), (AuditMode::Http500, "blocked: audit_unavailable: safety audit returned HTTP 500")] {
         *audit_state.mode.lock().unwrap() = mode;
-        let gate_before = gate_requests.lock().unwrap().len();
+        let gate_before = gate_decision_count(&gate_requests);
         let tentacle_before = captured_traces.all().len();
         let (status, body) = post_chat(&client, &base, json!({"message": "audit failure case"})).await;
         assert_eq!(status, 200, "body={body}");
         assert_eq!(body["done"], false);
         assert!(body["reason"].as_str().unwrap().starts_with(prefix), "body={body}");
-        assert_eq!(gate_requests.lock().unwrap().len(), gate_before, "audit block must happen before Tuck check");
+        assert_eq!(gate_decision_count(&gate_requests), gate_before, "audit block must happen before Tuck check");
         assert_eq!(captured_traces.all().len(), tentacle_before);
     }
 
     // --- HITL unavailable (default approver): high-risk blocked, no gate/Tentacle ---
     *audit_state.mode.lock().unwrap() = AuditMode::Allow;
     *llm_state.mode.lock().unwrap() = LlmMode::SuccessHighRisk;
-    let gate_before = gate_requests.lock().unwrap().len();
+    let gate_before = gate_decision_count(&gate_requests);
     let tentacle_before = captured_traces.all().len();
     let (status, body) = post_chat(&client, &base, json!({"message": "please remove things"})).await;
     assert_eq!(status, 200, "body={body}");
     assert_eq!(body["done"], false);
     assert!(body["reason"].as_str().unwrap().starts_with("blocked: hitl_unavailable:"), "body={body}");
-    assert_eq!(gate_requests.lock().unwrap().len(), gate_before);
+    assert_eq!(gate_decision_count(&gate_requests), gate_before);
     assert_eq!(captured_traces.all().len(), tentacle_before);
 
     // --- A→B→A no-progress early stop (bounded, no 4th model call) ---
@@ -882,7 +901,7 @@ async fn http_chat_rejects_unresolvable_parent_job_ids_and_continues_kernel_peri
         (
             event_file_count(dir),
             llm_requests.lock().unwrap().len(),
-            gate_requests.lock().unwrap().len(),
+            gate_decision_count(&gate_requests),
             captured_traces.all().len(),
             audit_requests.lock().unwrap().len(),
             flowmodus_requests.lock().unwrap().len(),
@@ -1281,7 +1300,7 @@ async fn http_chat_parent_unreadable_is_named_409_with_zero_side_effects() {
     let snapshot = || (
         event_file_count(&events_dir),
         services.llm_requests.lock().unwrap().len(),
-        services.gate_requests.lock().unwrap().len(),
+        gate_decision_count(&services.gate_requests),
         services.audit_requests.lock().unwrap().len(),
         services.flowmodus_requests.lock().unwrap().len(),
         services.tentacle_probe.manifest_calls(),
@@ -1359,7 +1378,7 @@ async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
             BTreeMap::from([("identity".to_string(), "synthetic-caller".to_string())]),
         ).with_control(control);
         let before = captured_traces.all().len();
-        let gate_before = gate_requests.lock().unwrap().len();
+        let gate_before = gate_decision_count(&gate_requests);
         let report = runtime.run_task(TaskRequest { input: format!("remove case {i}") }).await.unwrap();
         let rows = read_journal_rows(&report.journal_path);
         let safety = rows.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("safety_checked"))).expect("safety row");
@@ -1369,14 +1388,14 @@ async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
             None => {
                 assert_eq!(report.status, JobStatus::Completed, "report={report:?}");
                 assert_eq!(captured_traces.all().len(), before + 1, "approved high-risk reaches Tentacle once");
-                assert_eq!(gate_requests.lock().unwrap().len(), gate_before + 1);
+                assert_eq!(gate_decision_count(&gate_requests), gate_before + 1);
                 assert_eq!(safety["data"]["kernel"]["event"]["cleared"], true);
             }
             Some(prefix) => {
                 assert_eq!(report.status, JobStatus::Failed);
                 assert!(report.failure_reason.as_deref().unwrap_or("").starts_with(prefix), "report={report:?}");
                 assert_eq!(captured_traces.all().len(), before, "blocked high-risk never reaches Tentacle");
-                assert_eq!(gate_requests.lock().unwrap().len(), gate_before, "HITL block stops before Tuck check");
+                assert_eq!(gate_decision_count(&gate_requests), gate_before, "HITL block stops before Tuck check");
                 assert_eq!(safety["data"]["kernel"]["event"]["cleared"], false);
                 assert!(safety["data"]["kernel"]["event"]["audit_outcome"].is_null());
             }

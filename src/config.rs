@@ -97,6 +97,9 @@ pub struct AnaphaseConfig {
     pub mind_endpoint: Option<String>,
     pub tentacle_endpoint: Option<String>,
     pub tuck_endpoint: Option<String>,
+    /// Path to the Tuck config TOML that is the single source for Tuck's
+    /// `audit_path` (non-secret pointer; B17 governance reads it directly).
+    pub tuck_config_path: Option<String>,
     pub cellrix_endpoint: Option<String>,
     /// Enable HTTP CAP server for remote debugging
     pub cap_http_enabled: bool,
@@ -399,6 +402,7 @@ impl Default for AnaphaseConfig {
             mind_endpoint: None,
             tentacle_endpoint: None,
             tuck_endpoint: None,
+            tuck_config_path: None,
             bind_state_path: None,
             cellrix_endpoint: None,
             cap_http_enabled: false,
@@ -493,6 +497,7 @@ fn apply_env_overrides(mut config: Config) -> Config {
     take(&mut cfg.reasoning_endpoint, "ANAPHASE_REASONING_ENDPOINT");
     take(&mut cfg.mind_endpoint, "ANAPHASE_MIND_ENDPOINT");
     take(&mut cfg.tuck_endpoint, "ANAPHASE_TUCK_ENDPOINT");
+    take(&mut cfg.tuck_config_path, "ANAPHASE_TUCK_CONFIG");
     take(&mut cfg.cellrix_endpoint, "ANAPHASE_CELLRIX_ENDPOINT");
     // The white-box trail (ADR-0023 ProveTrack timeline). Without it every
     // period produces no event stream, so the panel's trajectory has nothing to
@@ -524,6 +529,7 @@ mod tests {
                 mind_endpoint: None,
                     tentacle_endpoint: None,
                 tuck_endpoint: None,
+                tuck_config_path: None,
                 bind_state_path: None,
                 cellrix_endpoint: None,
                 cap_http_enabled: true,

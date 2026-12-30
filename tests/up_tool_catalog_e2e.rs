@@ -568,7 +568,7 @@ impl UpRun {
                 panic!("up exited before ready: {status:?}\n{logs}");
             }
             if Instant::now() >= deadline {
-                kill_process_group(self.child.id());
+                kill_tree_and_group(self.child.id());
                 let _ = self.child.wait();
                 panic!("up did not become ready in {timeout:?}\n{}", self.logs());
             }
@@ -583,7 +583,7 @@ impl UpRun {
                 return (status.code(), self.logs());
             }
             if Instant::now() >= deadline {
-                kill_process_group(self.child.id());
+                kill_tree_and_group(self.child.id());
                 let _ = self.child.wait();
                 return (
                     None,
@@ -595,7 +595,7 @@ impl UpRun {
     }
 
     fn kill(&mut self) {
-        kill_process_group(self.child.id());
+        kill_tree_and_group(self.child.id());
         let _ = self.child.wait();
     }
 }
@@ -603,7 +603,7 @@ impl UpRun {
 impl Drop for UpRun {
     fn drop(&mut self) {
         if let Ok(None) = self.child.try_wait() {
-            kill_process_group(self.child.id());
+            kill_tree_and_group(self.child.id());
             let _ = self.child.wait();
         }
     }
@@ -613,6 +613,59 @@ fn kill_process_group(pid: u32) {
     let _ = Command::new("kill")
         .args(["-KILL", "--", &format!("-{pid}")])
         .status();
+}
+
+/// Kill up's process group plus separately grouped WebUI descendants (known
+/// from the process tree before up exits). Test clean-up only; never a success path.
+fn kill_tree_and_group(pid: u32) {
+    for child in descendants_of(pid) {
+        let _ = Command::new("kill").args(["-KILL", &child.to_string()]).status();
+    }
+    kill_process_group(pid);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_up_env(
+    cmd: &mut Command,
+    state_dir: &Path,
+    config: &Path,
+    tentacle_bin: &Path,
+    fixtures_dir: &Path,
+    tuck_bin: &Path,
+    tuck_config: &Path,
+    audit_url: &str,
+    gate_token: &str,
+    caller_key: Option<&str>,
+    extra_envs: &[(&str, &str)],
+) {
+    cmd.current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("ANAPHASE_TENTACLE_CALLER_KEY")
+        .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
+        .env_remove("ANAPHASE_SECURITY_GATE_URL")
+        .env_remove("ANAPHASE_MIND_ENDPOINT")
+        .env_remove("ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT")
+        .env_remove("FLOWMODUS_CONTRACT_ENDPOINT")
+        .env_remove("HELIX_MIND_CONFIG")
+        .env_remove("ANAPHASE_TUCK_CONFIG")
+        .env("ANAPHASE_CONFIG", config)
+        .env("ANAPHASE_RUNTIME", "foundation")
+        .env("ANAPHASE_SAFETY_AUDIT_URL", audit_url)
+        .env("ANAPHASE_SECURITY_GATE_TOKEN", gate_token)
+        .env("HELIX_UP_STATE_DIR", state_dir)
+        .env("HELIX_TENTACLE", tentacle_bin)
+        .env("HELIX_FIXTURES_DIR", fixtures_dir)
+        .env("HELIX_TUCK", tuck_bin)
+        .env("HELIX_TUCK_CONFIG", tuck_config)
+        .env("HELIX_MIND_BIN", "/nonexistent/helix-mind-up-e2e")
+        .env("HELIX_CHAIN_FILE", "/nonexistent/chain.json")
+        .env("WEB_PORT", free_port().to_string());
+    if let Some(key) = caller_key {
+        cmd.env("ANAPHASE_TENTACLE_CALLER_KEY", key);
+    }
+    for (k, v) in extra_envs {
+        cmd.env(k, v);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -634,36 +687,13 @@ fn spawn_up(
     let out = std::fs::File::create(&out_path).unwrap();
     let err = std::fs::File::create(&err_path).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_up"));
-    cmd.current_dir(env!("CARGO_MANIFEST_DIR"))
-        .stdin(Stdio::null())
+    apply_up_env(
+        &mut cmd, state_dir, config, tentacle_bin, fixtures_dir, tuck_bin, tuck_config,
+        audit_url, gate_token, caller_key, extra_envs,
+    );
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(out))
-        .stderr(Stdio::from(err))
-        .env_remove("ANAPHASE_RUNTIME")
-        .env_remove("ANAPHASE_TENTACLE_CALLER_KEY")
-        .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
-        .env_remove("ANAPHASE_SECURITY_GATE_URL")
-        .env_remove("ANAPHASE_MIND_ENDPOINT")
-        .env_remove("ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT")
-        .env_remove("FLOWMODUS_CONTRACT_ENDPOINT")
-        .env_remove("HELIX_MIND_CONFIG")
-        .env("ANAPHASE_CONFIG", config)
-        .env("ANAPHASE_RUNTIME", "foundation")
-        .env("ANAPHASE_SAFETY_AUDIT_URL", audit_url)
-        .env("ANAPHASE_SECURITY_GATE_TOKEN", gate_token)
-        .env("HELIX_UP_STATE_DIR", state_dir)
-        .env("HELIX_TENTACLE", tentacle_bin)
-        .env("HELIX_FIXTURES_DIR", fixtures_dir)
-        .env("HELIX_TUCK", tuck_bin)
-        .env("HELIX_TUCK_CONFIG", tuck_config)
-        .env("HELIX_MIND_BIN", "/nonexistent/helix-mind-up-e2e")
-        .env("HELIX_CHAIN_FILE", "/nonexistent/chain.json")
-        .env("WEB_PORT", free_port().to_string());
-    if let Some(key) = caller_key {
-        cmd.env("ANAPHASE_TENTACLE_CALLER_KEY", key);
-    }
-    for (k, v) in extra_envs {
-        cmd.env(k, v);
-    }
+        .stderr(Stdio::from(err));
     cmd.process_group(0);
     let child = cmd.spawn().unwrap();
     UpRun {
@@ -2011,17 +2041,14 @@ async fn run_real_mind_env_and_memory_scenario(key_via_file: bool) {
         !web_body.contains("UNREACHABLE"),
         "Cellrix WebUI live Anaphase unreachable: {web_body}"
     );
-    let ps_out = Command::new("ps")
-        .args(["-axo", "pid=,pgid=,command="])
-        .output()
-        .unwrap();
-    let up_pid = up.child.id().to_string();
-    let stdio_anaphase = String::from_utf8_lossy(&ps_out.stdout).lines().any(|line| {
-        let cols: Vec<&str> = line.split_whitespace().collect();
-        cols.len() >= 3
-            && cols[1] == up_pid
-            && line.contains("target/debug/anaphase")
-            && line.contains("--mode stdio")
+    // Cellrix WebUI runs in its own process group so shutdown can stop it and
+    // its stdio Anaphase child together; identify the live child by descent
+    // from up rather than by inheriting up's process group.
+    let live_descendants = descendants_of(up.child.id());
+    let stdio_anaphase = parse_ppid_table().into_iter().any(|(pid, _, cmd)| {
+        live_descendants.contains(&pid)
+            && cmd.contains("target/debug/anaphase")
+            && cmd.contains("--mode stdio")
     });
     assert!(
         stdio_anaphase,
@@ -2075,4 +2102,630 @@ async fn run_real_mind_env_and_memory_scenario(key_via_file: bool) {
     wait_port_closed(mind_port, "real mind").await;
     wait_port_closed(tuck_port, "tuck").await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// default-switch-3c: real-process SIGTERM/SIGINT graceful shutdown + B17
+// governance reachable through `up`'s Tuck config source.
+// ===========================================================================
+
+struct RealUpFixture {
+    dir: PathBuf,
+    state_dir: PathBuf,
+    anaphase_port: u16,
+    tentacle_port: u16,
+    tuck_port: u16,
+    web_port: u16,
+    config: PathBuf,
+    tuck_config: PathBuf,
+    tentacle_bin: PathBuf,
+    tuck_bin: PathBuf,
+    fixtures_dir: PathBuf,
+    gate_token: String,
+    audit_url: String,
+}
+
+async fn prepare_real_up(name: &str, llm_url: &str) -> RealUpFixture {
+    let dir = temp_dir(name);
+    let state_dir = dir.join("state");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let tentacle_bin = real_binary("TENTACLE_BIN", "helix-tentacle/target/debug/tentacle");
+    let tuck_bin = real_binary("TUCK_BIN", "Tuck/target/debug/tuck");
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent().unwrap().join("helix-tentacle/fixtures");
+    assert!(tentacle_bin.exists(), "missing real tentacle binary: {}", tentacle_bin.display());
+    assert!(tuck_bin.exists(), "missing real tuck binary: {}", tuck_bin.display());
+    let gate_secret = format!("synthetic-{}", uuid::Uuid::new_v4());
+    let gate_token = format!("anaphase-e2e.{gate_secret}");
+    let tentacle_port = free_port();
+    let tuck_port = free_port();
+    let anaphase_port = free_port();
+    let web_port = free_port();
+    let (mind_url, _queries) = spawn_mock_mind().await;
+    let (flowmodus_url, _fm) = spawn_http(flowmodus_handler(llm_url.to_string())).await;
+    let (audit_url, _audit) = spawn_http(audit_handler()).await;
+    let config = write_config(
+        &dir, anaphase_port, &events_dir, &mind_url,
+        &format!("http://127.0.0.1:{tentacle_port}"), llm_url, &flowmodus_url,
+        &format!("http://127.0.0.1:{tuck_port}"),
+    );
+    let tuck_config = write_tuck_config(&dir, tuck_port, &gate_secret);
+    RealUpFixture {
+        dir, state_dir, anaphase_port, tentacle_port, tuck_port, web_port,
+        config, tuck_config, tentacle_bin, tuck_bin, fixtures_dir, gate_token,
+        audit_url,
+    }
+}
+
+impl RealUpFixture {
+    fn spawn(&self, extra: &[(&str, &str)]) -> UpRun {
+        let web = self.web_port.to_string();
+        let mut envs = vec![("WEB_PORT", web.as_str())];
+        envs.extend_from_slice(extra);
+        spawn_up(
+            &self.dir, &self.state_dir, &self.config, &self.tentacle_bin,
+            &self.fixtures_dir, &self.tuck_bin, &self.tuck_config, &self.audit_url,
+            &self.gate_token, None, &envs,
+        )
+    }
+
+    fn credential(&self) -> PathBuf { self.state_dir.join("anaphase-caller-credential") }
+    fn launcher(&self) -> PathBuf { self.state_dir.join("anaphase-launcher.sh") }
+    fn ports(&self) -> [u16; 4] { [self.anaphase_port, self.tentacle_port, self.tuck_port, self.web_port] }
+}
+
+fn parse_ppid_table() -> Vec<(u32, u32, String)> {
+    let out = Command::new("ps").args(["-axo", "pid=,ppid=,command="]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
+        // ps pads columns with runs of spaces; split_whitespace (not splitn on
+        // whitespace) is required or every ppid field parses as empty.
+        let mut parts = line.split_whitespace();
+        let pid = parts.next()?.parse().ok()?;
+        let ppid = parts.next()?.parse().ok()?;
+        let cmd = parts.collect::<Vec<_>>().join(" ");
+        Some((pid, ppid, cmd))
+    }).collect()
+}
+
+fn descendants_of(root: u32) -> Vec<u32> {
+    let table = parse_ppid_table();
+    let mut found = std::collections::BTreeSet::new();
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for (pid, ppid, _) in &table {
+            if *ppid == parent && found.insert(*pid) {
+                frontier.push(*pid);
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+fn pid_alive(pid: u32) -> bool {
+    Command::new("kill").args(["-0", &pid.to_string()])
+        .stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+}
+
+fn listening_pids(port: u16) -> Vec<u32> {
+    let out = Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
+        .output().ok();
+    let Some(out) = out else { return Vec::new() };
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+}
+
+async fn wait_all_dead(pids: &[u32], what: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let alive: Vec<u32> = pids.iter().copied().filter(|p| pid_alive(*p)).collect();
+        if alive.is_empty() { return; }
+        if Instant::now() >= deadline {
+            panic!("{what}: processes still alive after {timeout:?}: {alive:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn assert_no_cmdline_contains(needle: &str) {
+    let survivors: Vec<(u32, String)> = parse_ppid_table().into_iter()
+        .filter(|(pid, _, cmd)| *pid != std::process::id() && cmd.contains(needle))
+        .map(|(pid, _, cmd)| (pid, cmd)).collect();
+    assert!(survivors.is_empty(), "leftover process(es) mentioning {needle}: {survivors:?}");
+}
+
+fn assert_log_order(logs: &str, needles: &[&str]) {
+    let mut at = 0usize;
+    for needle in needles {
+        let Some(rel) = logs[at..].find(needle) else {
+            panic!("missing or out-of-order log {needle:?}\n--- logs ---\n{logs}");
+        };
+        at += rel + needle.len();
+    }
+}
+
+async fn assert_governed_health(port: u16) {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let health: Value = client.get(format!("http://127.0.0.1:{port}/v1/health"))
+        .send().await.unwrap().json().await.unwrap();
+    println!("3c health port={port} json={health}");
+    let gov = &health["governance"];
+    assert_eq!(gov["state"], "governed", "health={health}");
+    assert_eq!(gov["preconditions_total"], 2, "health={health}");
+    let readable: Vec<&str> = gov["preconditions_readable"].as_array().unwrap()
+        .iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(readable, vec!["tuck_endpoint", "tuck_audit_path"], "health={health}");
+    assert!(health["ok"].as_bool().unwrap(), "configured checks should be healthy: {health}");
+}
+
+/// Slow async LLM: notifies `arrived` when a chat completion request reaches
+/// the model, then blocks until `release.notify_waiters/one`. Unlike the sync
+/// mock above it never stalls the current-thread runtime.
+async fn spawn_slow_llm() -> (String, tokio::sync::mpsc::UnboundedReceiver<()>, Arc<tokio::sync::Notify>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let rel = release.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { break };
+            let tx = tx.clone();
+            let rel = rel.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = match stream.read(&mut tmp).await { Ok(0) | Err(_) => return, Ok(n) => n };
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(req) = parse_http(&buf) {
+                        let is_chat = req.method == "POST" && req.path.contains("chat/completions");
+                        if is_chat {
+                            let _ = tx.send(());
+                            rel.notified().await;
+                        }
+                        let body = json!({
+                            "choices": [{ "message": { "content": "slow answer completed" } }]
+                        }).to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                            body.len(), body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                    if buf.len() > 2_000_000 { return; }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), rx, release)
+}
+
+async fn send_signal(pid: u32, sig: &str) {
+    let status = Command::new("kill").args([sig, &pid.to_string()]).status().unwrap();
+    assert!(status.success(), "kill {sig} {pid} failed");
+}
+
+async fn cleanup_fixture(fix: &RealUpFixture) {
+    for port in fix.ports() {
+        wait_port_closed(port, "post-shutdown port").await;
+    }
+    assert!(!fix.credential().exists(), "credential file must be deleted after shutdown");
+    assert!(!fix.launcher().exists(), "launcher script must be deleted after shutdown");
+    assert!(fix.state_dir.exists(), "state dir itself is kept; only credential/launcher deleted");
+    assert_no_cmdline_contains(&fix.dir.to_string_lossy());
+    println!("3c cleanup fixture={} ports_closed=true credential_absent=true launcher_absent=true state_dir_kept=true no_leftover_cmdline=true", fix.dir.display());
+    let _ = std::fs::remove_dir_all(&fix.dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: requires built helix-tentacle and Tuck binaries"]
+async fn up_3c_sigterm_noninteractive_hold_governed_clean_shutdown() {
+    let (llm_url, _llm_reqs) = spawn_http(llm_handler()).await;
+    let fix = prepare_real_up("3c-hold", &llm_url).await;
+    let mut up = fix.spawn(&[]);
+    let logs = up.wait_ready(Duration::from_secs(90));
+    assert!(logs.contains("Tuck gate 就绪且认证通过"), "logs:\n{logs}");
+    assert!(logs.contains("Anaphase governance source (Tuck config)"), "logs:\n{logs}");
+    assert_governed_health(fix.anaphase_port).await;
+
+    let launcher = fix.launcher();
+    let launcher_text = std::fs::read_to_string(&launcher).expect("launcher exists before shutdown");
+    assert!(launcher_text.contains("ANAPHASE_TENTACLE_CALLER_KEY"));
+    assert!(fix.credential().exists());
+    let tracked = descendants_of(up.child.id());
+    let mut listeners: Vec<u32> = fix.ports().iter().flat_map(|p| listening_pids(*p)).collect();
+    listeners.sort_unstable(); listeners.dedup();
+    assert!(!tracked.is_empty(), "up should have live descendants before shutdown");
+
+    send_signal(up.child.id(), "-TERM").await;
+    let (code, logs) = up.wait_exit(Duration::from_secs(30));
+    assert_eq!(code, Some(0), "SIGTERM graceful exit must be 0\nlogs:\n{logs}");
+    assert_log_order(&logs, &[
+        "[shutdown] begin signal=SIGTERM",
+        "[shutdown] Anaphase stopped",
+        "[shutdown] Cellrix stopped",
+        "[shutdown] Tuck stopped",
+        "[shutdown] Tentacle stopped",
+        "[shutdown] cleared caller credential and launcher",
+        "[shutdown] all descendants stopped",
+        "== stack down ==",
+    ]);
+    for port in [fix.anaphase_port, fix.tentacle_port, fix.tuck_port] {
+        wait_port_closed(port, "anaphase/tentacle/tuck port").await;
+    }
+    wait_all_dead(&tracked, "up descendants", Duration::from_secs(5)).await;
+    wait_all_dead(&listeners, "port listeners", Duration::from_secs(5)).await;
+    println!("3c hold up_exit={code:?} tracked={tracked:?} listeners={listeners:?}\n{logs}");
+    cleanup_fixture(&fix).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: requires built helix-tentacle and Tuck binaries"]
+async fn up_3c_sigterm_inflight_sse_drains_journal_and_cleans_after_drain() {
+    let (llm_url, mut arrived, release) = spawn_slow_llm().await;
+    let fix = prepare_real_up("3c-inflight", &llm_url).await;
+    let mut up = fix.spawn(&[("ANAPHASE_SHUTDOWN_GRACE_SECS", "10")]);
+    let logs = up.wait_ready(Duration::from_secs(90));
+    assert!(logs.contains("WebUI 就绪"), "real Cellrix WebUI should be up; logs:\n{logs}");
+    assert_governed_health(fix.anaphase_port).await;
+
+    let tracked = descendants_of(up.child.id());
+    let mut listeners: Vec<u32> = fix.ports().iter().flat_map(|p| listening_pids(*p)).collect();
+    listeners.sort_unstable(); listeners.dedup();
+
+    let url = format!("http://127.0.0.1:{}/v1/chat", fix.anaphase_port);
+    let chat = tokio::spawn(async move {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+            .post(url)
+            .header("Accept", "text/event-stream")
+            .json(&json!({ "message": "in-flight SSE must drain completely" }))
+            .send().await
+    });
+    tokio::time::timeout(Duration::from_secs(20), arrived.recv()).await
+        .expect("in-flight chat never reached LLM").expect("slow LLM arrival channel closed");
+
+    // The credential/launcher are still present while the request is in flight.
+    assert!(fix.credential().exists());
+    assert!(fix.launcher().exists());
+    send_signal(up.child.id(), "-TERM").await;
+
+    // Give up's shutdown path time to reach Anaphase; it must still be waiting
+    // for the drain (not exited, credential/launcher not yet removed).
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(up.child.try_wait().unwrap().is_none(), "up exited before in-flight drain\n{}", up.logs());
+    assert!(fix.credential().exists(), "credential removed while Anaphase still draining");
+    assert!(fix.launcher().exists(), "launcher removed while Anaphase still draining");
+
+    release.notify_waiters();
+    let resp = tokio::time::timeout(Duration::from_secs(15), chat).await
+        .expect("in-flight chat did not complete after drain release").unwrap()
+        .expect("in-flight chat request failed");
+    assert_eq!(resp.status().as_u16(), 200, "logs:\n{}", up.logs());
+    let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    assert!(content_type.contains("text/event-stream"), "content-type={content_type}");
+    let body = resp.text().await.unwrap();
+    assert!(body.ends_with("\n\n"), "SSE body must end with a complete blank-line frame: {body:?}");
+    let data_line = body.lines().find(|l| l.starts_with("data:")).expect("SSE data line");
+    let payload: Value = serde_json::from_str(data_line.trim_start_matches("data:").trim())
+        .unwrap_or_else(|e| panic!("SSE JSON parse failed: {e}: {body}"));
+    assert_eq!(payload["runtime"], "foundation", "payload={payload}");
+    assert_eq!(payload["done"], true, "payload={payload}");
+    assert_eq!(payload["success"], true, "payload={payload}");
+    assert_eq!(payload["reply"], "slow answer completed", "payload={payload}");
+    assert!(payload["period_id"].as_str().map(|s| !s.is_empty()).unwrap_or(false), "payload={payload}");
+    let jpath = PathBuf::from(payload["journal_path"].as_str().expect("journal_path"));
+    let raw = std::fs::read_to_string(&jpath).unwrap_or_else(|e| panic!("read journal {}: {e}", jpath.display()));
+    assert!(raw.ends_with('\n'), "journal must end with a complete line: {}", jpath.display());
+    let mut kinds = Vec::new();
+    for (i, line) in raw.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+        let row: Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("journal line {} is not valid JSON (truncated?): {e}: {line}", i + 1));
+        if let Some(kind) = row.pointer("/data/kernel/event/kind").and_then(|v| v.as_str()) {
+            kinds.push(kind.to_string());
+        }
+    }
+    assert_eq!(kinds.first().map(String::as_str), Some("job_started"), "journal kinds={kinds:?}");
+    assert_eq!(kinds.last().map(String::as_str), Some("job_completed"), "journal kinds={kinds:?}");
+
+    let (code, logs) = up.wait_exit(Duration::from_secs(30));
+    assert_eq!(code, Some(0), "graceful drain must exit 0\nlogs:\n{logs}");
+    assert_log_order(&logs, &[
+        "[shutdown] begin signal=SIGTERM",
+        "[shutdown] Anaphase stopped",
+        "[shutdown] cleared caller credential and launcher",
+        "[shutdown] all descendants stopped",
+        "== stack down ==",
+    ]);
+    wait_all_dead(&tracked, "up descendants", Duration::from_secs(5)).await;
+    wait_all_dead(&listeners, "port listeners", Duration::from_secs(5)).await;
+    println!("3c inflight sse_status=200 content_type={content_type} sse_body={body:?} journal_path={} journal_kinds={kinds:?} journal_whole_lines_parsed=true up_exit={code:?}\n{logs}", jpath.display());
+    cleanup_fixture(&fix).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: requires built helix-tentacle and Tuck binaries"]
+async fn up_3c_sigterm_drain_timeout_is_named_exit_3_and_still_cleans_stack() {
+    let (llm_url, mut arrived, release) = spawn_slow_llm().await;
+    let fix = prepare_real_up("3c-timeout", &llm_url).await;
+    let mut up = fix.spawn(&[("ANAPHASE_SHUTDOWN_GRACE_SECS", "1")]);
+    let logs = up.wait_ready(Duration::from_secs(90));
+    assert!(logs.contains("stack up"), "logs:\n{logs}");
+    let tracked = descendants_of(up.child.id());
+    let mut listeners: Vec<u32> = fix.ports().iter().flat_map(|p| listening_pids(*p)).collect();
+    listeners.sort_unstable(); listeners.dedup();
+
+    let url = format!("http://127.0.0.1:{}/v1/chat", fix.anaphase_port);
+    let chat = tokio::spawn(async move {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+            .post(url)
+            .header("Accept", "text/event-stream")
+            .json(&json!({ "message": "hang past grace; must time out by name" }))
+            .send().await
+    });
+    tokio::time::timeout(Duration::from_secs(20), arrived.recv()).await
+        .expect("in-flight chat never reached LLM").expect("slow LLM arrival channel closed");
+    send_signal(up.child.id(), "-TERM").await;
+
+    let (code, logs) = up.wait_exit(Duration::from_secs(30));
+    assert_eq!(code, Some(3), "Anaphase drain timeout must surface as exit code 3\nlogs:\n{logs}");
+    // stdout carries the ordered shutdown phases; the named timeout line is on
+    // stderr (two streams, so do not pretend their interleaving is ordered).
+    let stdout = std::fs::read_to_string(&up.out).unwrap_or_default();
+    let stderr = std::fs::read_to_string(&up.err).unwrap_or_default();
+    assert!(stderr.contains("Anaphase drain timeout (exit code 3)"),
+        "named drain timeout missing from up stderr:\n{stderr}");
+    assert_log_order(&stdout, &[
+        "[shutdown] begin signal=SIGTERM",
+        "[shutdown] cleared caller credential and launcher",
+        "[shutdown] all descendants stopped",
+        "== stack down ==",
+    ]);
+    release.notify_waiters();
+    chat.abort();
+    wait_all_dead(&tracked, "up descendants after timeout", Duration::from_secs(5)).await;
+    wait_all_dead(&listeners, "port listeners after timeout", Duration::from_secs(5)).await;
+    println!("3c timeout up_exit={code:?} stdout={stdout:?} stderr={stderr:?}");
+    cleanup_fixture(&fix).await;
+}
+
+fn write_pty_wrapper(dir: &Path) -> PathBuf {
+    let path = dir.join("pty_wrap.py");
+    let script = r#"import os, pty, sys
+log_path, pid_path, exe = sys.argv[1:4]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(exe, [exe])
+with open(pid_path, "w") as f:
+    f.write(str(pid)); f.flush(); os.fsync(f.fileno())
+with open(log_path, "ab", buffering=0) as out:
+    while True:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        out.write(data)
+_, status = os.waitpid(pid, 0)
+if os.WIFEXITED(status):
+    sys.exit(os.WEXITSTATUS(status))
+if os.WIFSIGNALED(status):
+    sys.exit(128 + os.WTERMSIG(status))
+sys.exit(1)
+"#;
+    std::fs::write(&path, script).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: requires built helix-tentacle and Tuck binaries"]
+async fn up_3c_sigint_tty_menu_exits_orderly_and_cleans_stack() {
+    let (llm_url, _llm_reqs) = spawn_http(llm_handler()).await;
+    let fix = prepare_real_up("3c-tty", &llm_url).await;
+    let wrapper = write_pty_wrapper(&fix.dir);
+    let pty_log = fix.dir.join("up-pty.log");
+    let pid_file = fix.dir.join("up-child.pid");
+    let mut cmd = Command::new("python3");
+    apply_up_env(
+        &mut cmd, &fix.state_dir, &fix.config, &fix.tentacle_bin, &fix.fixtures_dir,
+        &fix.tuck_bin, &fix.tuck_config, &fix.audit_url, &fix.gate_token, None,
+        &[("WEB_PORT", &fix.web_port.to_string())],
+    );
+    cmd.arg(&wrapper)
+        .arg(&pty_log)
+        .arg(&pid_file)
+        .arg(env!("CARGO_BIN_EXE_up"))
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut wrapper_child = cmd.spawn().unwrap();
+
+    // Wait for TTY-mode readiness (menu prompt) + the child PID written by pty wrapper.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let up_pid: u32 = loop {
+        let text = std::fs::read_to_string(&pty_log).unwrap_or_default();
+        if text.contains("选择:") && text.contains("WebUI 就绪") && pid_file.exists() {
+            if let Ok(pid) = std::fs::read_to_string(&pid_file).unwrap_or_default().trim().parse::<u32>() {
+                break pid;
+            }
+        }
+        if let Some(st) = wrapper_child.try_wait().unwrap() {
+            panic!("pty wrapper exited before ready: {st:?}\npty log:\n{text}");
+        }
+        if Instant::now() >= deadline {
+            if let Ok(pid) = std::fs::read_to_string(&pid_file).unwrap_or_default().trim().parse::<u32>() {
+                kill_tree_and_group(pid);
+            }
+            let _ = wrapper_child.kill();
+            panic!("TTY up did not become ready\npty log:\n{text}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_governed_health(fix.anaphase_port).await;
+    assert!(fix.credential().exists() && fix.launcher().exists());
+    let tracked = descendants_of(up_pid);
+    let mut listeners: Vec<u32> = fix.ports().iter().flat_map(|p| listening_pids(*p)).collect();
+    listeners.sort_unstable(); listeners.dedup();
+
+    // SIGINT only to up itself: the TTY menu is blocked on stdin in the
+    // background reader and must leave promptly into the ordered shutdown.
+    send_signal(up_pid, "-INT").await;
+    let exit_deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(st) = wrapper_child.try_wait().unwrap() { break st; }
+        if Instant::now() >= exit_deadline {
+            let _ = Command::new("kill").args(["-KILL", &up_pid.to_string()]).status();
+            let _ = wrapper_child.kill();
+            panic!("TTY up did not exit after SIGINT\npty log:\n{}", std::fs::read_to_string(&pty_log).unwrap_or_default());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let logs = std::fs::read_to_string(&pty_log).unwrap_or_default();
+    assert_eq!(status.code(), Some(0), "SIGINT TTY graceful exit must be 0\npty log:\n{logs}");
+    assert_log_order(&logs, &[
+        "[shutdown] begin signal=SIGINT",
+        "[shutdown] Anaphase stopped",
+        "[shutdown] cleared caller credential and launcher",
+        "[shutdown] all descendants stopped",
+        "== stack down ==",
+    ]);
+    wait_all_dead(&tracked, "TTY up descendants", Duration::from_secs(5)).await;
+    wait_all_dead(&listeners, "TTY port listeners", Duration::from_secs(5)).await;
+    println!("3c tty up_exit={:?} pty_log={logs:?}", status.code());
+    cleanup_fixture(&fix).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anaphase_3c_standalone_sigterm_and_sigint_log_drained_and_release_port() {
+    for sig in ["-TERM", "-INT"] {
+        let name = if sig == "-TERM" { "SIGTERM" } else { "SIGINT" };
+        let dir = temp_dir(&format!("3c-standalone-{}", name.to_lowercase()));
+        let events_dir = dir.join("events");
+        std::fs::create_dir_all(&events_dir).unwrap();
+        let port = free_port();
+        let cfg = format!(
+            "[anaphase]\ncap_http_enabled = true\ncap_http_port = {port}\nsession_events_path = \"{}\"\nbind_state_path = \"{}\"\n",
+            events_dir.display(),
+            dir.join("bind-state.json").display(),
+        );
+        let cfg_path = dir.join("config.toml");
+        std::fs::write(&cfg_path, cfg).unwrap();
+        let out_path = dir.join("stdout.log");
+        let err_path = dir.join("stderr.log");
+        let out = std::fs::File::create(&out_path).unwrap();
+        let err = std::fs::File::create(&err_path).unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_anaphase"));
+        cmd.env_remove("ANAPHASE_RUNTIME")
+            .env_remove("ANAPHASE_CONFIG")
+            .env_remove("ANAPHASE_SHUTDOWN_GRACE_SECS")
+            .env("ANAPHASE_CONFIG", &cfg_path)
+            .stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
+        let mut child = cmd.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let logs = format!("{}\n{}", std::fs::read_to_string(&out_path).unwrap_or_default(),
+                std::fs::read_to_string(&err_path).unwrap_or_default());
+            if logs.contains("CAP HTTP server started") || port_open(port) { break; }
+            if let Some(st) = child.try_wait().unwrap() {
+                panic!("standalone anaphase exited before ready ({name}): {st:?}\n{logs}");
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill(); let _ = child.wait();
+                panic!("standalone anaphase not ready in 20s ({name})\n{logs}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let tracked = descendants_of(child.id());
+        let listeners = listening_pids(port);
+        send_signal(child.id(), sig).await;
+        let (code, logs) = wait_child_with_timeout(&mut child, Duration::from_secs(15), &out_path, &err_path, name);
+        assert_eq!(code, Some(0), "standalone {name} must exit 0\n{logs}");
+        assert!(logs.contains(&format!("shutdown_drained: signal={name}")), "missing named drain log for {name}:\n{logs}");
+        wait_port_closed(port, "standalone anaphase port").await;
+        wait_all_dead(&tracked, "standalone descendants", Duration::from_secs(2)).await;
+        wait_all_dead(&listeners, "standalone listeners", Duration::from_secs(2)).await;
+        println!("3c standalone signal={name} exit={code:?} port_closed=true listeners_dead=true logs={logs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anaphase_3c_sigterm_during_active_explicit_cycle_drains_and_exits_zero() {
+    let (llm_url, mut arrived, release) = spawn_slow_llm().await;
+    let dir = temp_dir("3c-active-cycle");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let port = free_port();
+    let cfg = format!(
+        "[anaphase]\ncap_http_enabled = true\ncap_http_port = {port}\nreasoning_endpoint = \"{llm_url}\"\nreasoning_model = \"mock-model\"\nreasoning_supplier_id = \"local\"\nreasoning_api_key = \"synthetic-test-key\"\nsession_events_path = \"{}\"\nbind_state_path = \"{}\"\n",
+        events_dir.display(),
+        dir.join("bind-state.json").display(),
+    );
+    let cfg_path = dir.join("config.toml");
+    std::fs::write(&cfg_path, cfg).unwrap();
+    let out_path = dir.join("stdout.log");
+    let err_path = dir.join("stderr.log");
+    let out = std::fs::File::create(&out_path).unwrap();
+    let err = std::fs::File::create(&err_path).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_anaphase"));
+    cmd.arg("--input").arg("hold this explicit cycle until SIGTERM")
+        .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("ANAPHASE_CONFIG")
+        .env_remove("ANAPHASE_SHUTDOWN_GRACE_SECS")
+        .env("ANAPHASE_CONFIG", &cfg_path)
+        .stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
+    let mut child = cmd.spawn().unwrap();
+    let ready_deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let logs = format!("{}\n{}", std::fs::read_to_string(&out_path).unwrap_or_default(),
+            std::fs::read_to_string(&err_path).unwrap_or_default());
+        if port_open(port) { break; }
+        if let Some(st) = child.try_wait().unwrap() {
+            panic!("active-cycle anaphase exited before HTTP ready: {st:?}\n{logs}");
+        }
+        if Instant::now() >= ready_deadline {
+            let _ = child.kill(); let _ = child.wait();
+            panic!("active-cycle anaphase HTTP not ready in 20s\n{logs}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The model request is now in flight: the explicit cycle is active, and HTTP
+    // has been accepting connections. SIGTERM here must drain, not hit default action.
+    tokio::time::timeout(Duration::from_secs(20), arrived.recv()).await
+        .expect("slow LLM must receive the active cycle request")
+        .expect("slow LLM arrival channel");
+    let tracked = descendants_of(child.id());
+    let listeners = listening_pids(port);
+    send_signal(child.id(), "-TERM").await;
+    let (code, logs) = wait_child_with_timeout(&mut child, Duration::from_secs(15), &out_path, &err_path, "active-cycle SIGTERM");
+    release.notify_waiters();
+    assert_eq!(code, Some(0), "active-cycle SIGTERM must exit 0 (not default signal death)\n{logs}");
+    assert!(logs.contains("shutdown_drained: signal=SIGTERM"), "missing named drain log:\n{logs}");
+    assert!(logs.contains("Cognitive cycle interrupted by SIGTERM during an active period."), "missing active-cycle interrupt line:\n{logs}");
+    assert!(logs.contains("Shutting down... (SIGTERM)"), "missing shutdown line:\n{logs}");
+    assert!(!logs.contains("Cognitive cycle completed successfully."), "interrupted cycle must not claim completion:\n{logs}");
+    wait_port_closed(port, "active-cycle anaphase port").await;
+    wait_all_dead(&tracked, "active-cycle descendants", Duration::from_secs(2)).await;
+    wait_all_dead(&listeners, "active-cycle listeners", Duration::from_secs(2)).await;
+    println!("3c active-cycle SIGTERM exit={code:?} port_closed=true logs={logs:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn wait_child_with_timeout(child: &mut Child, timeout: Duration, out: &Path, err: &Path, label: &str) -> (Option<i32>, String) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            let logs = format!("{}\n{}", std::fs::read_to_string(out).unwrap_or_default(),
+                std::fs::read_to_string(err).unwrap_or_default());
+            return (st.code(), logs);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill(); let _ = child.wait();
+            let logs = format!("{}\n{}", std::fs::read_to_string(out).unwrap_or_default(),
+                std::fs::read_to_string(err).unwrap_or_default());
+            panic!("timeout waiting for {label}\n{logs}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

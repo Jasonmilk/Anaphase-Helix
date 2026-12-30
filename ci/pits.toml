@@ -43,7 +43,7 @@ summary  = "An impasse must be observable without the panel; the ring buffer is 
 [[pit]]
 id       = "B17"
 recorded = "2026-09-18"
-summary  = "Governance must be self-reporting: with any of the three preconditions unmet the engine must be explicitly and queryably ungoverned, not silently continuing. `check_endpoint` answered `ok: true, detail: \"not configured\"`, so an absent precondition and a satisfied one gave the same verdict"
+summary  = "Governance must be self-reporting: with either of the two preconditions (tuck_endpoint capability or Tuck audit_path) unmet/unverified the engine must be explicitly and queryably ungoverned, never governed by a bare TCP port or an unprobed check, not silently continuing. `check_endpoint` answered `ok: true, detail: \"not configured\"`, so an absent precondition and a satisfied one gave the same verdict"
 
 [[pit]]
 id       = "K-031"

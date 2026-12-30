@@ -43,6 +43,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
+    // SIGTERM/SIGINT capture is installed before building the agent or binding
+    // the HTTP listener: an operator signal during startup or an active explicit
+    // cycle must enter the same graceful drain path, never the OS default action.
+    let shutdown_signal = anaphase::shutdown::ShutdownSignal::install()
+        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+
     // O-5 (ADR-0023): demo-task source — CLI `--input` wins, then config
     // `smoke_input`, then this protocol default (no literal at the call site;
     // DNA principle 11). Demo task: exercises the six-stage pipeline with a
@@ -56,7 +62,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let config = config::load_config()?;
 
-    let built = build_agent(&config).await;
+    let built = tokio::select! {
+        signal = shutdown_signal.wait() => {
+            println!("Shutting down... ({signal})");
+            let code = finish_http_shutdown(signal, None, None).await;
+            if code != 0 { std::process::exit(code); }
+            return Ok(());
+        }
+        built = build_agent(&config) => built,
+    };
     let mut agent = built.agent;
     let shared_events = built.events;
     // Yes, no default startup cycle. Hiding only `session_events_dir` was not
@@ -71,6 +85,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Candidate G-T2: shared snapshot projection (None = HTTP disabled).
     // The endpoint serves it; the loop refreshes it after each cycle.
     let mut shared_snapshot: Option<Arc<Mutex<Option<anaphase::run_cycle::AgentSnapshot>>>> = None;
+    // HTTP graceful-shutdown trigger + server task (SIGTERM/SIGINT drain).
+    let mut http_shutdown: Option<tokio::sync::oneshot::Sender<()>> = None;
+    let mut http_server: Option<tokio::task::JoinHandle<Result<(), String>>> = None;
 
     if config.anaphase.cap_http_enabled && !stdio_mode {
         /// **事实单源**（K14 · 2026-12-16）：会话事件 limit 的缺省值只写一处（原两处各写 50，无主）。
@@ -826,9 +843,20 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
         let addr = format!("0.0.0.0:{}", config.anaphase.cap_http_port);
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         println!("CAP HTTP server started: http://{}", addr);
-        tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        http_shutdown = Some(tx);
+        let server_signal = shutdown_signal.clone();
+        http_server = Some(tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    tokio::select! {
+                        _ = rx => {},
+                        _ = server_signal.wait() => {},
+                    }
+                })
+                .await
+                .map_err(|e| e.to_string())
+        }));
     }
 
     println!("Anaphase-Helix v0.1.0 started successfully");
@@ -857,7 +885,7 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
         Err(e) => eprintln!("[WakeUp] 读取失败（降级为无历史）：{}", e),
     }
 
-    println!("Press Ctrl+C to shutdown the service");
+    println!("Press Ctrl+C (or send SIGTERM) to shutdown the service");
 
     if !has_explicit_demo_input {
         // Keep the HTTP snapshot usable before the first human turn, then wait
@@ -865,8 +893,12 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
         if let Some(shared) = &shared_snapshot {
             *shared.lock().unwrap() = Some(agent.capture());
         }
-        tokio::signal::ctrl_c().await?;
-        println!("Shutting down...");
+        let signal = shutdown_signal.wait().await;
+        println!("Shutting down... ({signal})");
+        let code = finish_http_shutdown(signal, http_shutdown.take(), http_server.take()).await;
+        if code != 0 {
+            std::process::exit(code);
+        }
         return Ok(());
     }
 
@@ -893,6 +925,7 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
      * that sentence, P(truth = Tuck absent) swings with an UNMEASURED prior (0.60/0.71); naming it
      * makes P(truth | observation) = 1.0000 for any prior. */
     let mut gate_refused = false;
+    let mut interrupted_by_signal: Option<&'static str> = None;
     for _ in 0..agent.run_config.cycle_cap {
                     // GOVERNED-FAIL-CLOSED (Cellrix:ADR-0048 §208): when tuck_endpoint IS configured and
                     // unreachable refuses (fail-closed); **ungoverned (unconfigured) is ALLOWED** and announced at
@@ -906,7 +939,13 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
             gate_refused = true;
             break;
         }
-        let out = agent.run_cycle(&user_input).await?;
+        let out = tokio::select! {
+            signal = shutdown_signal.wait() => {
+                interrupted_by_signal = Some(signal);
+                break;
+            }
+            out = agent.run_cycle(&user_input) => out?,
+        };
         if let Some(ring) = agent.events.as_ref() {
             let guard = ring.lock().unwrap();
             let fresh: Vec<anaphase::events::StageEvent> = guard.after(flushed_seq);
@@ -936,7 +975,9 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
     // exhausting `cycle_cap`, and until the fail-closed fix an undefined
     // transition was reported as `done`, so this line was true by accident. With
     // `done = false` for an incomplete period it must say so.
-    if completed {
+    if let Some(signal) = interrupted_by_signal {
+        println!("\nCognitive cycle interrupted by {signal} during an active period.");
+    } else if completed {
         println!("\nCognitive cycle completed successfully.");
     } else if gate_refused {
         /* "DID NOT RUN" AND "RAN OUT OF BUDGET" MUST NOT SHARE A SENTENCE (§205/§207). */
@@ -958,8 +999,12 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
         *shared.lock().unwrap() = Some(agent.capture());
     }
 
-    tokio::signal::ctrl_c().await?;
-    println!("Shutting down...");
+    let signal = match interrupted_by_signal {
+        Some(signal) => signal,
+        None => shutdown_signal.wait().await,
+    };
+    println!("Shutting down... ({signal})");
+    let code = finish_http_shutdown(signal, http_shutdown.take(), http_server.take()).await;
 
     // P10c T1：纪元结束 → 认知脱水（压缩当前纪元历史为简报，供下一纪元加载）
     let history = vec![
@@ -971,7 +1016,33 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
         Ok(d) => println!("[Dehydrate] 认知脱水完成（简报 {} 字，{} 条）", d.briefing.chars().count(), d.history_len),
         Err(e) => eprintln!("[Dehydrate] 写入失败：{}", e),
     }
+    if code != 0 {
+        std::process::exit(code);
+    }
     Ok(())
+}
+
+/// Trigger axum graceful shutdown and wait for in-flight HTTP/SSE requests to
+/// drain within the finite grace window (named timeout + exit 3 on expiry).
+async fn finish_http_shutdown(
+    signal: &str,
+    tx: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: Option<tokio::task::JoinHandle<Result<(), String>>>,
+) -> i32 {
+    if let Some(tx) = tx {
+        let _ = tx.send(());
+    }
+    let grace = anaphase::shutdown::grace_window();
+    match handle {
+        Some(handle) => {
+            let outcome = anaphase::shutdown::drain_server(handle, grace).await;
+            anaphase::shutdown::report_drain(signal, grace, outcome)
+        }
+        None => {
+            eprintln!("shutdown_drained: signal={signal} (http disabled)");
+            0
+        }
+    }
 }
 
 /// Shared full assembly for both entry points (daemon + CI-144 stdio
