@@ -257,18 +257,24 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
         };
         continuation = Some(Continuation { parent_period_id: period_id, history });
     }
-    crate::health::gate_ok(acfg).map_err(|e| ChatError::Unavailable(format!("tuck_unreachable: {e}")))?;
-
     // Shared legacy identity/tool prompt assembly (single source of truth).
-    // Probe failures degrade exactly like legacy and are recorded explicitly
-    // in the kernel observation + response instead of silently disappearing.
+    // Probe failures degrade and are recorded explicitly; a caller-auth
+    // rejection is fatal here, before Tuck, Mind, LLM, safety audit or any
+    // tool side effect (parent validation above stays side-effect free).
     let identity = crate::identity_prompt::build_identity_block(cfg).await;
+    if let Some(err) = identity.tentacle_auth_failure.as_deref() {
+        return Err(ChatError::Unavailable(format!(
+            "tentacle_unavailable: tentacle_caller_key_rejected: {err}"
+        )));
+    }
     let identity_observation = IdentityObservation {
         degraded: identity.degraded.clone(),
         identity_chars: identity.text.chars().count(),
         tool_count: identity.tools.len(),
         tools: identity.tools.clone(),
     };
+
+    crate::health::gate_ok(acfg).map_err(|e| ChatError::Unavailable(format!("tuck_unreachable: {e}")))?;
 
     let mind = GrpcMindAdapter::new(mind_ep, Default::default()).await
         .map_err(|e| ChatError::Unavailable(format!("mind_unavailable: {e}")))?;

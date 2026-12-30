@@ -255,9 +255,9 @@ reason = "the health payload gains one governance key, kept separate from `ok`"
 
 [[fix_window]]
 target = "src/"
-cap    = 92
+cap    = 105
 k_id   = "B17,K16-M3,SD-01"
-reason = "src/governance.rs (56 NCLOC) plus the payload key and startup line, measured at +40 for the directory. New files seed at birth individually but still count in the directory total, so without this they would be paid for out of the split window; SD-01 default-switch-1 (2026-12-30) adds Tentacle caller-key adapter production lines (measured directory total 6466 against split 1582 + directory fix 92 = 6466)"
+reason = "src/governance.rs (56 NOCL) plus the payload key and startup line, measured at +40 for the directory. New files seed at birth individually but still count in the directory total, so without this they would be paid for out of the split window; SD-01 default-switch-1 (2026-12-30) adds Tentacle caller-key adapter production lines (measured directory total 6466 against split 1582 + directory fix 92 = 6466); default-switch-2 (2026-12-30) adds +13 measured direct src/ total (identity_prompt +8 for separate auth-rejection fact, foundation_entry +5 for early fail-closed probe; total 6479 against split 1582 + fix 105 = 6479)"
 
 # Two module declarations. The test module is declared here rather than inside
 # `governance.rs` because that file is a file, not a directory: a `mod` inside it
@@ -847,9 +847,9 @@ reason = "Turn 级路由锁定与 assistant/model_route 审计事件；2026-12-2
 
 [[fix_window]]
 target = "src/bin/up.rs"
-cap    = 40
-k_id   = "K16-M16"
-reason = "按 ecosystem/chain.json 的 flowmodus-serve 声明拉起/探活 FlowModus 并注入 contract 端点（不新增第四份端口事实）"
+cap    = 218
+k_id   = "K16-M16,SD-01"
+reason = "按 ecosystem/chain.json 的 flowmodus-serve 声明拉起/探活 FlowModus 并注入 contract 端点（不新增第四份端口事实）；default-switch-2 (2026-12-30) 加入 fail-closed 调用方凭据供给（仅 SHA-256 表落 0600 受保护状态目录）、Tentacle --caller-keys + 真实 ListManifests 预检、Tuck gate 认证预检与就绪门；实测 585 -> 890 NOCL（+305，fix 达到基线 40% 上限 218，余量另记 bounded split_window 127）"
 
 [[fix_window]]
 target = "src/adapters/http_reasoning.rs"
@@ -947,17 +947,17 @@ reason = "deployment-layer HTTP safety audit adapter (ANAPHASE_SAFETY_AUDIT_URL)
 
 [[seed]]
 target = "src/identity_prompt.rs"
-ncloc  = 224
+ncloc  = 232
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly extracted from main.rs for legacy and Foundation single-source consumption; returns degraded reasons instead of silently dropping probe failures; first measured size 221 NOCL; default-switch-1 (2026-12-30) reads Tentacle caller credential before probing and reports named failure (measured 221 -> 224)"
+reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly extracted from main.rs for legacy and Foundation single-source consumption; returns degraded reasons instead of silently dropping probe failures; first measured size 221 NOCL; default-switch-1 (2026-12-30) reads Tentacle caller credential before probing and reports named failure (measured 221 -> 224); default-switch-2 (2026-12-30) separates Tentacle Unauthenticated/PermissionDenied rejection into tentacle_auth_failure for early 503 without changing ordinary named degradation (measured 224 -> 232)"
 
 [[seed]]
 target = "src/foundation_entry.rs"
-ncloc  = 339
+ncloc  = 344
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26); switchover 2026-12-30 wires kernel continuation, shared identity prompt and live-agent parity fields (measured 318 -> 337, +19); default-switch-1 (2026-12-30) reads Tentacle caller credential before gate/identity connections (measured 337 -> 339, +2)"
+reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26); switchover 2026-12-30 wires kernel continuation, shared identity prompt and live-agent parity fields (measured 318 -> 337, +19); default-switch-1 (2026-12-30) reads Tentacle caller credential before gate/identity connections (measured 337 -> 339, +2); default-switch-2 (2026-12-30) runs the shared identity/Tentacle probe after side-effect-free parent validation and returns 503 named caller rejection before Tuck/Mind/LLM/audit/tool side effects (measured 339 -> 344)"
 
 [[fix_window]]
 target = "src/run_cycle/safety_gate.rs"
@@ -976,3 +976,13 @@ target = "src/trace.rs"
 cap    = 18
 k_id   = "FOUNDATION-KR-01"
 reason = "canonicalization rework (2026-12-30): Redaction::apply_value is shared by SessionJournal canonicalization and SessionEventStream::emit; measured 261 -> 279 (+18)."
+
+# ─── default-switch-2 bounded allowance (2026-12-30) ───────────────────────
+# up.rs growth (caller-key provisioning + real ListManifests/Tuck auth probes)
+# exceeds the 40% fix cap (218). The remaining measured 127 NOCL is bounded
+# here until the file can be split into focused modules; revisit by due date.
+[[split_window]]
+target    = "src/bin/up.rs"
+allowance = 127
+reason    = "default-switch-2 (2026-12-30) fail-closed caller-key provisioning, Tentacle --caller-keys + real ListManifests probe, Tuck gate auth preflight and readiness gate: measured 890 NOCL = base 545 + fix cap 218 + bounded 127"
+due       = "2027-06-30"

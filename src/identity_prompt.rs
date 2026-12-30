@@ -15,6 +15,11 @@ pub struct IdentityAssembly {
     pub degraded: Vec<String>,
     /// Tool names returned by Tentacle's manifest list (empty if unavailable).
     pub tools: Vec<String>,
+    /// Set only when Tentacle rejected the caller credential (RPC
+    /// `Unauthenticated` / `PermissionDenied`). Kept separate from ordinary
+    /// degraded probes so the main path can fail closed before reasoning,
+    /// audit, Tuck, or tool side effects.
+    pub tentacle_auth_failure: Option<String>,
 }
 
 fn append_builtin_tools(lines: &mut Vec<String>, config: &Config) {
@@ -42,6 +47,7 @@ pub async fn build_identity_block(config: &Config) -> IdentityAssembly {
     let mut parts: Vec<String> = Vec::new();
     let mut degraded: Vec<String> = Vec::new();
     let mut tools_listed: Vec<String> = Vec::new();
+    let mut tentacle_auth_failure: Option<String> = None;
 
     match config.anaphase.gene_lock_path.as_deref() {
         None => degraded.push("gene_lock_not_configured".to_string()),
@@ -83,7 +89,12 @@ vendor. If you do not know something, say so honestly.",
             Ok(cred) => match GrpcTentacleAdapter::new(ep, cred).await.map_err(|e| e.to_string()) {
                 Err(e) => degraded.push(format!("tentacle_tools_unavailable: {e}")),
                 Ok(mut adapter) => match adapter.list_tools().await {
-                    Err(e) => degraded.push(format!("tentacle_tools_unavailable: {e}")),
+                    Err(e) => {
+                        if e.starts_with("Unauthenticated:") || e.starts_with("PermissionDenied:") {
+                            tentacle_auth_failure = Some(e.clone());
+                        }
+                        degraded.push(format!("tentacle_tools_unavailable: {e}"));
+                    }
                     Ok(tools) => {
                     /* 内置工具（不走 tentacle）：告诉模型它有这个能力，**只在需要时**用；
                      * 工具表仍是"一处描述"——它和 tentacle 的清单在同一次拼装里出现。 */
@@ -194,6 +205,7 @@ vendor. If you do not know something, say so honestly.",
         text: parts.join("\n\n"),
         degraded,
         tools: tools_listed,
+        tentacle_auth_failure,
     }
 }
 

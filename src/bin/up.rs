@@ -15,8 +15,12 @@
 //! Non-tty (pipes/scripts) degrades to the plain hold-until-Ctrl+C behavior.
 //!
 //! Zero-hardcoding: every port/path is derived from config.toml, the
-//! tentacle endpoint URL, or documented protocol defaults. Fail-open: a
-//! missing Tentacle binary degrades to Noop (offline mode), never blocks.
+//! tentacle endpoint URL, or documented protocol defaults. The tool chain is
+//! fail-closed: a missing Tentacle, an invalid caller key, or a failed
+//! caller-auth / Tuck-auth / real ListManifests probe is named and exits
+//! nonzero without claiming the stack is ready. The caller key is independent
+//! of the Tuck gate token; generated per-run keys stay in memory and only
+//! their SHA-256 table is written (0600) under the protected state dir.
 //!
 //! Usage:
 //!   cargo run --bin up                 # backend + interactive menu (tty)
@@ -28,6 +32,16 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use anaphase::adapters::security_gate::{
+    gate_url, HttpSecurityGate, DEFAULT_GATE_TIMEOUT, GATE_TOKEN_ENV,
+};
+use anaphase::adapters::tentacle::{
+    GrpcTentacleAdapter, TentacleCallerCredential, CALLER_KEY_ENV, CALLER_KEY_FILE_ENV,
+};
+use anaphase::security::{GateCheck, GateVerdict, SecurityGate};
+use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 /// Max wait for a component to become ready (protocol default; Tentacle
 /// boots in <1s, Anaphase compiles-free binary in <2s on a warm target).
@@ -47,6 +61,11 @@ const MIND_GRPC_DEFAULT_PORT: u16 = 50051;
 /// gives `panel = 50050`, five digits like every other ecosystem component (50051/50052/50061,
 /// 60052/60053/60054). A launcher that guesses a port is a fourth statement of a declared fact.
 const WEB_PORT_DEFAULT: u16 = 50050;
+/// Protected per-run state directory for server-side caller-key hashes.
+const UP_STATE_DIR_ENV: &str = "HELIX_UP_STATE_DIR";
+const CALLER_KEYS_TABLE_FILE: &str = "tentacle-caller-keys.json";
+const CALLER_KEY_SCOPES: [&str; 2] = ["manifest:read", "execute"];
+const EPHEMERAL_CALLER_KEY_ID: &str = "anaphase-up";
 
 /// A missing component with a concrete build hint (G-5 prereq guide).
 struct Missing {
@@ -131,6 +150,235 @@ fn http_probe_ok(port: u16, path: &str) -> bool {
     buf.lines().next().is_some_and(|l| l.contains(" 2"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallerKeyOrigin { OperatorEnv, OperatorFile, Ephemeral }
+
+impl CallerKeyOrigin {
+    fn label(self) -> &'static str {
+        match self {
+            Self::OperatorEnv => "操作者环境变量（值不显示）",
+            Self::OperatorFile => "操作者受保护文件（值不显示）",
+            Self::Ephemeral => "每轮临时生成（仅进程内存；服务端表只存 SHA-256）",
+        }
+    }
+}
+
+/// Exit nonzero after a named fail-closed startup failure. Callers must stop
+/// any children they already spawned before calling this.
+fn fail_closed(message: &str) -> ! {
+    println!("  [✗] {message}");
+    println!("      fail-closed：未宣称工具链就绪。");
+    std::process::exit(2);
+}
+
+fn kill_child(slot: &mut Option<Child>) {
+    if let Some(mut child) = slot.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn resolve_up_state_dir() -> Result<PathBuf, String> {
+    match std::env::var_os(UP_STATE_DIR_ENV) {
+        Some(v) if v.is_empty() => {
+            Err(format!("up_state_dir_invalid: {UP_STATE_DIR_ENV} is empty"))
+        }
+        Some(v) => Ok(PathBuf::from(v)),
+        None => std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .filter(|h| !h.is_empty())
+            .map(|h| PathBuf::from(h).join(".helix/up"))
+            .ok_or_else(|| {
+                format!("up_state_dir_unresolved: set {UP_STATE_DIR_ENV} (HOME is not set)")
+            }),
+    }
+}
+
+/// Create (or validate) a 0700 directory; existing looser permissions are
+/// refused rather than silently repaired, so the caller cannot claim a
+/// protected state location when it is not.
+fn ensure_protected_dir(dir: &Path) -> Result<(), String> {
+    if dir.exists() {
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|e| format!("up_state_dir_unreadable: {}: {e}", dir.display()))?;
+        if !meta.file_type().is_dir() {
+            return Err(format!("up_state_dir_invalid: {} is not a directory", dir.display()));
+        }
+        #[cfg(unix)]
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(format!(
+                "up_state_dir_insecure_permissions: {} must not be group/other accessible",
+                dir.display()
+            ));
+        }
+    } else {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
+            .create(dir)
+            .map_err(|e| format!("up_state_dir_unwritable: {}: {e}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            let meta = std::fs::metadata(dir)
+                .map_err(|e| format!("up_state_dir_unreadable: {}: {e}", dir.display()))?;
+            if meta.permissions().mode() & 0o077 != 0 {
+                return Err(format!(
+                    "up_state_dir_insecure_permissions: {} must not be group/other accessible",
+                    dir.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn generate_ephemeral_caller_key() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes)
+        .map_err(|e| format!("tentacle_caller_key_generation_failed: {e}"))?;
+    Ok(format!("{EPHEMERAL_CALLER_KEY_ID}.{}", sha256_hex(&bytes)))
+}
+
+fn read_operator_caller_key(
+    direct_present: bool,
+    file_present: bool,
+) -> Result<(String, CallerKeyOrigin), String> {
+    if direct_present {
+        let raw = std::env::var(CALLER_KEY_ENV).map_err(|_| {
+            format!("tentacle_caller_key_invalid: {CALLER_KEY_ENV} is not valid UTF-8")
+        })?;
+        return Ok((raw, CallerKeyOrigin::OperatorEnv));
+    }
+    if !file_present {
+        return Err("tentacle_caller_key_missing: no caller key source".to_string());
+    }
+    let path = std::env::var(CALLER_KEY_FILE_ENV).map_err(|_| {
+        format!("tentacle_caller_key_invalid: {CALLER_KEY_FILE_ENV} is not valid UTF-8")
+    })?;
+    let path = path.trim();
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("tentacle_caller_key_file_unreadable: {path}: {e}"))?;
+    let raw = text.trim_end_matches(['\r', '\n']).to_string();
+    Ok((raw, CallerKeyOrigin::OperatorFile))
+}
+
+fn write_caller_keys_table(state_dir: &Path, raw_credential: &str) -> Result<PathBuf, String> {
+    let (key_id, secret) = raw_credential
+        .split_once('.')
+        .ok_or_else(|| "tentacle_caller_key_invalid: expected <key_id>.<secret>".to_string())?;
+    ensure_protected_dir(state_dir)?;
+    let path = state_dir.join(CALLER_KEYS_TABLE_FILE);
+    let body = serde_json::json!({
+        "service": "tentacle",
+        "keys": [{
+            "key_id": key_id,
+            "principal": "anaphase-up-local",
+            "key_sha256": sha256_hex(secret.as_bytes()),
+            "allowed_scopes": CALLER_KEY_SCOPES,
+        }]
+    });
+    let text = serde_json::to_string_pretty(&body)
+        .map_err(|e| format!("tentacle_caller_keys_table_serialize_failed: {e}"))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
+        .open(&path)
+        .map_err(|e| format!("tentacle_caller_keys_table_unwritable: {}: {e}", path.display()))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| format!("tentacle_caller_keys_table_write_failed: {}: {e}", path.display()))?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("tentacle_caller_keys_table_chmod_failed: {}: {e}", path.display()))?;
+        let meta = std::fs::metadata(&path)
+            .map_err(|e| format!("tentacle_caller_keys_table_unreadable: {}: {e}", path.display()))?;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(format!(
+                "tentacle_caller_keys_table_insecure_permissions: {} must not be group/other accessible",
+                path.display()
+            ));
+        }
+    }
+    Ok(path)
+}
+
+/// Resolve the single caller credential used by both Tentacle's server-side
+/// hash table and Anaphase's client env. An operator source is validated by
+/// the production credential parser; an absent source generates a per-run
+/// credential kept only in process memory. Only the SHA-256 table is written.
+fn provision_tentacle_caller_auth(
+    state_dir: &Path,
+) -> Result<(CallerKeyOrigin, PathBuf), String> {
+    let direct_present = std::env::var_os(CALLER_KEY_ENV).is_some();
+    let file_present = std::env::var_os(CALLER_KEY_FILE_ENV).is_some();
+    let (raw, origin) = if direct_present || file_present {
+        TentacleCallerCredential::from_env()
+            .map_err(|e| format!("tentacle_caller_key_fail_closed: {e}"))?;
+        read_operator_caller_key(direct_present, file_present)?
+    } else {
+        let generated = generate_ephemeral_caller_key()?;
+        std::env::set_var(CALLER_KEY_ENV, &generated);
+        (generated, CallerKeyOrigin::Ephemeral)
+    };
+    let table = write_caller_keys_table(state_dir, &raw)?;
+    Ok((origin, table))
+}
+
+fn probe_tool_catalog(
+    runtime: &tokio::runtime::Runtime,
+    endpoint: &str,
+) -> Result<Vec<String>, String> {
+    runtime.block_on(async {
+        let credential = TentacleCallerCredential::from_env()?;
+        let mut adapter = GrpcTentacleAdapter::new(endpoint, credential)
+            .await
+            .map_err(|e| format!("tool_catalog_connect_failed: {e}"))?;
+        let tools = adapter
+            .list_tools()
+            .await
+            .map_err(|e| format!("tool_catalog_probe_failed: {e}"))?;
+        Ok(tools.into_iter().map(|(name, _, _, _)| name).collect())
+    })
+}
+
+fn probe_tuck_gate(
+    runtime: &tokio::runtime::Runtime,
+    tuck_endpoint: &str,
+) -> Result<String, String> {
+    let url = gate_url(
+        Some(tuck_endpoint),
+        std::env::var("ANAPHASE_SECURITY_GATE_URL").ok().as_deref(),
+    )
+    .ok_or_else(|| "tuck_gate_url_missing".to_string())?;
+    let token = std::env::var(GATE_TOKEN_ENV).ok();
+    let gate = HttpSecurityGate::with_token(&url, DEFAULT_GATE_TIMEOUT, token);
+    let check = GateCheck {
+        job_id: "up-readiness-preflight".to_string(),
+        index: 0,
+        scope: env!("CARGO_PKG_NAME").to_string(),
+        tool: "up-readiness-preflight".to_string(),
+        args_json: "{}".to_string(),
+        identity_labels: std::collections::BTreeMap::new(),
+    };
+    let verdict = runtime.block_on(gate.check(&check));
+    match verdict {
+        GateVerdict::AuthFailure { kind, reason } => {
+            Err(format!("tuck_gate_auth_failed: {kind:?}: {reason}"))
+        }
+        GateVerdict::GateUnavailable(reason) => Err(format!("tuck_gate_unavailable: {reason}")),
+        other => Ok(other.label()),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // -- welcome ----------------------------------------------------------
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
@@ -204,7 +452,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if missing.is_empty() {
         println!("  [ok] 全部组件已就绪");
     } else if !blocked {
-        println!("  [i] 缺失项可按提示构建；Tentacle/Cellrix 缺失不会阻塞（fail-open）");
+        println!("  [i] 缺失项可按提示构建；Tentacle 缺失将在启动阶段 fail-closed（不再 Noop 冒充就绪）");
     }
     if blocked {
         println!("\n[停] 缺少 Anaphase 本体，无法启动。构建后重试:");
@@ -216,27 +464,105 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("      菜单 [3] 配置说明 可查看如何开启");
     }
 
-    // 5. Start Tentacle (fail-open: missing binary -> offline Noop, warn).
+    // 4b. Caller credential + server-side hash table. Fail closed before any
+    // child starts: an operator source is validated, or a per-run key is
+    // generated in memory; only SHA-256 ever reaches the protected state dir.
+    println!("\n[凭据]");
+    let state_dir = resolve_up_state_dir().unwrap_or_else(|e| fail_closed(&e));
+    let (caller_origin, caller_table) = provision_tentacle_caller_auth(&state_dir)
+        .unwrap_or_else(|e| fail_closed(&e));
+    println!("  [i] Tentacle caller key 来源: {}", caller_origin.label());
+    println!("  [i] 服务端密钥表（仅哈希）: {}", caller_table.display());
+    let probe_rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("up_probe_runtime_failed: {e}"))?;
+    let endpoint = format!("http://127.0.0.1:{grpc_port}");
+
+    // 5. Start Tentacle with the server-side hash table, then prove the real
+    // caller credential authenticates and ListManifests returns a real catalog.
     println!("\n[启动]");
-    let mut tentacle: Option<Child> = None;
-    if tentacle_bin.exists() {
-        tentacle = Some(Command::new(&tentacle_bin)
+    if !tentacle_bin.exists() {
+        fail_closed(&format!(
+            "Tentacle 未找到（{}）→ 无法建立真实工具目录；请先 cd helix-tentacle && cargo build",
+            tentacle_bin.display()
+        ));
+    }
+    let mut tentacle: Option<Child> = Some(
+        Command::new(&tentacle_bin)
             .args(["--transport", "grpc", "--grpc-port", &grpc_port.to_string(), "--plugins-dir"])
             .arg(&fixtures_dir)
+            .arg("--caller-keys")
+            .arg(&caller_table)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?);
-        wait_for_port(grpc_port, "tentacle grpc")?;
-        println!("  [ok] Tentacle 就绪: gRPC :{grpc_port}（fixtures: {}）", fixtures_dir.display());
-    } else {
-        println!("  [warn] Tentacle 未找到 → Anaphase 离线执行（Noop）");
+            .spawn()
+            .unwrap_or_else(|e| fail_closed(&format!("tentacle_spawn_failed: {e}"))),
+    );
+    if let Err(e) = wait_for_port(grpc_port, "tentacle grpc") {
+        kill_child(&mut tentacle);
+        fail_closed(&format!("tentacle_unavailable: {e}（工具链未就绪）"));
     }
+    let tool_names = match probe_tool_catalog(&probe_rt, &endpoint) {
+        Ok(names) if !names.is_empty() => names,
+        Ok(_) => {
+            kill_child(&mut tentacle);
+            fail_closed("tool_catalog_empty: 真实 ListManifests 返回 0 个工具（工具链未就绪）");
+        }
+        Err(e) => {
+            kill_child(&mut tentacle);
+            fail_closed(&format!("{e}（工具链未就绪）"));
+        }
+    };
+    let tool_count = tool_names.len();
+    println!(
+        "  [ok] Tentacle 就绪且调用方鉴权通过: gRPC :{grpc_port}（真实工具目录 {tool_count} 个: {}）",
+        tool_names.join(", ")
+    );
 
-    // 5a. Tuck gate. If config names tuck_endpoint, an unreachable Tuck makes
-    // `run_cycle_gated` refuse every send (fail-closed): no event, no reply.
-    // Start it here so one command gives a usable chat; unconfigured ⇒ no gate.
+    // 5a. Tuck gate. If config names tuck_endpoint, an unreachable or
+    // unauthenticated Tuck is fail-closed: start it, then prove the gate
+    // credential through the real /v1/security/gate contract before starting
+    // Anaphase. Unconfigured -> explicitly ungoverned (never a fake pass).
     let mut tuck: Option<Child> = None;
-    if let Some(_) = tuck_ep { if TcpStream::connect(("127.0.0.1", tuck_port)).is_ok() { println!("  [ok] Tuck gate 已在运行: :{tuck_port}"); } else if tuck_bin.exists() && tuck_cfg.exists() { tuck = Some(Command::new(&tuck_bin).arg("-c").arg(&tuck_cfg).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?); wait_for_port(tuck_port, "tuck gate")?; println!("  [ok] Tuck gate 就绪: :{tuck_port}"); } else { println!("  [✗] 配置了 tuck_endpoint :{tuck_port}，但 Tuck 不可用（{}）或配置缺失（{}）", tuck_bin.display(), tuck_cfg.display()); println!("      Tuck 是 fail-closed gate：不启动它，发送会被拒。构建 Tuck，或从 config 删除 tuck_endpoint（= 明确 ungoverned）后再运行。"); return Ok(()); } }
+    if let Some(ep) = tuck_ep {
+        if TcpStream::connect(("127.0.0.1", tuck_port)).is_ok() {
+            println!("  [i] Tuck gate 已在运行: :{tuck_port}，执行认证预检");
+        } else if tuck_bin.exists() && tuck_cfg.exists() {
+            let child = Command::new(&tuck_bin)
+                .arg("-c")
+                .arg(&tuck_cfg)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap_or_else(|e| {
+                    kill_child(&mut tentacle);
+                    fail_closed(&format!("tuck_spawn_failed: {e}（工具链未就绪）"))
+                });
+            tuck = Some(child);
+            if let Err(e) = wait_for_port(tuck_port, "tuck gate") {
+                kill_child(&mut tuck);
+                kill_child(&mut tentacle);
+                fail_closed(&format!("tuck_gate_unavailable: {e}（工具链未就绪）"));
+            }
+        } else {
+            kill_child(&mut tentacle);
+            fail_closed(&format!(
+                "tuck_gate_unavailable: 配置了 tuck_endpoint :{tuck_port}，但 Tuck 不可用（{}）或配置缺失（{}）；构建 Tuck，或从 config 删除 tuck_endpoint（= 明确 ungoverned）后再运行",
+                tuck_bin.display(), tuck_cfg.display()
+            ));
+        }
+        match probe_tuck_gate(&probe_rt, ep) {
+            Ok(detail) => println!("  [ok] Tuck gate 就绪且认证通过: :{tuck_port}（预检判定: {detail}）"),
+            Err(e) => {
+                kill_child(&mut tuck);
+                kill_child(&mut tentacle);
+                fail_closed(&format!("{e}（Tuck gate fail-closed，未启动 Anaphase）"));
+            }
+        }
+    } else {
+        println!("  [i] 未配置 tuck_endpoint → Tuck gate 未启用（明确 ungoverned，不伪装已治理）");
+    }
 
     // 5b. Start Mind (fail-open: missing binary/config -> no subconscious,
     //      warn — Anaphase still runs; Mind is an enhancement, never a
@@ -313,7 +639,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 6. Start Anaphase with the endpoints injected via env.
-    let endpoint = format!("http://127.0.0.1:{grpc_port}");
     // Process-global like the Mind endpoint: the cockpit stdio agent and
     // every child inherit the Tentacle endpoint without per-command copies.
     std::env::set_var("ANAPHASE_TENTACLE_ENDPOINT", &endpoint);
@@ -337,11 +662,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut anaphase = Command::new(&anaphase_bin)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
+        .spawn()
+        .unwrap_or_else(|e| {
+            kill_child(&mut tuck);
+            kill_child(&mut tentacle);
+            fail_closed(&format!("anaphase_spawn_failed: {e}"))
+        });
 
     // 7. Probe the snapshot endpoint (physical fact: HTTP is listening).
-    wait_for_port(snapshot_port, "anaphase snapshot")?;
+    if let Err(e) = wait_for_port(snapshot_port, "anaphase snapshot") {
+        let _ = anaphase.kill();
+        let _ = anaphase.wait();
+        kill_child(&mut tuck);
+        kill_child(&mut tentacle);
+        fail_closed(&format!("anaphase_unavailable: {e}"));
+    }
     println!("  [ok] Anaphase 就绪: snapshot :{snapshot_port}（模式: {}）", anaphase::session_events::mode_wire_opt(anaphase_cfg.run_cycle.mode).unwrap_or("undeclared"));
+    let gate_ready = if tuck_ep.is_some() { "Tuck gate 已认证" } else { "Tuck gate 未配置（ungoverned）" };
+    println!("  [ok] 启动前检查通过: Tentacle 调用方鉴权 + 真实工具目录（{tool_count} 个）；{gate_ready}");
 
     // 7b. WebUI = `cellrix-cli serve`（与 TUI 同一个动作桥；自己持有长连接 anaphase）。
     // 2026-12-18：旧 cellrix-web 不是这条发送链，up 以前拉错面板 ⇒ 页面拿不到可发的话。
