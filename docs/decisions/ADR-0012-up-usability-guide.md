@@ -1,6 +1,8 @@
 # ADR-0012: 易用引导 UX（G-5）——`up` 首跑引导
 
-- **状态**: Accepted
+> **历史/已被取代说明（2026-12-30）**：本 ADR 的“Tentacle/Cellrix 缺失 fail-open”等早期引导口径，已被 default-switch-2（真实 Tentacle/Tuck gate 预检失败即 fail-closed，不再以 Noop 冒充就绪）及 default-switch-3a（caller-key 环境暴露面收边）取代；引导文案仍在，但就绪条件以现行 fail-closed 行为为准。以下历史正文保留原样，未改写。
+
+- **状态**: Accepted（历史正文；现行行为见顶部取代说明）
 - **日期**: 2026-09-06
 - **关联**: ADR-0011（bootstrap `up`）、候选 G（驾驶舱）、用户约束（2026-09-06：**"不希望我或者用户需要一大堆 cli 来操作！需要设计引导……易用性真的非常重要，否则看起来就是个人玩具项目"**）
 - **仓库**: Anaphase（src/bin/up.rs）

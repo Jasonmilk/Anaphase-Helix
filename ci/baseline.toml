@@ -947,10 +947,10 @@ reason = "deployment-layer HTTP safety audit adapter (ANAPHASE_SAFETY_AUDIT_URL)
 
 [[seed]]
 target = "src/identity_prompt.rs"
-ncloc  = 232
+ncloc  = 245
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly extracted from main.rs for legacy and Foundation single-source consumption; returns degraded reasons instead of silently dropping probe failures; first measured size 221 NOCL; default-switch-1 (2026-12-30) reads Tentacle caller credential before probing and reports named failure (measured 221 -> 224); default-switch-2 (2026-12-30) separates Tentacle Unauthenticated/PermissionDenied rejection into tentacle_auth_failure for early 503 without changing ordinary named degradation (measured 224 -> 232)"
+reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly extracted from main.rs for legacy and Foundation single-source consumption; returns degraded reasons instead of silently dropping probe failures; first measured size 221 NOCL; default-switch-1 (2026-12-30) reads Tentacle caller credential before probing and reports named failure (measured 221 -> 224); default-switch-2 (2026-12-30) separates Tentacle Unauthenticated/PermissionDenied rejection into tentacle_auth_failure for early 503 without changing ordinary named degradation (measured 224 -> 232); default-switch-3a (2026-12-30) includes Tentacle empty-table `Unavailable: GATE_AUTH_UNAVAILABLE` as a named auth rejection with a focused classifier test (measured 232 -> 245)"
 
 [[seed]]
 target = "src/foundation_entry.rs"
@@ -983,6 +983,6 @@ reason = "canonicalization rework (2026-12-30): Redaction::apply_value is shared
 # here until the file can be split into focused modules; revisit by due date.
 [[split_window]]
 target    = "src/bin/up.rs"
-allowance = 127
-reason    = "default-switch-2 (2026-12-30) fail-closed caller-key provisioning, Tentacle --caller-keys + real ListManifests probe, Tuck gate auth preflight and readiness gate: measured 890 NOCL = base 545 + fix cap 218 + bounded 127"
+allowance = 197
+reason    = "default-switch-2 (2026-12-30) fail-closed caller-key provisioning, Tentacle --caller-keys + real ListManifests probe, Tuck gate auth preflight and readiness gate: measured 890 NOCL = base 545 + fix cap 218 + bounded 127; default-switch-3a (2026-12-30) adds protected Anaphase-only credential/launcher, removes caller-key env from up before spawning and explicitly strips it from every non-Anaphase child, plus HELIX_CELLRIX_CLI override: measured 890 -> 960 NOCL (+70, bounded allowance raised 127 -> 197 = 960 - 545 - 218)"
 due       = "2027-06-30"

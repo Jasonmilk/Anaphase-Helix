@@ -66,6 +66,8 @@ const UP_STATE_DIR_ENV: &str = "HELIX_UP_STATE_DIR";
 const CALLER_KEYS_TABLE_FILE: &str = "tentacle-caller-keys.json";
 const CALLER_KEY_SCOPES: [&str; 2] = ["manifest:read", "execute"];
 const EPHEMERAL_CALLER_KEY_ID: &str = "anaphase-up";
+const ANAPHASE_CREDENTIAL_FILE: &str = "anaphase-caller-credential";
+const ANAPHASE_LAUNCHER_FILE: &str = "anaphase-launcher.sh";
 
 /// A missing component with a concrete build hint (G-5 prereq guide).
 struct Missing {
@@ -268,6 +270,38 @@ fn read_operator_caller_key(
     Ok((raw, CallerKeyOrigin::OperatorFile))
 }
 
+fn write_protected_file(path: &Path, content: &[u8], mode: u32, label: &str) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{label}_unwritable: {}: {e}", path.display())),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(mode);
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("{label}_unwritable: {}: {e}", path.display()))?;
+    file.write_all(content)
+        .map_err(|e| format!("{label}_write_failed: {}: {e}", path.display()))?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("{label}_chmod_failed: {}: {e}", path.display()))?;
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("{label}_unreadable: {}: {e}", path.display()))?;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return Err(format!(
+                "{label}_insecure_permissions: {} must not be group/other accessible",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn write_caller_keys_table(state_dir: &Path, raw_credential: &str) -> Result<PathBuf, String> {
     let (key_id, secret) = raw_credential
         .split_once('.')
@@ -285,39 +319,58 @@ fn write_caller_keys_table(state_dir: &Path, raw_credential: &str) -> Result<Pat
     });
     let text = serde_json::to_string_pretty(&body)
         .map_err(|e| format!("tentacle_caller_keys_table_serialize_failed: {e}"))?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options
-        .open(&path)
-        .map_err(|e| format!("tentacle_caller_keys_table_unwritable: {}: {e}", path.display()))?;
-    file.write_all(text.as_bytes())
-        .map_err(|e| format!("tentacle_caller_keys_table_write_failed: {}: {e}", path.display()))?;
-    drop(file);
-    #[cfg(unix)]
-    {
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("tentacle_caller_keys_table_chmod_failed: {}: {e}", path.display()))?;
-        let meta = std::fs::metadata(&path)
-            .map_err(|e| format!("tentacle_caller_keys_table_unreadable: {}: {e}", path.display()))?;
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(format!(
-                "tentacle_caller_keys_table_insecure_permissions: {} must not be group/other accessible",
-                path.display()
-            ));
-        }
-    }
+    write_protected_file(&path, text.as_bytes(), 0o600, "tentacle_caller_keys_table")?;
     Ok(path)
+}
+
+fn shell_quote_single(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn write_anaphase_launcher(
+    state_dir: &Path,
+    raw_credential: &str,
+    anaphase_bin: &Path,
+) -> Result<PathBuf, String> {
+    ensure_protected_dir(state_dir)?;
+    let credential_path = state_dir.join(ANAPHASE_CREDENTIAL_FILE);
+    write_protected_file(
+        &credential_path,
+        format!("{raw_credential}\n").as_bytes(),
+        0o600,
+        "anaphase_caller_credential",
+    )?;
+    let launcher_path = state_dir.join(ANAPHASE_LAUNCHER_FILE);
+    let script = format!(
+        "#!/bin/sh\nset -eu\nANAPHASE_TENTACLE_CALLER_KEY=\"$(cat {})\"\nexport ANAPHASE_TENTACLE_CALLER_KEY\nunset ANAPHASE_TENTACLE_CALLER_KEY_FILE\nexec {} \"$@\"\n",
+        shell_quote_single(&credential_path.to_string_lossy()),
+        shell_quote_single(&anaphase_bin.to_string_lossy()),
+    );
+    write_protected_file(&launcher_path, script.as_bytes(), 0o700, "anaphase_launcher")?;
+    Ok(launcher_path)
+}
+
+/// Remove caller-key inputs from every child command; only the Anaphase
+/// launcher reads the protected credential file and exports the key itself.
+fn without_caller_key_env(cmd: &mut Command) -> &mut Command {
+    cmd.env_remove(CALLER_KEY_ENV).env_remove(CALLER_KEY_FILE_ENV)
+}
+
+struct CallerAuthProvision {
+    origin: CallerKeyOrigin,
+    table_path: PathBuf,
+    raw: String,
 }
 
 /// Resolve the single caller credential used by both Tentacle's server-side
 /// hash table and Anaphase's client env. An operator source is validated by
 /// the production credential parser; an absent source generates a per-run
-/// credential kept only in process memory. Only the SHA-256 table is written.
+/// credential. Only the SHA-256 table and a 0600 protected credential file
+/// (read by the Anaphase-only launcher) are written; no unrelated child
+/// inherits caller-key env.
 fn provision_tentacle_caller_auth(
     state_dir: &Path,
-) -> Result<(CallerKeyOrigin, PathBuf), String> {
+) -> Result<CallerAuthProvision, String> {
     let direct_present = std::env::var_os(CALLER_KEY_ENV).is_some();
     let file_present = std::env::var_os(CALLER_KEY_FILE_ENV).is_some();
     let (raw, origin) = if direct_present || file_present {
@@ -325,20 +378,23 @@ fn provision_tentacle_caller_auth(
             .map_err(|e| format!("tentacle_caller_key_fail_closed: {e}"))?;
         read_operator_caller_key(direct_present, file_present)?
     } else {
-        let generated = generate_ephemeral_caller_key()?;
-        std::env::set_var(CALLER_KEY_ENV, &generated);
-        (generated, CallerKeyOrigin::Ephemeral)
+        (generate_ephemeral_caller_key()?, CallerKeyOrigin::Ephemeral)
     };
-    let table = write_caller_keys_table(state_dir, &raw)?;
-    Ok((origin, table))
+    // The caller key is injected only into Anaphase (via the launcher); no
+    // descendant inherits operator env or a `_FILE` pointer.
+    std::env::remove_var(CALLER_KEY_ENV);
+    std::env::remove_var(CALLER_KEY_FILE_ENV);
+    let table_path = write_caller_keys_table(state_dir, &raw)?;
+    Ok(CallerAuthProvision { origin, table_path, raw })
 }
 
 fn probe_tool_catalog(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,
+    raw_credential: &str,
 ) -> Result<Vec<String>, String> {
     runtime.block_on(async {
-        let credential = TentacleCallerCredential::from_env()?;
+        let credential = TentacleCallerCredential::from_value(raw_credential)?;
         let mut adapter = GrpcTentacleAdapter::new(endpoint, credential)
             .await
             .map_err(|e| format!("tool_catalog_connect_failed: {e}"))?;
@@ -404,7 +460,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root.join("Helix-Mind/target/debug/helix-mind-cli"));
     let anaphase_bin = cwd.join("target/debug/anaphase");
-    let cellrix_cli = workspace_root.join("Cellrix/target/debug/cellrix-cli");
+    let cellrix_cli = std::env::var("HELIX_CELLRIX_CLI").ok().filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root.join("Cellrix/target/debug/cellrix-cli"));
     let mock_agent = workspace_root.join("Cellrix/target/debug/mock-agent");
     let tuck_bin = std::env::var("HELIX_TUCK").ok().filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| workspace_root.join("Tuck/target/debug/tuck")); let tuck_cfg = std::env::var("HELIX_TUCK_CONFIG").ok().filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| workspace_root.join("Tuck/config.toml"));
 
@@ -464,15 +522,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("      菜单 [3] 配置说明 可查看如何开启");
     }
 
-    // 4b. Caller credential + server-side hash table. Fail closed before any
-    // child starts: an operator source is validated, or a per-run key is
-    // generated in memory; only SHA-256 ever reaches the protected state dir.
+    // 4b. Caller credential: validate an operator source (or generate a
+    // per-run key); write only SHA-256 to the server table plus a 0600
+    // credential file read by the Anaphase-only launcher; remove caller-key
+    // env from `up` itself before any child starts.
     println!("\n[凭据]");
     let state_dir = resolve_up_state_dir().unwrap_or_else(|e| fail_closed(&e));
-    let (caller_origin, caller_table) = provision_tentacle_caller_auth(&state_dir)
+    let caller = provision_tentacle_caller_auth(&state_dir)
         .unwrap_or_else(|e| fail_closed(&e));
-    println!("  [i] Tentacle caller key 来源: {}", caller_origin.label());
-    println!("  [i] 服务端密钥表（仅哈希）: {}", caller_table.display());
+    println!("  [i] Tentacle caller key 来源: {}", caller.origin.label());
+    println!("  [i] 服务端密钥表（仅哈希）: {}", caller.table_path.display());
     let probe_rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -488,14 +547,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tentacle_bin.display()
         ));
     }
+    let mut tentacle_cmd = Command::new(&tentacle_bin);
+    tentacle_cmd
+        .args(["--transport", "grpc", "--grpc-port", &grpc_port.to_string(), "--plugins-dir"])
+        .arg(&fixtures_dir)
+        .arg("--caller-keys")
+        .arg(&caller.table_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    without_caller_key_env(&mut tentacle_cmd);
     let mut tentacle: Option<Child> = Some(
-        Command::new(&tentacle_bin)
-            .args(["--transport", "grpc", "--grpc-port", &grpc_port.to_string(), "--plugins-dir"])
-            .arg(&fixtures_dir)
-            .arg("--caller-keys")
-            .arg(&caller_table)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+        tentacle_cmd
             .spawn()
             .unwrap_or_else(|e| fail_closed(&format!("tentacle_spawn_failed: {e}"))),
     );
@@ -503,7 +565,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         kill_child(&mut tentacle);
         fail_closed(&format!("tentacle_unavailable: {e}（工具链未就绪）"));
     }
-    let tool_names = match probe_tool_catalog(&probe_rt, &endpoint) {
+    let tool_names = match probe_tool_catalog(&probe_rt, &endpoint, &caller.raw) {
         Ok(names) if !names.is_empty() => names,
         Ok(_) => {
             kill_child(&mut tentacle);
@@ -529,16 +591,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if TcpStream::connect(("127.0.0.1", tuck_port)).is_ok() {
             println!("  [i] Tuck gate 已在运行: :{tuck_port}，执行认证预检");
         } else if tuck_bin.exists() && tuck_cfg.exists() {
-            let child = Command::new(&tuck_bin)
-                .arg("-c")
-                .arg(&tuck_cfg)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap_or_else(|e| {
-                    kill_child(&mut tentacle);
-                    fail_closed(&format!("tuck_spawn_failed: {e}（工具链未就绪）"))
-                });
+            let mut tuck_cmd = Command::new(&tuck_bin);
+            tuck_cmd.arg("-c").arg(&tuck_cfg).stdout(Stdio::null()).stderr(Stdio::null());
+            without_caller_key_env(&mut tuck_cmd);
+            let child = tuck_cmd.spawn().unwrap_or_else(|e| {
+                kill_child(&mut tentacle);
+                fail_closed(&format!("tuck_spawn_failed: {e}（工具链未就绪）"))
+            });
             tuck = Some(child);
             if let Err(e) = wait_for_port(tuck_port, "tuck gate") {
                 kill_child(&mut tuck);
@@ -564,6 +623,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("  [i] 未配置 tuck_endpoint → Tuck gate 未启用（明确 ungoverned，不伪装已治理）");
     }
 
+    // 5a-bis. Write the Anaphase-only launcher/credential only after both
+    // probes succeeded, so failed credential/Tuck preflights leave no
+    // plaintext credential behind in the state dir.
+    let anaphase_launcher = match write_anaphase_launcher(&state_dir, &caller.raw, &anaphase_bin) {
+        Ok(path) => path,
+        Err(e) => {
+            kill_child(&mut tuck);
+            kill_child(&mut tentacle);
+            fail_closed(&e);
+        }
+    };
+
     // 5b. Start Mind (fail-open: missing binary/config -> no subconscious,
     //      warn — Anaphase still runs; Mind is an enhancement, never a
     //      dependency for the conscious loop).
@@ -575,14 +646,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             write_minimal_mind_config(&mind_cfg, &mind_cfg_dir, mind_port, &workspace_root)?;
             println!("  [i] Mind 默认配置已生成: {}（自定义可用 Helix-Mind/config.toml）", mind_cfg.display());
         }
-        let child = Command::new(&mind_bin)
+        let mut mind_cmd = Command::new(&mind_bin);
+        mind_cmd
             .arg("-c")
             .arg(&mind_cfg)
             .arg("run")
             .current_dir(mind_cfg.parent().unwrap_or_else(|| Path::new(".")))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        without_caller_key_env(&mut mind_cmd);
+        let child = mind_cmd.spawn()?;
         wait_for_port(mind_port, "mind grpc")?;
         println!("  [ok] Mind 就绪: gRPC :{mind_port}（潜意识层已接入）");
         Some(child)
@@ -613,8 +686,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if http_probe_ok(port, health_path) {
                 println!("  [ok] FlowModus 读面已在运行: {base}");
             } else if fm_bin.exists() && fm_dir.exists() {
-                match Command::new(&fm_bin).args(["serve", "--port", &port.to_string()]).current_dir(&fm_dir)
-                    .stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                let mut fm_cmd = Command::new(&fm_bin);
+                fm_cmd.args(["serve", "--port", &port.to_string()]).current_dir(&fm_dir)
+                    .stdout(Stdio::null()).stderr(Stdio::null());
+                without_caller_key_env(&mut fm_cmd);
+                match fm_cmd.spawn() {
                     Ok(child) => {
                         flowmodus = Some(child);
                         match wait_for_port(port, "flowmodus serve") {
@@ -659,15 +735,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::env::set_var("ANAPHASE_CONFIG", cfg);
         }
     }
-    let mut anaphase = Command::new(&anaphase_bin)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap_or_else(|e| {
-            kill_child(&mut tuck);
-            kill_child(&mut tentacle);
-            fail_closed(&format!("anaphase_spawn_failed: {e}"))
-        });
+    let mut anaphase_cmd = Command::new(&anaphase_launcher);
+    anaphase_cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    without_caller_key_env(&mut anaphase_cmd);
+    let mut anaphase = anaphase_cmd.spawn().unwrap_or_else(|e| {
+        kill_child(&mut tuck);
+        kill_child(&mut tentacle);
+        fail_closed(&format!("anaphase_spawn_failed: {e}"))
+    });
 
     // 7. Probe the snapshot endpoint (physical fact: HTTP is listening).
     if let Err(e) = wait_for_port(snapshot_port, "anaphase snapshot") {
@@ -686,7 +761,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let web_port = std::env::var("WEB_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(WEB_PORT_DEFAULT);
     let mut web: Option<Child> = None;
     if cellrix_cli.exists() {
-        match Command::new(&cellrix_cli).args(["serve", "--mode", "stdio", "--exec"]).arg(&anaphase_bin).args(["--bind", &format!("127.0.0.1:{web_port}")]).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        let exec = shell_quote_single(&anaphase_launcher.to_string_lossy());
+        let mut web_cmd = Command::new(&cellrix_cli);
+        web_cmd
+            .args(["serve", "--mode", "stdio", "--exec"])
+            .arg(&exec)
+            .args(["--bind", &format!("127.0.0.1:{web_port}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        without_caller_key_env(&mut web_cmd);
+        match web_cmd.spawn() {
             Ok(child) => { web = Some(child); match wait_for_port(web_port, "cellrix web") {
                 Ok(()) => println!("  [ok] WebUI 就绪: http://127.0.0.1:{web_port}（界面·半成品）"),
                 Err(e) => println!("  [warn] WebUI 端口 :{web_port} 未就绪（{e}；栈照常运行）"),
@@ -701,7 +785,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         menu_loop(
             &mut tentacle,
             &mut anaphase,
-            &anaphase_bin,
+            &anaphase_launcher,
             &cellrix_cli,
             grpc_port,
             snapshot_port,
@@ -730,7 +814,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn menu_loop(
     tentacle: &mut Option<Child>,
     anaphase: &mut Child,
-    anaphase_bin: &Path,
+    anaphase_launcher: &Path,
     cellrix_cli: &Path,
     grpc_port: u16,
     snapshot_port: u16,
@@ -759,12 +843,14 @@ fn menu_loop(
                     // same assembly as the daemon (Mind + Tentacle + rails).
                     // mock-agent stays available for demos via cellrix-cli.
                     println!("  [ok] 拉起驾驶舱（Anaphase 本体；退出后回到本菜单）...");
-                    let exec = format!("{} --mode stdio", anaphase_bin.display());
-                    let status = Command::new(cellrix_cli)
+                    let exec = shell_quote_single(&anaphase_launcher.to_string_lossy());
+                    let mut cockpit_cmd = Command::new(cellrix_cli);
+                    cockpit_cmd
                         .args(["run", "--mode", "stdio", "--exec"])
                         .arg(&exec)
-                        .args(["--anaphase-endpoint", &format!("http://127.0.0.1:{snapshot_port}")])
-                        .status()?;
+                        .args(["--anaphase-endpoint", &format!("http://127.0.0.1:{snapshot_port}")]);
+                    without_caller_key_env(&mut cockpit_cmd);
+                    let status = cockpit_cmd.status()?;
                     println!("  驾驶舱已退出（{}）", status);
                 } else {
                     println!("  [warn] Cellrix 二进制未找到 → 跳过（构建后重试）");

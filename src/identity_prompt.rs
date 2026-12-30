@@ -42,6 +42,12 @@ When you need a tool, end your reply with ONLY: {{\"calls\":[{{\"tool\":\"NAME\"
 const SOURCE_DISCIPLINE: &str = "[source discipline — no silent guessing]\n\
 For current, time-sensitive, or external factual questions, if this turn has no Citable L2 claim supporting the answer, call web_search before answering. A search hit is a source, not a verified claim: cite the source and do not invent claim_ids. If you use an L2 claim, cite its name and claim_id; green verification is still candidate-only (admitted=false). If search results are irrelevant or you cannot verify or derive, say so; do not loop on repeated searches.";
 
+fn is_tentacle_auth_rejection(error: &str) -> bool {
+    error.starts_with("Unauthenticated:")
+        || error.starts_with("PermissionDenied:")
+        || error.starts_with("Unavailable: GATE_AUTH_UNAVAILABLE")
+}
+
 pub async fn build_identity_block(config: &Config) -> IdentityAssembly {
     use crate::adapters::tentacle::{GrpcTentacleAdapter, TentacleCallerCredential};
     let mut parts: Vec<String> = Vec::new();
@@ -90,7 +96,7 @@ vendor. If you do not know something, say so honestly.",
                 Err(e) => degraded.push(format!("tentacle_tools_unavailable: {e}")),
                 Ok(mut adapter) => match adapter.list_tools().await {
                     Err(e) => {
-                        if e.starts_with("Unauthenticated:") || e.starts_with("PermissionDenied:") {
+                        if is_tentacle_auth_rejection(&e) {
                             tentacle_auth_failure = Some(e.clone());
                         }
                         degraded.push(format!("tentacle_tools_unavailable: {e}"));
@@ -276,6 +282,15 @@ mod tests {
         assert!(SOURCE_DISCIPLINE.contains("web_search before answering"));
         assert!(SOURCE_DISCIPLINE.contains("not a verified claim"));
         assert!(SOURCE_DISCIPLINE.contains("admitted=false"));
+    }
+
+    #[test]
+    fn auth_rejection_classifier_includes_empty_table_only_as_named_prefix() {
+        assert!(is_tentacle_auth_rejection("Unauthenticated: INVALID_TOKEN"));
+        assert!(is_tentacle_auth_rejection("PermissionDenied: INSUFFICIENT_SCOPE"));
+        assert!(is_tentacle_auth_rejection("Unavailable: GATE_AUTH_UNAVAILABLE: empty caller key table"));
+        assert!(!is_tentacle_auth_rejection("Unavailable: transport error"));
+        assert!(!is_tentacle_auth_rejection("unavailable: GATE_AUTH_UNAVAILABLE lowercase"));
     }
 
     #[test]

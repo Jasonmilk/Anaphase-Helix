@@ -1,6 +1,8 @@
 # ADR-0011: 一条命令起全栈（bootstrap）——`up` 与 env 覆盖
 
-- **状态**: Accepted
+> **历史/已被取代说明（2026-12-30）**：本 ADR 记录的早期 `Tentacle 缺失 → fail-open/Noop`、无调用方鉴权/工具目录预检等 `up` 行为，已被 default-switch-2（`up` 真实工具目录与 fail-closed 就绪）及 default-switch-3a（caller-key 仅注入实际 Anaphase、其余子进程不继承）取代。现行 `up` 必须通过真实 Tentacle `ListManifests` 与 Tuck gate 认证预检才宣称就绪，失败具名退出非零。以下历史正文保留原样，未改写。
+
+- **状态**: Accepted（历史正文；现行行为见顶部取代说明）
 - **日期**: 2026-09-06
 - **关联**: 候选 G（驾驶舱）、ADR-0002（零硬编码）、ADR-0004（Tentacle 默认端口）、G-3（transport 契约修复）
 - **仓库**: Anaphase（src/bin/up.rs + src/config.rs env 覆盖）
