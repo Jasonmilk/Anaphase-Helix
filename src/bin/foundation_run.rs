@@ -5,7 +5,7 @@
 
 use anaphase::adapters::http_reasoning::HttpReasoningAdapter;
 use anaphase::adapters::mind::GrpcMindAdapter;
-use anaphase::adapters::tentacle::GrpcTentacleAdapter;
+use anaphase::adapters::tentacle::{GrpcTentacleAdapter, TentacleCallerCredential};
 use anaphase::config::AnaphaseConfig;
 use anaphase::kernel::JobStatus;
 use anaphase::ledger::Clock;
@@ -76,6 +76,8 @@ async fn main() {
 
 async fn run() -> Result<(), String> {
     let args = parse_args()?;
+    let tentacle_credential = TentacleCallerCredential::from_env()
+        .map_err(|e| format!("tentacle caller key: {e}"))?;
     let labels: BTreeMap<String, String> = match &args.identity_json {
         Some(raw) => serde_json::from_str(raw).map_err(|e| format!("--identity-json: {e}"))?,
         None => BTreeMap::new(),
@@ -87,7 +89,7 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| format!("connect mind: {e}"))?;
     let reason = HttpReasoningAdapter::new(&cfg, None);
-    let tentacle = GrpcTentacleAdapter::new(&args.tentacle_endpoint)
+    let tentacle = GrpcTentacleAdapter::new(&args.tentacle_endpoint, tentacle_credential)
         .await
         .map_err(|e| format!("connect tentacle: {e}"))?;
     let runtime = FoundationRuntime::new(

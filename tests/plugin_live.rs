@@ -46,6 +46,7 @@ fn spawn_real_tentacle(port: u16) -> Child {
     });
     let plugins = std::env::var("TENTACLE_PLUGINS_DIR")
         .unwrap_or_else(|_| "/tmp/d4-learn/stable".to_string());
+    let key_path = common::write_test_caller_keys_file();
     Command::new(&bin)
         .args([
             "--transport",
@@ -54,6 +55,8 @@ fn spawn_real_tentacle(port: u16) -> Child {
             &plugins,
             "--grpc-port",
             &port.to_string(),
+            "--caller-keys",
+            key_path.to_str().expect("key path UTF-8"),
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -69,7 +72,12 @@ fn spawn_real_tentacle(port: u16) -> Child {
 /// Poll until the gRPC endpoint accepts a client, then return the adapter.
 async fn connect_with_retry(endpoint: &str) -> anaphase::adapters::tentacle::GrpcTentacleAdapter {
     for _ in 0..60 {
-        if let Ok(a) = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(endpoint).await {
+        if let Ok(a) = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(
+            endpoint,
+            common::tentacle_credential(),
+        )
+        .await
+        {
             return a;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;

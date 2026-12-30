@@ -80,7 +80,7 @@ async fn wired(mock: MockTentacle) -> Pipeline {
     let (endpoint, _captured, shutdown_tx, handle) = spawn_mock_tentacle(mock).await;
     let config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
     let pipeline = Pipeline::new(
-        GrpcTentacleAdapter::new(&endpoint).await.unwrap(),
+        GrpcTentacleAdapter::new(&endpoint, common::tentacle_credential()).await.unwrap(),
         Box::new(FakeClock(1000)),
         config,
     );

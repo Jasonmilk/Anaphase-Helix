@@ -14,7 +14,7 @@ async fn execute_tool_roundtrip_returns_preset_data() {
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0,3.0]}"#);
     let (endpoint, _captured, _tx, _handle) = spawn_mock_tentacle(mock).await;
 
-    let adapter = GrpcTentacleAdapter::new(&endpoint).await.unwrap();
+    let adapter = GrpcTentacleAdapter::new(&endpoint, common::tentacle_credential()).await.unwrap();
     let resp = adapter
         .execute_tool("numbers", "{}", "tt_job-001#0")
         .await
@@ -31,7 +31,7 @@ async fn execute_tool_forwards_trace_id_verbatim() {
     let mock = MockTentacle::new().with_tool("rate", r#"{"numerator":10,"denominator":5}"#);
     let (endpoint, captured, _tx, _handle) = spawn_mock_tentacle(mock).await;
 
-    let adapter = GrpcTentacleAdapter::new(&endpoint).await.unwrap();
+    let adapter = GrpcTentacleAdapter::new(&endpoint, common::tentacle_credential()).await.unwrap();
     let trace_id = "tt_job-002#1";
     adapter.execute_tool("rate", "{}", trace_id).await.unwrap();
 
@@ -46,7 +46,7 @@ async fn execute_tool_failure_branch_propagates_error() {
     let mock = MockTentacle::new().with_failing_tool("rate", "division by zero");
     let (endpoint, _captured, _tx, _handle) = spawn_mock_tentacle(mock).await;
 
-    let adapter = GrpcTentacleAdapter::new(&endpoint).await.unwrap();
+    let adapter = GrpcTentacleAdapter::new(&endpoint, common::tentacle_credential()).await.unwrap();
     let resp = adapter
         .execute_tool("rate", "{}", "tt_job-003#0")
         .await
@@ -62,7 +62,7 @@ async fn execute_tool_transport_error_returns_err() {
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0]}"#);
     let (endpoint, _captured, shutdown_tx, _handle) = spawn_mock_tentacle(mock).await;
 
-    let adapter = GrpcTentacleAdapter::new(&endpoint).await.unwrap();
+    let adapter = GrpcTentacleAdapter::new(&endpoint, common::tentacle_credential()).await.unwrap();
     // Bring the server down, then the next call must fail at the transport layer.
     // ★ 语义预期同步（K26，2026-10-09）：**适配器这一层不变** —— 仍然返回 Err。
     //   变的是**它上面那层**：Pipeline::execute_calls 现在会为这个失败留下一条具名的账本行
@@ -94,7 +94,7 @@ async fn execution_failure_leaves_a_named_ledger_row() {
 
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0]}"#);
     let (endpoint, _captured, shutdown_tx, _handle) = spawn_mock_tentacle(mock).await;
-    let tentacle = GrpcTentacleAdapter::new(&endpoint).await.unwrap();
+    let tentacle = GrpcTentacleAdapter::new(&endpoint, common::tentacle_credential()).await.unwrap();
     let config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
     let mut pipeline = Pipeline::new(tentacle, Box::new(FakeClock(1000)), config);
 
@@ -153,7 +153,7 @@ impl MemoryAdapter for LodestoneMemory {
 async fn lodestone_builtin_routes_to_memory_adapter_not_tentacle() {
     let (endpoint, captured, _tx, _handle) =
         spawn_mock_tentacle(MockTentacle::new()).await;
-    let tentacle = GrpcTentacleAdapter::new(&endpoint).await.unwrap();
+    let tentacle = GrpcTentacleAdapter::new(&endpoint, common::tentacle_credential()).await.unwrap();
     let config = anaphase::pipeline::PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
     let mut pipeline = anaphase::pipeline::Pipeline::new(
         tentacle,

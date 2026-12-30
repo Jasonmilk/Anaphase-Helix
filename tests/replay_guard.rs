@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use anaphase::contract::derive_seen_bloom;
-use anaphase::pipeline::{resolve_binding, resolve_pipeline, Pipeline, PipelineBinding, PipelineConfig};
+use anaphase::pipeline::{resolve_binding_with_credential, resolve_pipeline, Pipeline, PipelineBinding, PipelineConfig};
 
 mod common;
 use common::{spawn_mock_tentacle, MockTentacle};
@@ -41,7 +41,10 @@ async fn wired_pipeline(
     let config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
     (
         Pipeline::new(
-            anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&endpoint)
+            anaphase::adapters::tentacle::GrpcTentacleAdapter::new(
+                &endpoint,
+                common::tentacle_credential(),
+            )
                 .await
                 .unwrap(),
             Box::new(anaphase::ledger::FakeClock(1000)),
@@ -85,8 +88,22 @@ async fn resolve_pipeline_fails_open_on_empty_or_bad_endpoint() {
     // Empty endpoint -> None (legacy echo fallback keeps working).
     assert!(resolve_pipeline(None, config.clone()).await.is_none());
     assert!(resolve_pipeline(Some(String::new()), config.clone()).await.is_none());
-    // Unreachable endpoint -> None, never a startup error (fail-open).
-    assert!(resolve_pipeline(Some("http://127.0.0.1:1".into()), config).await.is_none());
+    // Unreachable endpoint -> None, never a startup error (fail-open assembly).
+    let dead = resolve_binding_with_credential(
+        Some("http://127.0.0.1:1".into()),
+        config.clone(),
+        Ok(common::tentacle_credential()),
+    )
+    .await;
+    assert!(dead.into_bound().is_none());
+    let missing = resolve_binding_with_credential(
+        Some("http://127.0.0.1:1".into()),
+        config,
+        Err("tentacle_caller_key_missing: test".into()),
+    )
+    .await;
+    assert_eq!(missing.state(), "unreachable");
+    assert!(missing.refusal().unwrap().contains("tentacle_caller_key_missing"));
 }
 
 #[tokio::test]
@@ -94,7 +111,13 @@ async fn resolve_pipeline_wires_mock_endpoint() {
     let mock = MockTentacle::new().with_tool("numbers", "{}");
     let (endpoint, _captured, _tx, _handle) = spawn_mock_tentacle(mock.clone()).await;
     let config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
-    let pipeline = resolve_pipeline(Some(endpoint), config).await;
+    let pipeline = resolve_binding_with_credential(
+        Some(endpoint),
+        config,
+        Ok(common::tentacle_credential()),
+    )
+    .await
+    .into_bound();
     assert!(pipeline.is_some(), "configured endpoint must wire the pipeline");
 }
 
@@ -107,9 +130,19 @@ async fn resolve_pipeline_wires_mock_endpoint() {
 async fn resolve_binding_separates_unbound_from_unreachable() {
     let config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
 
-    let unbound = resolve_binding(None, config.clone()).await;
-    let empty = resolve_binding(Some(String::new()), config.clone()).await;
-    let unreachable = resolve_binding(Some("http://127.0.0.1:1".into()), config).await;
+    let unbound = resolve_binding_with_credential(None, config.clone(), Ok(common::tentacle_credential())).await;
+    let empty = resolve_binding_with_credential(
+        Some(String::new()),
+        config.clone(),
+        Ok(common::tentacle_credential()),
+    )
+    .await;
+    let unreachable = resolve_binding_with_credential(
+        Some("http://127.0.0.1:1".into()),
+        config,
+        Ok(common::tentacle_credential()),
+    )
+    .await;
 
     // 1) 三态名互不相同：出厂态 ≠ 环境故障。
     assert_eq!(unbound.state(), "unbound");
@@ -119,7 +152,6 @@ async fn resolve_binding_separates_unbound_from_unreachable() {
 
     // 2) 都不是 Bound（fail-open 装配保持不变：ADR-0007 D2 未被推翻）。
     assert!(!unbound.is_bound() && !empty.is_bound() && !unreachable.is_bound());
-
 
     // 3) 具名拒绝理由：都出声，但说的是不同的原因，且都不许是空串。
     let r_unbound = unbound.refusal().expect("unbound must name its refusal");
@@ -136,8 +168,34 @@ async fn resolve_binding_bound_names_no_refusal() {
     let mock = MockTentacle::new().with_tool("numbers", "{}");
     let (endpoint, _captured, _tx, _handle) = spawn_mock_tentacle(mock).await;
     let config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
-    let bound = resolve_binding(Some(endpoint), config).await;
+    let bound = resolve_binding_with_credential(
+        Some(endpoint),
+        config,
+        Ok(common::tentacle_credential()),
+    )
+    .await;
     assert_eq!(bound.state(), "bound");
     assert!(bound.refusal().is_none(), "a bound pipeline has nothing to refuse");
     assert!(matches!(bound, PipelineBinding::Bound(_)));
+}
+
+#[tokio::test]
+async fn missing_credential_refuses_before_opening_tentacle_connection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
+    let binding = resolve_binding_with_credential(
+        Some(format!("http://{addr}")),
+        config,
+        Err("tentacle_caller_key_missing: test".into()),
+    )
+    .await;
+    assert_eq!(binding.state(), "unreachable");
+    assert!(binding.refusal().unwrap().contains("tentacle_caller_key_missing"));
+    let accepted = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        listener.accept(),
+    )
+    .await;
+    assert!(accepted.is_err(), "missing credential must not connect to Tentacle");
 }

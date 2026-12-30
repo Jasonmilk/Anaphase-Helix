@@ -255,9 +255,9 @@ reason = "the health payload gains one governance key, kept separate from `ok`"
 
 [[fix_window]]
 target = "src/"
-cap    = 81
-k_id   = "B17,K16-M3"
-reason = "src/governance.rs (56 NCLOC) plus the payload key and startup line, measured at +40 for the directory. New files seed at birth individually but still count in the directory total, so without this they would be paid for out of the split window"
+cap    = 92
+k_id   = "B17,K16-M3,SD-01"
+reason = "src/governance.rs (56 NCLOC) plus the payload key and startup line, measured at +40 for the directory. New files seed at birth individually but still count in the directory total, so without this they would be paid for out of the split window; SD-01 default-switch-1 (2026-12-30) adds Tentacle caller-key adapter production lines (measured directory total 6466 against split 1582 + directory fix 92 = 6466)"
 
 # Two module declarations. The test module is declared here rather than inside
 # `governance.rs` because that file is a file, not a directory: a `mod` inside it
@@ -454,6 +454,23 @@ cap    = 104
 k_id   = "K-044"
 reason = "security_gate.rs (103 NCLOC of production code) plus its one-line module declaration. The 156 lines of tests are in security_gate_tests.rs, which the budget excludes as a test path, so they do not enter this number at all — an inline #[cfg(test)] mod would have more than doubled it for no shipped code"
 
+# SD-01 default-switch-1 (2026-12-30): GrpcTentacleAdapter always carries a
+# caller credential (env/file load, permission check, redacted Debug, tonic
+# interceptor on every RPC, named status mapping). Measured 79 -> 206 (+127):
+# 47 fit under the fix ceiling (max(47, 40% of 79)=47) and 80 ride this bounded
+# rewrite window; splitting the credential out would scatter one auth boundary.
+[[fix_window]]
+target = "src/adapters/tentacle.rs"
+cap    = 47
+k_id   = "SD-01"
+reason = "default-switch-1 (2026-12-30): Tentacle caller credential type, env/file loading, permission validation, redacted Debug, interceptor wiring, and named RPC status mapping (measured 79 -> 206; 47 under fix ceiling, remaining 80 under bounded split window)."
+
+[[split_window]]
+target    = "src/adapters/tentacle.rs"
+allowance = 80
+reason    = "SD-01 default-switch-1 (2026-12-30): the caller-key transport and credential boundary adds 127 NOCL to tentacle.rs (79 -> 206). Fix ceiling is max(47, 40% of 79)=47, leaving 80 under this bounded window; splitting the credential type away would scatter one security boundary across modules. Revisit by due date."
+due       = "2027-06-30"
+
 # The module declaration itself. One line, and it cannot be merged into another item
 # without writing two items on one line, which would trade a real NCLOC for a style
 # violation. Ratio ceiling for an 183-line file is max(36, 18) = 36.
@@ -474,12 +491,14 @@ reason = "one `pub mod` line registering the new HTTP security gate; FOUNDATION-
 # Both pits' lines therefore ride one cap, which is why `k_id` is a list.
 
 # SD-01 (2026-12-30): the new AuthFailure/GateUnavailable blocked reasons add 11
-# NOCL in pipeline/mod.rs (measured 405 -> 416; cap 23 -> 34).
+# NOCL in pipeline/mod.rs (measured 405 -> 416; cap 23 -> 34). default-switch-1
+# adds caller-key binding refusal before connection (measured 382 baseline -> 424;
+# existing fix cap 34 -> 42, still under max(47, 40% of 382)).
 [[fix_window]]
 target = "src/pipeline/mod.rs"
-cap    = 34
+cap    = 42
 k_id   = "B7, K-112,K17-L2-CLAIM,SD-01"
-reason = "B7 (+13): the `None` arm that blocks high-risk calls when no door-keeper is configured, and the message that names the explicit opt-out — measured 269 -> 282. K-112 (+8): `gate_presence()` and one stage-3 `gate` event per call, so a missing gate is recorded as absent instead of being indistinguishable from a gate that passed — measured 269 -> 290. Measured 269 -> 291 together; the cap sits one line above the measurement so a later edit has to come back and say so rather than slipping through"
+reason = "B7 (+13): the `None` arm that blocks high-risk calls when no door-keeper is configured, and the message that names the explicit opt-out — measured 269 -> 282. K-112 (+8): `gate_presence()` and one stage-3 `gate` event per call, so a missing gate is recorded as absent instead of being indistinguishable from a gate that passed — measured 269 -> 290. Measured 269 -> 291 together; the cap sits one line above the measurement so a later edit has to come back and say so rather than slipping through. SD-01 default-switch-1 (2026-12-30): resolve_binding fails closed before opening a Tentacle connection when the caller key is missing, naming the reason instead of falling back; measured 382 -> 424 (+42 total, cap 42)."
 
 # K-113: the trace export's arithmetic stopped depending on arrival order, and an
 # out-of-order stream is now refused at the door. The ledger-side half is
@@ -893,10 +912,10 @@ reason = "prompt construction and structured plan/final answer validation for th
 
 [[seed]]
 target = "src/bin/foundation_run.rs"
-ncloc  = 102
+ncloc  = 104
 counter = 2
 k_id   = "FOUNDATION-KR-01"
-reason = "real CLI entry wiring existing gRPC/HTTP adapters to FoundationRuntime"
+reason = "real CLI entry wiring existing gRPC/HTTP adapters to FoundationRuntime; default-switch-1 (2026-12-30) reads Tentacle caller credential before adapter construction (measured 102 -> 104)"
 
 [[seed]]
 target = "src/runtime/control.rs"
@@ -928,17 +947,17 @@ reason = "deployment-layer HTTP safety audit adapter (ANAPHASE_SAFETY_AUDIT_URL)
 
 [[seed]]
 target = "src/identity_prompt.rs"
-ncloc  = 221
+ncloc  = 224
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly extracted from main.rs for legacy and Foundation single-source consumption; returns degraded reasons instead of silently dropping probe failures; first measured size 221 NOCL"
+reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly extracted from main.rs for legacy and Foundation single-source consumption; returns degraded reasons instead of silently dropping probe failures; first measured size 221 NOCL; default-switch-1 (2026-12-30) reads Tentacle caller credential before probing and reports named failure (measured 221 -> 224)"
 
 [[seed]]
 target = "src/foundation_entry.rs"
-ncloc  = 337
+ncloc  = 339
 counter = 2
 k_id   = "FOUNDATION-MAINPATH-02"
-reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26); switchover 2026-12-30 wires kernel continuation, shared identity prompt and live-agent parity fields (measured 318 -> 337, +19)"
+reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26); switchover 2026-12-30 wires kernel continuation, shared identity prompt and live-agent parity fields (measured 318 -> 337, +19); default-switch-1 (2026-12-30) reads Tentacle caller credential before gate/identity connections (measured 337 -> 339, +2)"
 
 [[fix_window]]
 target = "src/run_cycle/safety_gate.rs"

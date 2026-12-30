@@ -461,6 +461,7 @@ async fn start_foundation_binary(
         .env_remove("ANAPHASE_SECURITY_GATE_URL")
         .env("ANAPHASE_SAFETY_AUDIT_URL", audit_url)
         .env("ANAPHASE_SECURITY_GATE_TOKEN", "synthetic-gate-token")
+        .env("ANAPHASE_TENTACLE_CALLER_KEY", common::tentacle_caller_key_value())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -608,6 +609,7 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
         .env_remove("ANAPHASE_SECURITY_GATE_URL")
         .env("ANAPHASE_SAFETY_AUDIT_URL", &audit_url)
         .env("ANAPHASE_SECURITY_GATE_TOKEN", "synthetic-gate-token")
+        .env("ANAPHASE_TENTACLE_CALLER_KEY", common::tentacle_caller_key_value())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -862,6 +864,7 @@ async fn http_chat_rejects_unresolvable_parent_job_ids_and_continues_kernel_peri
         .env_remove("ANAPHASE_SECURITY_GATE_URL")
         .env("ANAPHASE_SAFETY_AUDIT_URL", &audit_url)
         .env("ANAPHASE_SECURITY_GATE_TOKEN", "synthetic-gate-token")
+        .env("ANAPHASE_TENTACLE_CALLER_KEY", common::tentacle_caller_key_value())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -1335,7 +1338,7 @@ async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
         cfg.reasoning_model = Some("mock-model".into());
         let mind = GrpcMindAdapter::new(&mind_url, Default::default()).await.unwrap();
         let reason = HttpReasoningAdapter::new(&cfg, None);
-        let tentacle = GrpcTentacleAdapter::new(&tentacle_url).await.unwrap();
+        let tentacle = GrpcTentacleAdapter::new(&tentacle_url, common::tentacle_credential()).await.unwrap();
         let hitl = HITLApprover::new(Arc::new(move |_cmd: &str, _args: &[String]| outcome));
         let gate = HttpSecurityGate::new(&format!("{tuck_url}/v1/security/gate"), Duration::from_millis(800));
         let control = ControlChain {
@@ -1381,4 +1384,283 @@ async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
         let inspected = inspect_period(&events_dir, &report.period_id).unwrap();
         assert_eq!(inspected.status, "kernel");
     }
+}
+
+// ---------- Real binaries E2E: real Anaphase + real Tentacle + real Tuck gate ----------
+
+fn real_binary(env_name: &str, relative: &str) -> String {
+    std::env::var(env_name).unwrap_or_else(|_| {
+        format!("{}/{}", env!("CARGO_MANIFEST_DIR"), relative)
+    })
+}
+
+fn spawn_logged(
+    bin: &str,
+    args: &[String],
+    log_dir: &Path,
+    name: &str,
+) -> (std::process::Child, PathBuf, PathBuf) {
+    let out_path = log_dir.join(format!("{name}.stdout.log"));
+    let err_path = log_dir.join(format!("{name}.stderr.log"));
+    let out = std::fs::File::create(&out_path).unwrap();
+    let err = std::fs::File::create(&err_path).unwrap();
+    let child = std::process::Command::new(bin)
+        .args(args)
+        .stdout(Stdio::from(out))
+        .stderr(Stdio::from(err))
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn {bin}: {e}"));
+    (child, out_path, err_path)
+}
+
+async fn wait_tcp_port(port: u16, what: &str) {
+    for _ in 0..100 {
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{what} did not listen on 127.0.0.1:{port}");
+}
+
+fn write_real_tuck_config(dir: &Path, port: u16, gate_secret: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(gate_secret.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let rules = dir.join("tuck-access-rules.json");
+    std::fs::write(
+        &rules,
+        r#"[{"id":"allow-numbers-anaphase","scope":"anaphase","capability":"numbers","effect":"allow"}]"#,
+    )
+    .unwrap();
+    let config = format!(
+        r#"[server]
+host = "127.0.0.1"
+port = {port}
+
+[log]
+level = "info"
+format = "text"
+
+[audit]
+enabled = false
+log_path = "{}"
+
+[gateway]
+enabled = true
+upstream = "http://127.0.0.1:9/v1"
+api_key = "{}"
+audit_path = "{}"
+access_rules_path = "{}"
+access_observe_only = false
+
+[[gateway.gate_auth_keys]]
+key_id = "anaphase-e2e"
+principal = "anaphase"
+key_sha256 = "{hash}"
+allowed_scopes = ["anaphase"]
+not_after = "2035-01-01T00:00:00Z"
+revoked = false
+"#,
+        dir.join("tuck-core-audit.log").display(),
+        format!("synthetic-api-{}", uuid::Uuid::new_v4()),
+        dir.join("tuck-gateway-audit.chain").display(),
+        rules.display(),
+    );
+    let path = dir.join("real-tuck.toml");
+    std::fs::write(&path, config).unwrap();
+    path
+}
+
+fn read_log_pair(out: &Path, err: &Path) -> String {
+    format!(
+        "{}\n{}",
+        std::fs::read_to_string(out).unwrap_or_default(),
+        std::fs::read_to_string(err).unwrap_or_default()
+    )
+}
+
+async fn wait_ready_or_panic(
+    client: &reqwest::Client,
+    base: &str,
+    mut child: tokio::process::Child,
+) -> tokio::process::Child {
+    if wait_http_ready(client, base).await {
+        return child;
+    }
+    let _ = child.kill().await;
+    let out = child.wait_with_output().await.unwrap();
+    panic!(
+        "anaphase not ready at {base}; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: requires built helix-tentacle and Tuck binaries"]
+async fn foundation_http_chat_real_tentacle_caller_key_and_real_tuck_gate() {
+    let dir = temp_dir("real-e2e");
+    let caller_key = common::tentacle_caller_key_value().to_string();
+    let caller_secret = caller_key.split_once('.').unwrap().1.to_string();
+    let gate_secret = format!("synthetic-{}", uuid::Uuid::new_v4());
+    let gate_token = format!("anaphase-e2e.{gate_secret}");
+
+    let keys_path = common::write_test_caller_keys_file();
+    let tentacle_port = free_port();
+    let tentacle_args = vec![
+        "--transport".to_string(),
+        "grpc".to_string(),
+        "--plugins-dir".to_string(),
+        format!("{}/../helix-tentacle/fixtures", env!("CARGO_MANIFEST_DIR")),
+        "--grpc-port".to_string(),
+        tentacle_port.to_string(),
+        "--caller-keys".to_string(),
+        keys_path.display().to_string(),
+    ];
+    let (mut tentacle_child, tentacle_out, tentacle_err) = spawn_logged(
+        &real_binary("TENTACLE_BIN", "../helix-tentacle/target/debug/tentacle"),
+        &tentacle_args,
+        &dir,
+        "tentacle",
+    );
+    wait_tcp_port(tentacle_port, "real tentacle").await;
+    let tentacle_url = format!("http://127.0.0.1:{tentacle_port}");
+
+    let tuck_port = free_port();
+    let tuck_config = write_real_tuck_config(&dir, tuck_port, &gate_secret);
+    let tuck_args = vec!["-c".to_string(), tuck_config.display().to_string()];
+    let (mut tuck_child, tuck_out, tuck_err) = spawn_logged(
+        &real_binary("TUCK_BIN", "../Tuck/target/debug/tuck"),
+        &tuck_args,
+        &dir,
+        "tuck",
+    );
+    wait_tcp_port(tuck_port, "real tuck").await;
+    let tuck_url = format!("http://127.0.0.1:{tuck_port}");
+
+    let (mind_url, _mind_queries) = spawn_mock_mind().await;
+    let llm_state = LlmState {
+        mode: Arc::new(Mutex::new(LlmMode::SuccessNumbers)),
+        aba_index: Arc::new(Mutex::new(0)),
+    };
+    let (llm_url, llm_requests) = spawn_http(llm_handler(llm_state)).await;
+    let (flowmodus_url, _flowmodus_requests) =
+        spawn_http(flowmodus_handler(llm_url.clone())).await;
+    let audit_state = AuditState { mode: Arc::new(Mutex::new(AuditMode::Allow)) };
+    let (audit_url, audit_requests) = spawn_http(audit_handler(audit_state)).await;
+
+    let spawn_anaphase = |name: &str, key_env: Option<&str>| {
+        let sub = dir.join(name);
+        std::fs::create_dir_all(&sub).unwrap();
+        let events_dir = sub.join("events");
+        std::fs::create_dir_all(&events_dir).unwrap();
+        let port = free_port();
+        let config_path = write_config(
+            &sub,
+            port,
+            &events_dir,
+            &mind_url,
+            &tentacle_url,
+            &llm_url,
+            &flowmodus_url,
+            &tuck_url,
+        );
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_anaphase"));
+        cmd.arg("--config").arg(&config_path)
+            .arg("--runtime").arg("foundation")
+            .env_remove("ANAPHASE_RUNTIME")
+            .env_remove("ANAPHASE_SECURITY_GATE_URL")
+            .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
+            .env("ANAPHASE_SAFETY_AUDIT_URL", &audit_url)
+            .env("ANAPHASE_SECURITY_GATE_TOKEN", &gate_token)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match key_env {
+            Some(v) => { cmd.env("ANAPHASE_TENTACLE_CALLER_KEY", v); }
+            None => { cmd.env_remove("ANAPHASE_TENTACLE_CALLER_KEY"); }
+        }
+        (cmd.spawn().unwrap(), format!("http://127.0.0.1:{port}"), events_dir, port)
+    };
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Success: real Tuck gate + real Tentacle execute via production /v1/chat.
+    let (child, base, _events_dir, _port) = spawn_anaphase("success", Some(&caller_key));
+    let mut child = wait_ready_or_panic(&client, &base, child).await;
+    let (status, body) = post_chat(&client, &base, json!({"message": "What is 7 + 7?"})).await;
+    assert_eq!(status, 200, "body={body}");
+    assert_eq!(body["success"], true, "body={body}");
+    assert_eq!(body["reply"], "The answer is 14.");
+    let period_id = body["period_id"].as_str().unwrap().to_string();
+    let journal = read_journal_rows(body["journal_path"].as_str().unwrap());
+    let gate_row = journal
+        .iter()
+        .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("security_gate_checked")))
+        .expect("security_gate_checked row");
+    assert_eq!(gate_row["data"]["kernel"]["event"]["verdict"], "pass");
+    assert_eq!(gate_row["data"]["kernel"]["event"]["permits"], true);
+    let _ = child.kill().await;
+    let success_out = child.wait_with_output().await.unwrap();
+
+    let tentacle_log_after_success = read_log_pair(&tentacle_out, &tentacle_err);
+    assert!(tentacle_log_after_success.contains("execute tool=numbers"),
+        "real Tentacle did not execute numbers: {tentacle_log_after_success}");
+    let audit_path = dir.join("tuck-gateway-audit.chain");
+    let audit_after_success = std::fs::read_to_string(&audit_path).unwrap_or_default();
+    assert!(audit_after_success.contains(&format!(r#""job_id":"{period_id}""#)),
+        "real Tuck audit missing job {period_id}: {audit_after_success}");
+    assert!(audit_after_success.contains(r#""decision":"pass""#));
+
+    // Missing and empty key: fail-closed before Tentacle/Tuck/LLM side effects.
+    let llm_before = llm_requests.lock().unwrap().len();
+    let audit_before = audit_requests.lock().unwrap().len();
+    let audit_rows_before = audit_after_success.lines().count();
+    let mut missing_logs = String::new();
+    for (name, key_env) in [("missing", None), ("empty", Some(""))] {
+        let (child, base, events_dir, _port) = spawn_anaphase(name, key_env);
+        let mut child = wait_ready_or_panic(&client, &base, child).await;
+        let (status, body) = post_chat(&client, &base, json!({"message": "What is 7 + 7?"})).await;
+        assert_eq!(status, 503, "{name} body={body}");
+        assert_eq!(body["success"], false, "{name} body={body}");
+        assert_eq!(body["error"], "foundation_unavailable", "{name} body={body}");
+        let detail = body["detail"].as_str().unwrap_or("");
+        assert!(detail.contains("tentacle_unavailable"), "{name} detail={detail}");
+        assert!(detail.contains("tentacle_caller_key_missing"), "{name} detail={detail}");
+        assert_eq!(event_file_count(&events_dir), 0, "{name} must not create a period");
+        let _ = child.kill().await;
+        let out = child.wait_with_output().await.unwrap();
+        missing_logs.push_str(&format!(
+            "--- anaphase {name} stdout/stderr ---\n{}\n{}\n",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        ));
+    }
+    assert_eq!(llm_requests.lock().unwrap().len(), llm_before, "missing/empty key must not call LLM");
+    assert_eq!(audit_requests.lock().unwrap().len(), audit_before, "missing/empty key must not call safety audit");
+    let audit_after = std::fs::read_to_string(&audit_path).unwrap_or_default();
+    assert_eq!(audit_after.lines().count(), audit_rows_before, "missing/empty key must not add Tuck gate rows");
+    assert!(!audit_after.contains("missing-key-job"));
+
+    let _ = tentacle_child.kill();
+    let _ = tentacle_child.wait();
+    let _ = tuck_child.kill();
+    let _ = tuck_child.wait();
+    let tentacle_logs = read_log_pair(&tentacle_out, &tentacle_err);
+    let tuck_logs = read_log_pair(&tuck_out, &tuck_err);
+    let key_file = std::fs::read_to_string(&keys_path).unwrap_or_default();
+    let all_logs = format!(
+        "{tentacle_logs}\n{tuck_logs}\n{key_file}\n{audit_after}\n{}\n{}\n{}",
+        String::from_utf8_lossy(&success_out.stdout),
+        String::from_utf8_lossy(&success_out.stderr),
+        missing_logs,
+    );
+    for secret in [caller_secret.as_str(), gate_secret.as_str()] {
+        assert!(!all_logs.contains(secret), "secret leaked into real E2E logs");
+    }
+    assert!(!all_logs.contains("Bearer "), "Authorization header leaked into real E2E logs");
+    println!("--- REAL ANAPHASE + TENTACLE + TUCK E2E LOGS (secret-scan clean) ---");
+    println!("{all_logs}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

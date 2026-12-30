@@ -1155,10 +1155,14 @@ let reflex = ReflexArc::with_default_rules(); let model_window_tokens = match co
                 )))
             });
         if let Some(pcfg) = pipeline_config {
-            if let Some(mut pipeline) =
-                anaphase::pipeline::resolve_pipeline(config.anaphase.tentacle_endpoint.clone(), pcfg)
-                    .await
-            {
+            let binding = anaphase::pipeline::resolve_binding(config.anaphase.tentacle_endpoint.clone(), pcfg).await;
+            if let anaphase::pipeline::PipelineBinding::Unreachable { endpoint, reason } = &binding {
+                agent = agent.with_binding_state(anaphase::pipeline::BindingState::Unreachable {
+                    endpoint: endpoint.clone(),
+                    reason: reason.clone(),
+                });
+            }
+            if let Some(mut pipeline) = binding.into_bound() {
                 /* ★ K16 M2（2026-10-09）：把「做」那道门**装上**，但**仍是不改变行为的观察态**。
                  * 地址不新增配置字段，而是从 `tuck_endpoint` 派生（那个字段的注释本就写着
                  * "audit leg + fail-closed gate"）：`AnaphaseConfig` 无 `Default`、且有 6+ 处裸字面量
@@ -1212,7 +1216,9 @@ let reflex = ReflexArc::with_default_rules(); let model_window_tokens = match co
             }
         }
         // ② 未装配时写明是哪一种"没有"：codex 缺失 ≠ 没配 endpoint。
-        if !agent.binding.is_bound() {
+        if !agent.binding.is_bound()
+            && !matches!(agent.binding, anaphase::pipeline::BindingState::Unreachable { .. })
+        {
             let ep = config.anaphase.tentacle_endpoint.clone().unwrap_or_default();
             let why = if codex_why.starts_with("codex contract") { codex_why.clone() }
                 else if ep.is_empty() { "no tentacle endpoint configured".to_string() }

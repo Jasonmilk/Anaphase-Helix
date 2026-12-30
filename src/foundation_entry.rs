@@ -7,7 +7,7 @@ use crate::adapters::http_reasoning::HttpReasoningAdapter;
 use crate::adapters::mind::GrpcMindAdapter;
 use crate::adapters::safety_audit::HttpSafetyAudit;
 use crate::adapters::security_gate::{gate_url, HttpSecurityGate, DEFAULT_GATE_TIMEOUT, GATE_TOKEN_ENV};
-use crate::adapters::tentacle::GrpcTentacleAdapter;
+use crate::adapters::tentacle::{GrpcTentacleAdapter, TentacleCallerCredential};
 use crate::config::{AnaphaseConfig, Config};
 use crate::kernel::{IdentityObservation, JobStatus, RouteObservation};
 use crate::ledger::Clock;
@@ -222,6 +222,8 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
     let reasoning_ep = required(&acfg.reasoning_endpoint, "reasoning_endpoint")?;
     let tuck_ep = required(&acfg.tuck_endpoint, "tuck_endpoint")?;
     let _ = reasoning_ep;
+    let tentacle_credential = TentacleCallerCredential::from_env()
+        .map_err(|e| ChatError::Unavailable(format!("tentacle_unavailable: {e}")))?;
 
     let mut continuation: Option<Continuation> = None;
     if let Some(key) = parent_job.map(str::trim).filter(|s| !s.is_empty()) {
@@ -270,7 +272,7 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
 
     let mind = GrpcMindAdapter::new(mind_ep, Default::default()).await
         .map_err(|e| ChatError::Unavailable(format!("mind_unavailable: {e}")))?;
-    let tentacle = GrpcTentacleAdapter::new(tentacle_ep).await
+    let tentacle = GrpcTentacleAdapter::new(tentacle_ep, tentacle_credential).await
         .map_err(|e| ChatError::Unavailable(format!("tentacle_unavailable: {e}")))?;
     let slot: RouteSlot = Arc::new(RwLock::new(None));
     let reason = HttpReasoningAdapter::new(acfg, Some(identity.text.clone())).with_route_slot(slot.clone());

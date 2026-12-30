@@ -119,7 +119,10 @@ async fn dark_tentacle_at_runtime_is_not_a_silent_proceed() {
     let mock = MockTentacle::new().with_tool("numbers", r#"{"series":[1.0,2.0]}"#);
     let (endpoint, _captured, tx, _handle) = common::spawn_mock_tentacle(mock).await;
     common::keep_mock_alive(tx);
-    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&endpoint)
+    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(
+        &endpoint,
+        common::tentacle_credential(),
+    )
         .await
         .expect("tentacle adapter");
     let config = anaphase::pipeline::PipelineConfig::from_codex("knowledge_base/fixture-codex.json")

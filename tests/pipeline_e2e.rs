@@ -78,7 +78,7 @@ async fn run_closed_loop(
 
     // Tentacle mock
     let (tent_endpoint, _captured, _tx, _handle) = spawn_mock_tentacle(tentacle_mock).await;
-    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&tent_endpoint)
+    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&tent_endpoint, common::tentacle_credential())
         .await
         .unwrap();
 
@@ -314,7 +314,7 @@ async fn run_twice() -> Pipeline {
     let content = llm.reason("plan", "left_brain", "t-lineage").await.unwrap();
 
     let (tent_endpoint, _captured, _tx, _handle) = spawn_mock_tentacle(make_failing_tentacle()).await;
-    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&tent_endpoint)
+    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&tent_endpoint, common::tentacle_credential())
         .await
         .unwrap();
     let pipe_config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();
@@ -390,7 +390,7 @@ async fn a_first_attempt_does_not_claim_a_parent() {
     let llm = HttpReasoningAdapter::new(&cfg, None);
     let content = llm.reason("plan", "left_brain", "t-control").await.unwrap();
     let (tent_endpoint, _captured, _tx, _handle) = spawn_mock_tentacle(make_failing_tentacle()).await;
-    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&tent_endpoint)
+    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&tent_endpoint, common::tentacle_credential())
         .await
         .unwrap();
     let pipe_config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();

@@ -33,7 +33,7 @@ async fn build_pipeline(mock: MockTentacle, clock_now: u64) -> Pipeline {
     common::init_logs();   // ★ K25：让 warn!/info! 在测试里出声（幂等）
     let (endpoint, _captured, tx, _handle) = spawn_mock_tentacle(mock).await;
     common::keep_mock_alive(tx);
-    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&endpoint)
+    let tentacle = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&endpoint, common::tentacle_credential())
         .await
         .unwrap();
     let config = PipelineConfig::from_codex("knowledge_base/fixture-codex.json").unwrap();

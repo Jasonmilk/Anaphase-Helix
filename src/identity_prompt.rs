@@ -38,7 +38,7 @@ const SOURCE_DISCIPLINE: &str = "[source discipline — no silent guessing]\n\
 For current, time-sensitive, or external factual questions, if this turn has no Citable L2 claim supporting the answer, call web_search before answering. A search hit is a source, not a verified claim: cite the source and do not invent claim_ids. If you use an L2 claim, cite its name and claim_id; green verification is still candidate-only (admitted=false). If search results are irrelevant or you cannot verify or derive, say so; do not loop on repeated searches.";
 
 pub async fn build_identity_block(config: &Config) -> IdentityAssembly {
-    use crate::adapters::tentacle::GrpcTentacleAdapter;
+    use crate::adapters::tentacle::{GrpcTentacleAdapter, TentacleCallerCredential};
     let mut parts: Vec<String> = Vec::new();
     let mut degraded: Vec<String> = Vec::new();
     let mut tools_listed: Vec<String> = Vec::new();
@@ -78,11 +78,13 @@ vendor. If you do not know something, say so honestly.",
     match config.anaphase.tentacle_endpoint.as_deref() {
         None => degraded.push("tentacle_endpoint_not_configured".to_string()),
         Some(ep) if ep.is_empty() => degraded.push("tentacle_endpoint_empty".to_string()),
-        Some(ep) => match GrpcTentacleAdapter::new(ep).await.map_err(|e| e.to_string()) {
+        Some(ep) => match TentacleCallerCredential::from_env() {
             Err(e) => degraded.push(format!("tentacle_tools_unavailable: {e}")),
-            Ok(mut adapter) => match adapter.list_tools().await {
+            Ok(cred) => match GrpcTentacleAdapter::new(ep, cred).await.map_err(|e| e.to_string()) {
                 Err(e) => degraded.push(format!("tentacle_tools_unavailable: {e}")),
-                Ok(tools) => {
+                Ok(mut adapter) => match adapter.list_tools().await {
+                    Err(e) => degraded.push(format!("tentacle_tools_unavailable: {e}")),
+                    Ok(tools) => {
                     /* 内置工具（不走 tentacle）：告诉模型它有这个能力，**只在需要时**用；
                      * 工具表仍是"一处描述"——它和 tentacle 的清单在同一次拼装里出现。 */
                     if tools.is_empty() {
@@ -129,6 +131,7 @@ vendor. If you do not know something, say so honestly.",
                 }
             },
         },
+    },
     }
 
     if parts.len() == tools_before {

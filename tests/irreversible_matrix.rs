@@ -15,6 +15,8 @@
 
 use anaphase::irreversible::{classify, refuse_without_hitl, Family};
 
+mod common;
+
 struct Case {
     family: Family,
     defined_as: &'static str,
@@ -152,7 +154,10 @@ fn measure_call_surface_coverage_against_consequence_families() {
 async fn gate_presence_names_what_is_actually_standing() {
     assert!(anaphase::irreversible::GATE_WIRED, "the execution point must consult the gate");
     let endpoint = "http://127.0.0.1:1".to_string();
-    let adapter = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(&endpoint)
+    let adapter = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(
+        &endpoint,
+        common::tentacle_credential(),
+    )
         .await;
     // Adapter construction may fail against a dead port; the presence record is what is
     // under test, so build a pipeline only when we can, else assert the const path.

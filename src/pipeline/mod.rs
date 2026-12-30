@@ -19,7 +19,7 @@ use crate::contract::{derive_seen_bloom, parse_llm_calls, Call, TtJob};
 use crate::criteria::{run_for_expect, CheckReport, RuleParams};
 use crate::evidence::{EvidenceRecord, EvidenceStore};
 use crate::ledger::{Clock, Ledger, LedgerRecord, SystemClock, VerdictStatus};
-use crate::security::{GateCheck, GateVerdict, SecurityGate}; use crate::adapters::tentacle::GrpcTentacleAdapter;
+use crate::security::{GateCheck, GateVerdict, SecurityGate}; use crate::adapters::tentacle::{GrpcTentacleAdapter, TentacleCallerCredential};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -607,11 +607,32 @@ impl PipelineBinding {
 ///
 /// 需要区分“没配”与“配了连不上”的调用方用 `resolve_binding`（本函数是它的薄包装）。
 pub async fn resolve_binding(endpoint: Option<String>, config: PipelineConfig) -> PipelineBinding {
+    match endpoint {
+        Some(e) if !e.is_empty() => {
+            resolve_binding_with_credential(Some(e), config, TentacleCallerCredential::from_env()).await
+        }
+        _ => PipelineBinding::Unbound,
+    }
+}
+
+/// Credential-injected variant for tests/embedding; never connects without a credential.
+pub async fn resolve_binding_with_credential(
+    endpoint: Option<String>,
+    config: PipelineConfig,
+    credential: Result<TentacleCallerCredential, String>,
+) -> PipelineBinding {
     let endpoint = match endpoint {
         Some(e) if !e.is_empty() => e,
         _ => return PipelineBinding::Unbound,
     };
-    match GrpcTentacleAdapter::new(&endpoint).await {
+    let credential = match credential {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Warning: Tentacle caller key unavailable for {endpoint}: {e}. Tool execution will be refused.");
+            return PipelineBinding::Unreachable { endpoint, reason: e };
+        }
+    };
+    match GrpcTentacleAdapter::new(&endpoint, credential).await {
         Ok(tentacle) => PipelineBinding::Bound(Box::new(Pipeline::new(
             tentacle,
             Box::new(SystemClock),
@@ -620,7 +641,7 @@ pub async fn resolve_binding(endpoint: Option<String>, config: PipelineConfig) -
         Err(e) => {
             // 出声保留（原行为）：配了却连不上是环境故障，不是出厂态，不许静默。
             eprintln!(
-                "Warning: failed to connect to Tentacle at {endpoint}: {e}. Falling back to legacy execution."
+                "Warning: failed to connect to Tentacle at {endpoint}: {e}. Tool execution will be refused."
             );
             PipelineBinding::Unreachable {
                 endpoint,

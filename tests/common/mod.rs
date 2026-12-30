@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 use anaphase::adapters::ReasoningAdapter;
+use anaphase::adapters::tentacle::TentacleCallerCredential;
 use anaphase::tentacle_api::tentacle_service_server::{TentacleService, TentacleServiceServer};
 use anaphase::tentacle_api::{
     ExecuteToolRequest, ExecuteToolResponse, ExecuteToolStreamResponse, GetManifestRequest,
@@ -17,6 +18,41 @@ use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status};
+
+/// Per-test-process synthetic caller credential; never a real secret and never
+/// written to the repository.
+pub fn tentacle_caller_key_value() -> &'static str {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CRED: OnceLock<String> = OnceLock::new();
+    CRED.get_or_init(|| {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("anaphase-test.synthetic-{}-{}-{}", std::process::id(), nanos, seq)
+    })
+    .as_str()
+}
+
+pub fn tentacle_credential() -> TentacleCallerCredential {
+    TentacleCallerCredential::from_value(tentacle_caller_key_value()).expect("synthetic test credential")
+}
+
+fn require_caller_auth<T>(request: &Request<T>) -> Result<(), Status> {
+    let expected = format!("Bearer {}", tentacle_caller_key_value());
+    match request.metadata().get("authorization").and_then(|v| v.to_str().ok()) {
+        Some(got) if got == expected => Ok(()),
+        _ => Err(Status::unauthenticated("INVALID_TOKEN: caller authentication failed")),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// Captures every ExecuteTool trace_id that reaches the mock (wire-layer assertion).
 #[derive(Clone, Default)]
@@ -137,6 +173,7 @@ impl TentacleService for MockTentacle {
         &self,
         request: Request<ExecuteToolRequest>,
     ) -> Result<Response<ExecuteToolResponse>, Status> {
+        require_caller_auth(&request)?;
         let req = request.into_inner();
         self.captured_trace_ids.0.lock().unwrap().push(req.trace_id.clone());
         self.captured_bloom.0.lock().unwrap().push(req.seen_entropy_bloom.clone());
@@ -168,8 +205,9 @@ impl TentacleService for MockTentacle {
 
     async fn list_manifests(
         &self,
-        _request: Request<ListManifestsRequest>,
+        request: Request<ListManifestsRequest>,
     ) -> Result<Response<ListManifestsResponse>, Status> {
+        require_caller_auth(&request)?;
         *self.manifest_calls.lock().unwrap() += 1;
         Ok(Response::new(ListManifestsResponse {
             manifests: self.manifests.lock().unwrap().clone(),
@@ -178,8 +216,9 @@ impl TentacleService for MockTentacle {
 
     async fn get_manifest(
         &self,
-        _request: Request<GetManifestRequest>,
+        request: Request<GetManifestRequest>,
     ) -> Result<Response<GetManifestResponse>, Status> {
+        require_caller_auth(&request)?;
         Ok(Response::new(GetManifestResponse { manifest: None }))
     }
 
@@ -188,8 +227,9 @@ impl TentacleService for MockTentacle {
 
     async fn execute_tool_stream(
         &self,
-        _request: Request<ExecuteToolRequest>,
+        request: Request<ExecuteToolRequest>,
     ) -> Result<Response<Self::ExecuteToolStreamStream>, Status> {
+        require_caller_auth(&request)?;
         // M1 does not exercise streaming; return an empty stream (never panics).
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         drop(tx);
@@ -287,6 +327,29 @@ pub fn free_port() -> u16 {
         .expect("free port")
 }
 
+/// Write a temporary Tentacle `--caller-keys` file matching the synthetic test
+/// credential. The file contains only the SHA-256 (never the secret).
+pub fn write_test_caller_keys_file() -> std::path::PathBuf {
+    let secret = tentacle_caller_key_value()
+        .split_once('.')
+        .expect("synthetic credential format")
+        .1;
+    let key_path = std::env::temp_dir().join(format!(
+        "anaphase-test-tentacle-keys-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let key_body = format!(
+        r#"{{"service":"tentacle","keys":[{{"key_id":"anaphase-test","principal":"anaphase-common-tests","key_sha256":"{}","allowed_scopes":["manifest:read","execute"]}}]}}"#,
+        sha256_hex(secret.as_bytes())
+    );
+    std::fs::write(&key_path, key_body).expect("write test caller keys file");
+    key_path
+}
+
 /// Spawn the real tentacle binary as a gRPC server over the fixtures dir.
 /// Override the binary path with TENTACLE_BIN if the default relative path
 /// (`../helix-tentacle/target/debug/tentacle`) is not correct.
@@ -299,6 +362,7 @@ pub fn spawn_real_tentacle(port: u16) -> std::process::Child {
         .to_string()
     });
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../helix-tentacle/fixtures");
+    let key_path = write_test_caller_keys_file();
     std::process::Command::new(&bin)
         .args([
             "--transport",
@@ -307,6 +371,8 @@ pub fn spawn_real_tentacle(port: u16) -> std::process::Child {
             fixtures,
             "--grpc-port",
             &port.to_string(),
+            "--caller-keys",
+            key_path.to_str().expect("key path UTF-8"),
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -324,7 +390,12 @@ pub async fn connect_tentacle(
     endpoint: &str,
 ) -> anaphase::adapters::tentacle::GrpcTentacleAdapter {
     for _ in 0..60 {
-        if let Ok(a) = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(endpoint).await {
+        if let Ok(a) = anaphase::adapters::tentacle::GrpcTentacleAdapter::new(
+            endpoint,
+            tentacle_credential(),
+        )
+        .await
+        {
             return a;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;

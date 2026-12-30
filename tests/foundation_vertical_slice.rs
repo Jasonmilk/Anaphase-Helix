@@ -201,7 +201,7 @@ async fn build_runtime(
         ..AnaphaseConfig::default()
     };
     let mind = GrpcMindAdapter::new(mind_endpoint, Default::default()).await.unwrap();
-    let tentacle = GrpcTentacleAdapter::new(tentacle_endpoint).await.unwrap();
+    let tentacle = GrpcTentacleAdapter::new(tentacle_endpoint, common::tentacle_credential()).await.unwrap();
     let reason = HttpReasoningAdapter::new(&cfg, None);
     FoundationRuntime::new(
         Arc::new(mind),
@@ -307,6 +307,7 @@ async fn cli_binary_runs_the_same_vertical_slice() {
         .arg("--reasoning-endpoint").arg(&llm_ep)
         .arg("--model").arg("mock")
         .arg("--input").arg("what is 7 + 7?")
+        .env("ANAPHASE_TENTACLE_CALLER_KEY", common::tentacle_caller_key_value())
         .output()
         .expect("spawn foundation_run");
     assert!(output.status.success(), "stderr={}", String::from_utf8_lossy(&output.stderr));
