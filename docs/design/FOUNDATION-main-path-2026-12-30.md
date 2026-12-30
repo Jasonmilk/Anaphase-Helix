@@ -67,7 +67,7 @@ Anaphase 的真实 HTTP 入口 `POST /v1/chat` 支持显式切换到已验收的
 
 ## 真实消费端字段兼容（直接 chat 路径；以 `Cellrix/live-agent` 只读源码对照）
 
-> 接口契约与两条恢复路径的正式口径见 `docs/decisions/ADR-0057-foundation-chat-contract.md`（Proposed；lead 验收通过，跨仓 consumer alignment 已完成，待 Accountable 确认 Active）。本节表格记录 Foundation 2.5 验收时的**直接 chat 路径**字段契约；`live-agent` 后续已改为直接 chat 与恢复都按 `period_id` 取锚点（详见下方“后续更新”及 ADR-0057 §2.3.1）。
+> 接口契约与两条恢复路径的正式口径见 `docs/decisions/ADR-0057-foundation-chat-contract.md`（Active，2026-12-30 Accountable 确认）。本节表格记录 Foundation 2.5 验收时的**直接 chat 路径**字段契约；`live-agent` 后续已改为直接 chat 与恢复都按 `period_id` 取锚点（详见下方“后续更新”及 ADR-0057 §2.3.1）。
 
 `POST /v1/chat` 在 `Accept: text/event-stream` 下返回单帧 `data: <JSON>\n\n`；JSON 响应体同构。已按 `Cellrix/live-agent/src/main.rs` 的解析函数语义逐项核对（本单未启动 live-agent 进程，见“未覆盖项”）：
 
