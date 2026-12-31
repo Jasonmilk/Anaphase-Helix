@@ -80,7 +80,10 @@ fn runtime_uses_contract_ports_and_never_writes_events_directly() {
 
     let action = &files[1].1;
     assert!(action.contains("GrpcTentacleAdapter"), "action port must use Tentacle adapter");
-    assert!(action.contains("execute_tool_with_labels"), "action must carry trace/identity/bloom");
+    assert!(
+        action.contains("execute_tool_classified"),
+        "action must carry trace/identity/bloom through the classified Tentacle call"
+    );
 }
 
 #[test]
