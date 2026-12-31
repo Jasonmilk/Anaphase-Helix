@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Complete, copyable operator command displayed to the human operator.
 pub const OPERATOR_COMMAND_ENV: &str = "ANAPHASE_TENTACLE_OPERATOR_COMMAND";
@@ -159,23 +160,87 @@ impl ResumeClaimError {
     }
 }
 
+/// Retained tombstones for terminal resumes. After this TTL a duplicate
+/// request degrades from 409 consumed to 404 unknown (bounded memory).
+pub const APPROVAL_CONSUMED_TTL_MS: u64 = 10 * 60 * 1000;
+/// Hard caps so a long-lived process cannot grow the registry without bound.
+pub const APPROVAL_PENDING_CAPACITY: usize = 1024;
+pub const APPROVAL_CONSUMED_CAPACITY: usize = 4096;
+
+#[derive(Debug, Clone, Copy)]
+struct RegistryLimits {
+    consumed_ttl_ms: u64,
+    pending_capacity: usize,
+    consumed_capacity: usize,
+}
+
+impl Default for RegistryLimits {
+    fn default() -> Self {
+        Self {
+            consumed_ttl_ms: APPROVAL_CONSUMED_TTL_MS,
+            pending_capacity: APPROVAL_PENDING_CAPACITY,
+            consumed_capacity: APPROVAL_CONSUMED_CAPACITY,
+        }
+    }
+}
+
 #[derive(Default)]
 struct RegistryInner {
     pending: HashMap<String, Arc<PendingInvocation>>,
     in_flight: HashSet<String>,
-    consumed: HashSet<String>,
+    /// request_id -> consumed_at_ms (bounded tombstone set).
+    consumed: HashMap<String, u64>,
 }
 
 /// Process-memory registry of pending approval calls. Restarting Anaphase
 /// loses all entries (fail-closed), matching Tentacle's restart invalidation.
-#[derive(Default)]
 pub struct ApprovalRegistry {
     inner: Mutex<RegistryInner>,
+    limits: RegistryLimits,
+}
+
+impl Default for ApprovalRegistry {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(RegistryInner::default()),
+            limits: RegistryLimits::default(),
+        }
+    }
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 impl ApprovalRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    #[cfg(test)]
+    fn with_limits(pending_capacity: usize, consumed_capacity: usize, consumed_ttl_ms: u64) -> Self {
+        Self {
+            inner: Mutex::new(RegistryInner::default()),
+            limits: RegistryLimits {
+                consumed_ttl_ms,
+                pending_capacity,
+                consumed_capacity,
+            },
+        }
+    }
+
+    /// Pure time-based pruning: drop expired pending entries (except any
+    /// in-flight resume, which must be allowed to finish) and consumed
+    /// tombstones past TTL, then trim consumed tombstones to the hard cap.
+    /// Returns `(removed_pending, removed_consumed)`.
+    pub fn prune(&self, now_ms: u64) -> (usize, usize) {
+        let Ok(mut inner) = self.inner.lock() else {
+            return (0, 0);
+        };
+        prune_locked(&mut inner, now_ms, &self.limits)
     }
 
     pub fn remember(&self, invocation: PendingInvocation) -> Result<(), String> {
@@ -184,8 +249,15 @@ impl ApprovalRegistry {
             .inner
             .lock()
             .map_err(|_| "approval_registry_lock_poisoned".to_string())?;
-        if inner.pending.contains_key(&request_id) || inner.consumed.contains(&request_id) {
+        prune_locked(&mut inner, unix_now_ms(), &self.limits);
+        if inner.pending.contains_key(&request_id)
+            || inner.consumed.contains_key(&request_id)
+            || inner.in_flight.contains(&request_id)
+        {
             return Err("approval_request_id_already_registered".to_string());
+        }
+        if inner.pending.len() >= self.limits.pending_capacity {
+            return Err("approval_registry_pending_capacity_exceeded".to_string());
         }
         inner.pending.insert(request_id, Arc::new(invocation));
         Ok(())
@@ -195,6 +267,14 @@ impl ApprovalRegistry {
         self.inner
             .lock()
             .map(|inner| inner.pending.len())
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn consumed_count(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|inner| inner.consumed.len())
             .unwrap_or(0)
     }
 
@@ -211,17 +291,32 @@ impl ApprovalRegistry {
         self: &Arc<Self>,
         request_id: &str,
     ) -> Result<ResumeLease, ResumeClaimError> {
+        self.begin_resume_at(request_id, unix_now_ms())
+    }
+
+    fn begin_resume_at(
+        self: &Arc<Self>,
+        request_id: &str,
+        now_ms: u64,
+    ) -> Result<ResumeLease, ResumeClaimError> {
         let mut inner = self.inner.lock().map_err(|_| ResumeClaimError::InFlight)?;
+        prune_locked(&mut inner, now_ms, &self.limits);
         if inner.in_flight.contains(request_id) {
             return Err(ResumeClaimError::InFlight);
         }
         let Some(invocation) = inner.pending.get(request_id).cloned() else {
-            return Err(if inner.consumed.contains(request_id) {
+            return Err(if inner.consumed.contains_key(request_id) {
                 ResumeClaimError::Consumed
             } else {
                 ResumeClaimError::Unknown
             });
         };
+        if invocation.expires_at_ms <= now_ms {
+            // prune_locked already removes non-in-flight expired pending; this
+            // is a defensive fail-closed guard against clock skew.
+            inner.pending.remove(request_id);
+            return Err(ResumeClaimError::Unknown);
+        }
         inner.in_flight.insert(request_id.to_string());
         Ok(ResumeLease {
             registry: Arc::clone(self),
@@ -230,6 +325,36 @@ impl ApprovalRegistry {
             finished: false,
         })
     }
+}
+
+fn prune_locked(inner: &mut RegistryInner, now_ms: u64, limits: &RegistryLimits) -> (usize, usize) {
+    let before_pending = inner.pending.len();
+    let expired_pending: Vec<String> = inner
+        .pending
+        .iter()
+        .filter(|(id, inv)| !inner.in_flight.contains(*id) && inv.expires_at_ms <= now_ms)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in expired_pending {
+        inner.pending.remove(&id);
+    }
+    let removed_pending = before_pending.saturating_sub(inner.pending.len());
+
+    let before_consumed = inner.consumed.len();
+    inner.consumed.retain(|_, at| now_ms.saturating_sub(*at) < limits.consumed_ttl_ms);
+    if inner.consumed.len() > limits.consumed_capacity {
+        let mut oldest: Vec<(String, u64)> = inner
+            .consumed
+            .iter()
+            .map(|(id, at)| (id.clone(), *at))
+            .collect();
+        oldest.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let excess = inner.consumed.len() - limits.consumed_capacity;
+        for (id, _) in oldest.into_iter().take(excess) {
+            inner.consumed.remove(&id);
+        }
+    }
+    (removed_pending, before_consumed.saturating_sub(inner.consumed.len()))
 }
 
 /// Single-flight lease for one resume attempt. Dropping without an explicit
@@ -253,19 +378,28 @@ impl ResumeLease {
     }
 
     /// Tentacle still reports the same pending challenge: keep the capability
-    /// available for a later explicit resume (no execution occurred).
+    /// available for a later explicit resume (no execution occurred). If the
+    /// challenge expired meanwhile, drop it immediately instead of keeping a
+    /// dead capability until the next prune.
     pub fn keep_pending(mut self) {
-        self.release_in_flight();
+        if let Ok(mut inner) = self.registry.inner.lock() {
+            inner.in_flight.remove(&self.request_id);
+            prune_locked(&mut inner, unix_now_ms(), &self.registry.limits);
+        }
         self.finished = true;
     }
 
     /// Terminal outcome (executed, refused, unavailable, protocol error):
-    /// consume the entry so a second resume never reaches Tentacle.
+    /// consume the entry so a second resume never reaches Tentacle. Release
+    /// in-flight and record the tombstone atomically under one lock.
     pub fn consume_terminal(mut self) {
-        self.release_in_flight();
         if let Ok(mut inner) = self.registry.inner.lock() {
+            inner.in_flight.remove(&self.request_id);
             inner.pending.remove(&self.request_id);
-            inner.consumed.insert(self.request_id.clone());
+            let now = unix_now_ms();
+            prune_locked(&mut inner, now, &self.registry.limits);
+            inner.consumed.insert(self.request_id.clone(), now);
+            prune_locked(&mut inner, now, &self.registry.limits);
         }
         self.finished = true;
     }

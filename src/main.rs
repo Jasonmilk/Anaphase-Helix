@@ -116,6 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         use axum::extract::Query;
         use std::collections::HashMap;
 
+        let health_cache = std::sync::Arc::new(anaphase::health::HealthCache::new());
         let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clone(); move |Query(params): Query<HashMap<String, String>>| { let mem = mem.clone(); async move { let card = params.get("card").cloned().unwrap_or_default(); let out = if card.is_empty() { match mem.lodestone(&serde_json::json!({"op":"list"})).await { Ok(v) => { let cards = v.get("cards").and_then(|x| x.as_array()).cloned().unwrap_or_default(); let mut rows = Vec::new(); for c in cards { let Some(card) = c.as_str() else { continue }; match mem.lodestone(&serde_json::json!({"op":"read","card":card,"depth":"lodes"})).await { Ok(r) => rows.push(serde_json::json!({"card":card,"read":r})), Err(e) => rows.push(serde_json::json!({"card":card,"error":e})) } } serde_json::json!({"ok":true,"cards":rows}) }, Err(e) => serde_json::json!({"ok":false,"error":e,"cards":[]}) } } else { let depth = params.get("depth").cloned().unwrap_or_else(|| "body".to_string()); let slug = params.get("slug").cloned().unwrap_or_default(); match mem.lodestone(&serde_json::json!({"op":"read","card":card,"depth":depth,"slug":slug})).await { Ok(v) => serde_json::json!({"ok":true,"read":v}), Err(e) => serde_json::json!({"ok":false,"error":e}) } }; Json(out) } } }))
             .route("/v1/agent/snapshot", get({
                 let shared = shared.clone();
@@ -531,8 +532,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Self-check (2026-09-07): Anaphase reports the physical
                 // readiness of its own organs — config-derived, probed, never
                 // guessed. The panel probes this instead of assuming.
+                // Short TTL + single-flight cache: repeated polls share one
+                // real probe; expired/failed results cannot stay stale-green.
                 let acfg = config.anaphase.clone();
-                move || async move { Json(anaphase::health::checks(&acfg)) }
+                let cache = health_cache.clone();
+                move || {
+                    let acfg = acfg.clone();
+                    let cache = cache.clone();
+                    async move {
+                        let out = tokio::task::spawn_blocking(move || cache.checks(&acfg))
+                            .await
+                            .unwrap_or_else(|e| serde_json::json!({
+                                "ok": false,
+                                "error": format!("health probe task failed: {e}")
+                            }));
+                        Json(out)
+                    }
+                }
             }))
             .route("/v1/runtime/info", get(|| async { Json(anaphase::foundation_entry::runtime_info()) }))
             .route("/v1/runtime/period", get({

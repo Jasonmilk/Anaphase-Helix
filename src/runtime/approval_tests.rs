@@ -172,6 +172,17 @@ fn invocation(
     }
 }
 
+
+fn claim_error(registry: &Arc<ApprovalRegistry>, request_id: &str, now_ms: u64) -> ResumeClaimError {
+    match registry.begin_resume_at(request_id, now_ms) {
+        Ok(lease) => {
+            lease.keep_pending();
+            panic!("expected resume claim error for {request_id}");
+        }
+        Err(err) => err,
+    }
+}
+
 fn collect_text(root: &Path) -> String {
     let mut out = String::new();
     fn walk(dir: &Path, out: &mut String) {
@@ -531,4 +542,123 @@ async fn operator_hint_prefers_explicit_env_over_directory_or_placeholder() {
         "'/opt/helix tools/tentacle-operator' --security-state-dir '/tmp/space dir'"
     );
     assert!(operator_command("/opt/helix/tentacle-operator", None).contains("<security-state-dir>"));
+}
+
+#[tokio::test]
+async fn expired_pending_is_pruned_and_never_reaches_tentacle() {
+    let events_dir = temp_events_dir("expired");
+    let action = FakeAction::new(FakeOutcome::Ok);
+    let registry = Arc::new(ApprovalRegistry::new());
+    let mut inv = invocation(&events_dir, action.clone(), "req_expired");
+    inv.expires_at_ms = unix_now_ms().saturating_sub(10);
+    registry.remember(inv).unwrap();
+    assert_eq!(registry.pending_count(), 1);
+
+    match resume_pending(&registry, "req_expired").await {
+        ResumeOutcome::NotResumable {
+            error_code,
+            detail,
+            request_id,
+        } => {
+            assert_eq!(error_code, "approval_continuation_unknown");
+            assert_eq!(request_id, "req_expired");
+            assert!(detail.contains("expired"), "{detail}");
+        }
+        other => panic!("expired pending must be unknown, got {other:?}"),
+    }
+    assert_eq!(action.executions.load(Ordering::SeqCst), 0, "expired pending must not touch Tentacle");
+    assert_eq!(registry.pending_count(), 0, "expired pending must be removed");
+    assert_eq!(registry.prune(unix_now_ms()), (0, 0), "prune must be idempotent");
+    let _ = std::fs::remove_dir_all(&events_dir);
+}
+
+#[tokio::test]
+async fn consumed_tombstones_are_ttl_and_capacity_bounded_and_degrade_to_unknown() {
+    let events_dir = temp_events_dir("bounded");
+    let action = FakeAction::new(FakeOutcome::Ok);
+
+    // TTL: an expired consumed tombstone degrades from 409 consumed to 404 unknown.
+    let ttl_registry = Arc::new(ApprovalRegistry::with_limits(8, 8, 5_000));
+    ttl_registry
+        .remember(invocation(&events_dir, action.clone(), "req_ttl"))
+        .unwrap();
+    let lease = ttl_registry.begin_resume_at("req_ttl", unix_now_ms()).unwrap();
+    lease.consume_terminal();
+    assert_eq!(ttl_registry.consumed_count(), 1);
+    let now = unix_now_ms();
+    assert_eq!(
+        claim_error(&ttl_registry, "req_ttl", now),
+        ResumeClaimError::Consumed,
+        "unexpired tombstone remains 409 consumed"
+    );
+    assert_eq!(
+        claim_error(&ttl_registry, "req_ttl", now + 6_000),
+        ResumeClaimError::Unknown,
+        "expired tombstone degrades to 404 unknown"
+    );
+    assert_eq!(ttl_registry.consumed_count(), 0);
+    assert_eq!(ttl_registry.pending_count(), 0);
+
+    // Capacity: only the newest `consumed_capacity` tombstones survive.
+    let cap_registry = Arc::new(ApprovalRegistry::with_limits(8, 2, 10_000_000));
+    for id in ["req_a", "req_b", "req_c"] {
+        cap_registry
+            .remember(invocation(&events_dir, action.clone(), id))
+            .unwrap();
+        let lease = cap_registry.begin_resume_at(id, unix_now_ms()).unwrap();
+        lease.consume_terminal();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(cap_registry.consumed_count(), 2, "consumed tombstones must stay capped");
+    let now = unix_now_ms();
+    assert_eq!(
+        claim_error(&cap_registry, "req_a", now),
+        ResumeClaimError::Unknown,
+        "evicted oldest tombstone falls back to unknown"
+    );
+    assert_eq!(
+        claim_error(&cap_registry, "req_c", now),
+        ResumeClaimError::Consumed,
+        "newest tombstone is retained"
+    );
+
+    // Pending capacity refuses new live capabilities instead of silently evicting.
+    let pending_registry = Arc::new(ApprovalRegistry::with_limits(1, 8, 5_000));
+    pending_registry
+        .remember(invocation(&events_dir, action.clone(), "req_one"))
+        .unwrap();
+    let err = pending_registry
+        .remember(invocation(&events_dir, action.clone(), "req_two"))
+        .unwrap_err();
+    assert_eq!(err, "approval_registry_pending_capacity_exceeded");
+    assert_eq!(pending_registry.pending_count(), 1);
+    let _ = std::fs::remove_dir_all(&events_dir);
+}
+
+#[tokio::test]
+async fn in_flight_pending_survives_expiry_prune_and_finishes_once() {
+    let events_dir = temp_events_dir("inflight");
+    let action = FakeAction::new(FakeOutcome::Ok);
+    let registry = Arc::new(ApprovalRegistry::with_limits(8, 8, 5_000));
+    let t0 = unix_now_ms();
+    let mut inv = invocation(&events_dir, action.clone(), "req_flight");
+    inv.expires_at_ms = t0 + 1_000;
+    registry.remember(inv).unwrap();
+    let lease = registry.begin_resume_at("req_flight", t0 + 500).unwrap();
+    assert_eq!(registry.prune(t0 + 5_000), (0, 0), "in-flight pending must not be pruned");
+    assert_eq!(registry.pending_count(), 1);
+    assert_eq!(
+        claim_error(&registry, "req_flight", t0 + 5_000),
+        ResumeClaimError::InFlight,
+        "in-flight stays single-flight even after expiry"
+    );
+    lease.consume_terminal();
+    assert_eq!(registry.pending_count(), 0);
+    assert_eq!(registry.consumed_count(), 1);
+    assert_eq!(
+        claim_error(&registry, "req_flight", unix_now_ms()),
+        ResumeClaimError::Consumed
+    );
+    assert_eq!(action.executions.load(Ordering::SeqCst), 0, "registry lease itself does not call Tentacle");
+    let _ = std::fs::remove_dir_all(&events_dir);
 }

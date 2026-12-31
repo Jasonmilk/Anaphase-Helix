@@ -3150,7 +3150,8 @@ async fn critical_approval_client_real_pty_end_to_end() {
     operator.send("unfreeze");
     operator.wait_for_after(before, "freeze frozen=false", Duration::from_secs(8));
 
-    // 6) TTL expiry: pending request expires before resume, named 403, no execution.
+    // 6) TTL expiry: pending request expires before resume, named 404 unknown,
+    // no execution, and the expired registry entry never reaches Tentacle.
     let (status, pending_delta) =
         post_json_value(&client, &format!("{base}/v1/chat"), json!({"message": "critical approval probe NOTE_TOKEN_DELTA"})).await;
     assert_eq!(status, 428, "{pending_delta}");
@@ -3161,9 +3162,8 @@ async fn critical_approval_client_real_pty_end_to_end() {
     tokio::time::sleep(Duration::from_millis(wait_ms)).await;
     let (status, expired) = post_json_value(&client, &format!("{base}/v1/approvals/resume"), json!({"request_id": delta_id})).await;
     http_bodies.push(serde_json::to_string(&expired).unwrap());
-    assert_eq!(status, 403, "expired body={expired}");
-    assert_eq!(expired["error"], "tentacle_approval_denied", "{expired}");
-    assert!(expired["detail"].as_str().unwrap_or("").contains("approval_expired"), "{expired}");
+    assert_eq!(status, 404, "expired body={expired}");
+    assert_eq!(expired["error"], "approval_continuation_unknown", "{expired}");
     assert_eq!(expired["executed"], false);
     assert_eq!(side_effect_text(&side_effect_path), "alpha\n");
 

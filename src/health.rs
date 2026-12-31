@@ -9,7 +9,8 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use serde_json::Value;
@@ -165,6 +166,91 @@ pub fn checks(cfg: &AnaphaseConfig) -> Value {
     // ungoverned engine look fine. Consumer audit before `ok` learns about it.
     let gov = crate::governance::status(cfg, true);
     json!({ "ok": ok, "governance": gov, "checks": checks })
+}
+
+/// Short TTL for the `/v1/health` response cache. Keeps consecutive polls
+/// (and a burst of concurrent polls) from repeatedly hitting the Tuck gate
+/// capability probe / audit row, while still forcing a real re-probe after
+/// expiry so a failed or ungoverned gate is never hidden by a stale success.
+pub const HEALTH_CACHE_TTL: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct HealthCacheInner {
+    snapshot: Option<(Instant, Value)>,
+    in_flight: bool,
+}
+
+/// Single-flight TTL cache around [`checks`]. Only `/v1/health` display
+/// results are cached; `gate_ok` and every pre-reasoning authorization
+/// decision remain uncached and probe the real gate each time.
+pub struct HealthCache {
+    ttl: Duration,
+    inner: Mutex<HealthCacheInner>,
+    ready: Condvar,
+}
+
+impl Default for HealthCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HealthCache {
+    pub fn new() -> Self {
+        Self::with_ttl(HEALTH_CACHE_TTL)
+    }
+
+    /// Named/testable TTL configuration; the production route uses the default.
+    pub fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            inner: Mutex::new(HealthCacheInner::default()),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// Return a cached health payload if fresh; otherwise perform exactly one
+    /// real `checks(cfg)` probe for this TTL window and share its result with
+    /// every concurrent caller. A post-expiry refresh replaces the snapshot
+    /// (including with an ungoverned/failed result) rather than keeping stale
+    /// governed data indefinitely.
+    pub fn checks(&self, cfg: &AnaphaseConfig) -> Value {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some((at, value)) = &inner.snapshot {
+                if at.elapsed() < self.ttl {
+                    return value.clone();
+                }
+            }
+            if inner.in_flight {
+                inner = self.ready.wait(inner).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            inner.in_flight = true;
+            break;
+        }
+        drop(inner);
+
+        let probed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| checks(cfg)));
+        match probed {
+            Ok(value) => {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.snapshot = Some((Instant::now(), value.clone()));
+                inner.in_flight = false;
+                self.ready.notify_all();
+                value
+            }
+            Err(payload) => {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                // Do not keep an old governed snapshot after a failed probe.
+                inner.snapshot = None;
+                inner.in_flight = false;
+                self.ready.notify_all();
+                drop(inner);
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
 }
 
 /// Fail-closed gate: when Tuck is configured (audit/LLM gateway), the
