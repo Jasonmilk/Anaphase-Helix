@@ -21,6 +21,9 @@ pub enum JobStatus {
     Running,
     Completed,
     Failed,
+    /// The current step stopped at a Tentacle Critical approval challenge.
+    /// No side effect happened; only an explicit continuation may resume it.
+    ApprovalPending,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,32 +121,142 @@ pub struct Checkpoint {
     pub state_sha256: String,
 }
 
+/// Public fields of a pending Tentacle Critical approval. The one-time handle
+/// is never part of kernel state, journal events, ledger records or reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingApprovalState {
+    pub request_id: String,
+    pub tool: String,
+    pub index: u32,
+    pub expires_at_ms: u64,
+    pub action_fingerprint: String,
+    pub critical_reason: String,
+}
+
 /// Typed kernel event. The timestamp (`at`) belongs to the kernel clock and is
 /// also rendered into the journal row's `time` field (single writer).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum KernelEvent {
-    JobStarted { job_id: String, at: u64 },
-    InputRecorded { text: String, at: u64 },
+    JobStarted {
+        job_id: String,
+        at: u64,
+    },
+    InputRecorded {
+        text: String,
+        at: u64,
+    },
     /// Explicit continuation lineage: this period continues `parent_period_id`.
-    ContinuationRecorded { parent_period_id: String, at: u64 },
-    IdentityAssembled { observation: IdentityObservation, at: u64 },
-    MemoryObserved { observation: MemoryObservation, at: u64 },
-    PlanRecorded { calls: Vec<Call>, at: u64 },
-    RoundPlanned { round: u32, calls: Vec<Call>, at: u64 },
-    ModelRouted { observation: RouteObservation, at: u64 },
-    SafetyChecked { tool: String, index: u32, high_risk: bool, hitl_outcome: String, audit_outcome: Option<String>, cleared: bool, reason: Option<String>, at: u64 },
-    SecurityGateChecked { tool: String, index: u32, presence: String, verdict: String, permits: bool, reason: Option<String>, at: u64 },
-    StepStarted { step_id: String, tool: String, index: u32, args: BTreeMap<String, serde_json::Value>, at: u64 },
-    StepFinished { step_id: String, evidence: EvidenceRecord, at: u64 },
-    StepBlocked { step_id: String, tool: String, index: u32, reason: String, at: u64 },
-    LedgerRecorded { record: LedgerRecord, at: u64 },
-    ReplyRecorded { text: String, at: u64 },
-    WakeupScheduled { wakeup_id: String, due_at: u64, reason: String, at: u64 },
-    WakeupFired { wakeup_id: String, fired_at: u64, at: u64 },
-    Checkpointed { label: String, state_sha256: String, at: u64 },
-    JobCompleted { at: u64 },
-    JobFailed { reason: String, at: u64 },
+    ContinuationRecorded {
+        parent_period_id: String,
+        at: u64,
+    },
+    IdentityAssembled {
+        observation: IdentityObservation,
+        at: u64,
+    },
+    MemoryObserved {
+        observation: MemoryObservation,
+        at: u64,
+    },
+    PlanRecorded {
+        calls: Vec<Call>,
+        at: u64,
+    },
+    RoundPlanned {
+        round: u32,
+        calls: Vec<Call>,
+        at: u64,
+    },
+    ModelRouted {
+        observation: RouteObservation,
+        at: u64,
+    },
+    SafetyChecked {
+        tool: String,
+        index: u32,
+        high_risk: bool,
+        hitl_outcome: String,
+        audit_outcome: Option<String>,
+        cleared: bool,
+        reason: Option<String>,
+        at: u64,
+    },
+    SecurityGateChecked {
+        tool: String,
+        index: u32,
+        presence: String,
+        verdict: String,
+        permits: bool,
+        reason: Option<String>,
+        at: u64,
+    },
+    StepStarted {
+        step_id: String,
+        tool: String,
+        index: u32,
+        args: BTreeMap<String, serde_json::Value>,
+        at: u64,
+    },
+    StepFinished {
+        step_id: String,
+        evidence: EvidenceRecord,
+        at: u64,
+    },
+    StepBlocked {
+        step_id: String,
+        tool: String,
+        index: u32,
+        reason: String,
+        at: u64,
+    },
+    ApprovalPendingRequested {
+        tool: String,
+        index: u32,
+        request_id: String,
+        expires_at_ms: u64,
+        action_fingerprint: String,
+        critical_reason: String,
+        at: u64,
+    },
+    ApprovalResumed {
+        request_id: String,
+        tool: String,
+        index: u32,
+        outcome: String,
+        at: u64,
+    },
+    LedgerRecorded {
+        record: LedgerRecord,
+        at: u64,
+    },
+    ReplyRecorded {
+        text: String,
+        at: u64,
+    },
+    WakeupScheduled {
+        wakeup_id: String,
+        due_at: u64,
+        reason: String,
+        at: u64,
+    },
+    WakeupFired {
+        wakeup_id: String,
+        fired_at: u64,
+        at: u64,
+    },
+    Checkpointed {
+        label: String,
+        state_sha256: String,
+        at: u64,
+    },
+    JobCompleted {
+        at: u64,
+    },
+    JobFailed {
+        reason: String,
+        at: u64,
+    },
 }
 
 impl KernelEvent {
@@ -162,6 +275,8 @@ impl KernelEvent {
             | KernelEvent::StepStarted { at, .. }
             | KernelEvent::StepFinished { at, .. }
             | KernelEvent::StepBlocked { at, .. }
+            | KernelEvent::ApprovalPendingRequested { at, .. }
+            | KernelEvent::ApprovalResumed { at, .. }
             | KernelEvent::LedgerRecorded { at, .. }
             | KernelEvent::ReplyRecorded { at, .. }
             | KernelEvent::WakeupScheduled { at, .. }
@@ -187,6 +302,8 @@ impl KernelEvent {
             KernelEvent::StepStarted { .. } => "step_started",
             KernelEvent::StepFinished { .. } => "step_finished",
             KernelEvent::StepBlocked { .. } => "step_blocked",
+            KernelEvent::ApprovalPendingRequested { .. } => "approval_pending_requested",
+            KernelEvent::ApprovalResumed { .. } => "approval_resumed",
             KernelEvent::LedgerRecorded { .. } => "ledger_recorded",
             KernelEvent::ReplyRecorded { .. } => "reply_recorded",
             KernelEvent::WakeupScheduled { .. } => "wakeup_scheduled",
@@ -271,6 +388,9 @@ pub struct JobState {
     /// remain byte-identical; a continuation period commits its lineage.
     #[serde(default)]
     pub parent_period_id: Option<String>,
+    /// Pending Critical approval for the running step; public fields only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<PendingApprovalState>,
     #[serde(default)]
     pub last_at: Option<u64>,
 }
@@ -290,6 +410,8 @@ struct DigestView<'a> {
     wakeups: &'a BTreeMap<String, Wakeup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_period_id: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_approval: &'a Option<PendingApprovalState>,
 }
 
 impl JobState {
@@ -308,6 +430,7 @@ impl JobState {
             wakeups: BTreeMap::new(),
             checkpoints: Vec::new(),
             parent_period_id: None,
+            pending_approval: None,
             last_at: None,
         }
     }
@@ -328,6 +451,7 @@ impl JobState {
             failure_reason: &self.failure_reason,
             wakeups: &self.wakeups,
             parent_period_id: &self.parent_period_id,
+            pending_approval: &self.pending_approval,
         };
         let bytes = serde_json::to_vec(&view).unwrap_or_default();
         let digest = Sha256::digest(&bytes);
@@ -335,17 +459,11 @@ impl JobState {
     }
 
     pub fn step(&self, step_id: &str) -> Result<&StepState, KernelError> {
-        self.steps
-            .get(step_id)
-            .ok_or_else(|| KernelError::UnknownStep { step_id: step_id.to_string() })
+        self.steps.get(step_id).ok_or_else(|| KernelError::UnknownStep { step_id: step_id.to_string() })
     }
 
     pub fn pending_step_ids(&self) -> Vec<String> {
-        self.steps
-            .values()
-            .filter(|s| s.status == StepStatus::Pending)
-            .map(|s| s.id.clone())
-            .collect()
+        self.steps.values().filter(|s| s.status == StepStatus::Pending).map(|s| s.id.clone()).collect()
     }
 
     pub fn evidence_ids(&self) -> Vec<String> {
@@ -361,6 +479,11 @@ impl JobState {
         }
         if matches!(self.status, JobStatus::Completed | JobStatus::Failed) {
             return Err(KernelError::AlreadyTerminal { status: self.status });
+        }
+        // A job waiting for approval may only append its checkpoint; every
+        // other event requires Running and fails closed.
+        if self.status == JobStatus::ApprovalPending && !matches!(event, KernelEvent::Checkpointed { .. }) {
+            return Err(KernelError::NotRunning { status: self.status });
         }
         match event {
             KernelEvent::JobStarted { job_id, .. } => {
@@ -410,16 +533,19 @@ impl JobState {
                 for (i, call) in calls.iter().enumerate() {
                     let id = format!("s{i}");
                     let deps = if i == 0 { vec![] } else { vec![format!("s{}", i - 1)] };
-                    self.steps.insert(id.clone(), StepState {
-                        id,
-                        index: i as u32,
-                        tool: call.tool.clone(),
-                        args: call.args.clone(),
-                        expect: call.expect.clone().unwrap_or(Expect::Ok),
-                        deps,
-                        status: StepStatus::Pending,
-                        blocked_reason: None,
-                    });
+                    self.steps.insert(
+                        id.clone(),
+                        StepState {
+                            id,
+                            index: i as u32,
+                            tool: call.tool.clone(),
+                            args: call.args.clone(),
+                            expect: call.expect.clone().unwrap_or(Expect::Ok),
+                            deps,
+                            status: StepStatus::Pending,
+                            blocked_reason: None,
+                        },
+                    );
                 }
             }
             KernelEvent::RoundPlanned { round, calls, .. } => {
@@ -439,22 +565,23 @@ impl JobState {
                         return Err(KernelError::RoundOutOfOrder { round: *round });
                     }
                     let deps = vec![prev_id.clone()];
-                    self.steps.insert(id.clone(), StepState {
-                        id: id.clone(),
-                        index: (start + i) as u32,
-                        tool: call.tool.clone(),
-                        args: call.args.clone(),
-                        expect: call.expect.clone().unwrap_or(Expect::Ok),
-                        deps,
-                        status: StepStatus::Pending,
-                        blocked_reason: None,
-                    });
+                    self.steps.insert(
+                        id.clone(),
+                        StepState {
+                            id: id.clone(),
+                            index: (start + i) as u32,
+                            tool: call.tool.clone(),
+                            args: call.args.clone(),
+                            expect: call.expect.clone().unwrap_or(Expect::Ok),
+                            deps,
+                            status: StepStatus::Pending,
+                            blocked_reason: None,
+                        },
+                    );
                     prev_id = id;
                 }
             }
-            KernelEvent::ModelRouted { .. }
-            | KernelEvent::SafetyChecked { .. }
-            | KernelEvent::SecurityGateChecked { .. } => {
+            KernelEvent::ModelRouted { .. } | KernelEvent::SafetyChecked { .. } | KernelEvent::SecurityGateChecked { .. } => {
                 self.require_running()?;
             }
             KernelEvent::StepStarted { step_id, tool, index, args, .. } => {
@@ -515,6 +642,39 @@ impl JobState {
                 step.status = StepStatus::Blocked;
                 step.blocked_reason = Some(reason.clone());
             }
+            KernelEvent::ApprovalPendingRequested {
+                tool, index, request_id, expires_at_ms, action_fingerprint, critical_reason, ..
+            } => {
+                self.require_running()?;
+                if self.pending_approval.is_some() {
+                    return Err(KernelError::AlreadyTerminal { status: self.status });
+                }
+                if request_id.trim().is_empty() || tool.trim().is_empty() || critical_reason.trim().is_empty() {
+                    return Err(KernelError::EmptyReason { field: "approval_pending" });
+                }
+                let matches_running = self.steps.values().any(|s| s.index == *index && s.tool == *tool && s.status == StepStatus::Running);
+                if !matches_running {
+                    return Err(KernelError::StepEventMismatch { step_id: format!("#{index}"), field: "approval_pending" });
+                }
+                self.pending_approval = Some(PendingApprovalState {
+                    request_id: request_id.clone(),
+                    tool: tool.clone(),
+                    index: *index,
+                    expires_at_ms: *expires_at_ms,
+                    action_fingerprint: action_fingerprint.clone(),
+                    critical_reason: critical_reason.clone(),
+                });
+                self.status = JobStatus::ApprovalPending;
+            }
+            KernelEvent::ApprovalResumed { request_id, tool, index, outcome, .. } => {
+                self.require_running()?;
+                if request_id.trim().is_empty() || tool.trim().is_empty() || outcome.trim().is_empty() {
+                    return Err(KernelError::EmptyReason { field: "approval_resumed" });
+                }
+                if !self.steps.values().any(|s| s.index == *index && s.tool == *tool && s.status == StepStatus::Running) {
+                    return Err(KernelError::StepEventMismatch { step_id: format!("#{index}"), field: "approval_resumed" });
+                }
+            }
             KernelEvent::LedgerRecorded { record, .. } => {
                 self.require_running()?;
                 let got = ledger_job_id(record);
@@ -538,48 +698,41 @@ impl JobState {
                 if self.wakeups.contains_key(wakeup_id) {
                     return Err(KernelError::WakeupAlreadyScheduled { wakeup_id: wakeup_id.clone() });
                 }
-                self.wakeups.insert(wakeup_id.clone(), Wakeup {
-                    id: wakeup_id.clone(),
-                    due_at: *due_at,
-                    reason: reason.clone(),
-                    status: WakeupStatus::Pending,
-                    created_at: Some(at),
-                    fired_at: None,
-                });
+                self.wakeups.insert(
+                    wakeup_id.clone(),
+                    Wakeup {
+                        id: wakeup_id.clone(),
+                        due_at: *due_at,
+                        reason: reason.clone(),
+                        status: WakeupStatus::Pending,
+                        created_at: Some(at),
+                        fired_at: None,
+                    },
+                );
             }
             KernelEvent::WakeupFired { wakeup_id, fired_at, .. } => {
                 self.require_running()?;
-                let wakeup = self.wakeups.get(wakeup_id).cloned()
-                    .ok_or_else(|| KernelError::UnknownWakeup { wakeup_id: wakeup_id.clone() })?;
+                let wakeup =
+                    self.wakeups.get(wakeup_id).cloned().ok_or_else(|| KernelError::UnknownWakeup { wakeup_id: wakeup_id.clone() })?;
                 if wakeup.status != WakeupStatus::Pending {
                     return Err(KernelError::WakeupNotPending { wakeup_id: wakeup.id.clone(), status: wakeup.status });
                 }
                 if *fired_at < wakeup.due_at || at < wakeup.due_at {
-                    return Err(KernelError::WakeupNotDue {
-                        wakeup_id: wakeup.id.clone(),
-                        due_at: wakeup.due_at,
-                        now: at,
-                    });
+                    return Err(KernelError::WakeupNotDue { wakeup_id: wakeup.id.clone(), due_at: wakeup.due_at, now: at });
                 }
                 let wakeup = self.wakeups.get_mut(wakeup_id).expect("wakeup exists");
                 wakeup.status = WakeupStatus::Fired;
                 wakeup.fired_at = Some(*fired_at);
             }
             KernelEvent::Checkpointed { label, state_sha256, .. } => {
-                self.require_running()?;
+                if !matches!(self.status, JobStatus::Running | JobStatus::ApprovalPending) {
+                    self.require_running()?;
+                }
                 let actual = self.digest();
                 if &actual != state_sha256 {
-                    return Err(KernelError::CheckpointMismatch {
-                        label: label.clone(),
-                        expected: state_sha256.clone(),
-                        actual,
-                    });
+                    return Err(KernelError::CheckpointMismatch { label: label.clone(), expected: state_sha256.clone(), actual });
                 }
-                self.checkpoints.push(Checkpoint {
-                    label: label.clone(),
-                    at,
-                    state_sha256: state_sha256.clone(),
-                });
+                self.checkpoints.push(Checkpoint { label: label.clone(), at, state_sha256: state_sha256.clone() });
             }
             KernelEvent::JobCompleted { .. } => {
                 self.require_running()?;
@@ -589,11 +742,13 @@ impl JobState {
                 if self.steps.values().any(|s| s.status != StepStatus::Succeeded) {
                     return Err(KernelError::StepsNotComplete);
                 }
-                let has_met = self.ledger.iter().any(|r| matches!(
-                    r,
-                    LedgerRecord::Verdict { status: crate::ledger::VerdictStatus::Met, job_id, .. }
-                        if job_id == &self.job_id
-                ));
+                let has_met = self.ledger.iter().any(|r| {
+                    matches!(
+                        r,
+                        LedgerRecord::Verdict { status: crate::ledger::VerdictStatus::Met, job_id, .. }
+                            if job_id == &self.job_id
+                    )
+                });
                 if !has_met {
                     return Err(KernelError::MissingMetVerdict);
                 }
@@ -627,6 +782,8 @@ fn ledger_job_id(record: &LedgerRecord) -> String {
     match record {
         LedgerRecord::Verdict { job_id, .. }
         | LedgerRecord::Blocked { job_id, .. }
-        | LedgerRecord::ExecutionFailed { job_id, .. } => job_id.clone(),
+        | LedgerRecord::ExecutionFailed { job_id, .. }
+        | LedgerRecord::ApprovalPending { job_id, .. }
+        | LedgerRecord::ApprovalResumed { job_id, .. } => job_id.clone(),
     }
 }

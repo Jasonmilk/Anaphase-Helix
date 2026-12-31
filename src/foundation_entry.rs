@@ -13,7 +13,10 @@ use crate::kernel::{IdentityObservation, JobStatus, RouteObservation};
 use crate::ledger::Clock;
 use crate::model_preference;
 use crate::model_routing::{resolve_turn_route, RouteAudit, RouteSlot};
-use crate::runtime::{conversation_history, inspect_period, Continuation, ControlChain, FoundationRuntime, RoutePort, TentacleAction, TaskRequest, TaskReport};
+use crate::runtime::approval::{resume_pending, ApprovalPresentation, ApprovalRegistry, ResumeOutcome};
+use crate::runtime::{
+    conversation_history, inspect_period, Continuation, ControlChain, FoundationRuntime, RoutePort, TaskReport, TaskRequest, TentacleAction,
+};
 use crate::trace::Redaction;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -22,7 +25,14 @@ use axum::Json;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
+
+/// Process-wide approval continuation memory. Restarting Anaphase starts from
+/// an empty registry, so old handles/continuations cannot be resumed from disk.
+fn global_approval_registry() -> Arc<ApprovalRegistry> {
+    static REGISTRY: OnceLock<Arc<ApprovalRegistry>> = OnceLock::new();
+    Arc::clone(REGISTRY.get_or_init(|| Arc::new(ApprovalRegistry::new())))
+}
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const RUNTIME_ENV: &str = "ANAPHASE_RUNTIME";
@@ -30,7 +40,10 @@ const LEGACY: &str = "legacy";
 const FOUNDATION: &str = "foundation";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuntimeKind { Legacy, Foundation }
+pub enum RuntimeKind {
+    Legacy,
+    Foundation,
+}
 
 pub fn parse_runtime_mode(raw: Option<&str>) -> Result<RuntimeKind, String> {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
@@ -77,7 +90,10 @@ pub fn period_info_response(events_dir: Option<&str>, id: &str) -> (StatusCode, 
             if let Some(obj) = out.as_object_mut() {
                 obj.insert("ok".into(), json!(true));
                 obj.insert("legacy_read_only".into(), json!(legacy));
-                obj.insert("missing_kernel_payload".into(), json!(info.reason.as_deref().map(|r| r.contains("MissingKernelPayload")).unwrap_or(false)));
+                obj.insert(
+                    "missing_kernel_payload".into(),
+                    json!(info.reason.as_deref().map(|r| r.contains("MissingKernelPayload")).unwrap_or(false)),
+                );
             }
             (StatusCode::OK, out)
         }
@@ -105,14 +121,25 @@ impl ChatError {
     fn body(&self) -> Value {
         let mut out = json!({"runtime": FOUNDATION, "done": false, "success": false});
         match self {
-            ChatError::BadRequest(d) => { out["error"] = json!("bad_request"); out["detail"] = json!(d); }
-            ChatError::Unavailable(d) => { out["error"] = json!("foundation_unavailable"); out["detail"] = json!(d); }
-            ChatError::Internal(d) => { out["error"] = json!("foundation_internal_error"); out["detail"] = json!(d); }
+            ChatError::BadRequest(d) => {
+                out["error"] = json!("bad_request");
+                out["detail"] = json!(d);
+            }
+            ChatError::Unavailable(d) => {
+                out["error"] = json!("foundation_unavailable");
+                out["detail"] = json!(d);
+            }
+            ChatError::Internal(d) => {
+                out["error"] = json!("foundation_internal_error");
+                out["detail"] = json!(d);
+            }
             ChatError::Conflict { code, detail, period_id } => {
                 out["error"] = json!(code);
                 out["detail"] = json!(detail);
                 out["legacy_read_only"] = json!(code == "legacy_read_only");
-                if let Some(p) = period_id { out["period_id"] = json!(p); }
+                if let Some(p) = period_id {
+                    out["period_id"] = json!(p);
+                }
             }
         }
         out
@@ -169,11 +196,23 @@ fn observation_from_audit(audit: RouteAudit) -> RouteObservation {
 }
 
 fn failure_observation(mode: &str, policy: &str, error: String) -> RouteObservation {
-    RouteObservation { mode: mode.into(), policy: policy.into(), supplier_id: None, model_id: None, endpoint: None, ok: false, error: Some(error), reason: None }
+    RouteObservation {
+        mode: mode.into(),
+        policy: policy.into(),
+        supplier_id: None,
+        model_id: None,
+        endpoint: None,
+        ok: false,
+        error: Some(error),
+        reason: None,
+    }
 }
 
 fn required<'a>(value: &'a Option<String>, name: &str) -> Result<&'a str, ChatError> {
-    value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| ChatError::Unavailable(format!("foundation runtime requires {name}")))
 }
 
@@ -201,11 +240,9 @@ fn resolve_parent_period(events_dir: &str, key: &str) -> Result<String, ChatErro
             detail: ambiguous_error(key, &candidates).to_string(),
             period_id: None,
         }),
-        Ok(Resolved::None) => Err(ChatError::Conflict {
-            code: "parent_not_found".into(),
-            detail: not_found_error(key).to_string(),
-            period_id: None,
-        }),
+        Ok(Resolved::None) => {
+            Err(ChatError::Conflict { code: "parent_not_found".into(), detail: not_found_error(key).to_string(), period_id: None })
+        }
         Err(e) => Err(ChatError::Conflict {
             code: "parent_resolution_failed".into(),
             detail: format!("resolve parent job_id {key:?}: {e}"),
@@ -222,8 +259,8 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
     let reasoning_ep = required(&acfg.reasoning_endpoint, "reasoning_endpoint")?;
     let tuck_ep = required(&acfg.tuck_endpoint, "tuck_endpoint")?;
     let _ = reasoning_ep;
-    let tentacle_credential = TentacleCallerCredential::from_env()
-        .map_err(|e| ChatError::Unavailable(format!("tentacle_unavailable: {e}")))?;
+    let tentacle_credential =
+        TentacleCallerCredential::from_env().map_err(|e| ChatError::Unavailable(format!("tentacle_unavailable: {e}")))?;
 
     let mut continuation: Option<Continuation> = None;
     if let Some(key) = parent_job.map(str::trim).filter(|s| !s.is_empty()) {
@@ -263,9 +300,7 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
     // tool side effect (parent validation above stays side-effect free).
     let identity = crate::identity_prompt::build_identity_block(cfg).await;
     if let Some(err) = identity.tentacle_auth_failure.as_deref() {
-        return Err(ChatError::Unavailable(format!(
-            "tentacle_unavailable: tentacle_caller_key_rejected: {err}"
-        )));
+        return Err(ChatError::Unavailable(format!("tentacle_unavailable: tentacle_caller_key_rejected: {err}")));
     }
     let identity_observation = IdentityObservation {
         degraded: identity.degraded.clone(),
@@ -276,9 +311,10 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
 
     crate::health::gate_ok(acfg).map_err(|e| ChatError::Unavailable(format!("tuck_unreachable: {e}")))?;
 
-    let mind = GrpcMindAdapter::new(mind_ep, Default::default()).await
-        .map_err(|e| ChatError::Unavailable(format!("mind_unavailable: {e}")))?;
-    let tentacle = GrpcTentacleAdapter::new(tentacle_ep, tentacle_credential).await
+    let mind =
+        GrpcMindAdapter::new(mind_ep, Default::default()).await.map_err(|e| ChatError::Unavailable(format!("mind_unavailable: {e}")))?;
+    let tentacle = GrpcTentacleAdapter::new(tentacle_ep, tentacle_credential)
+        .await
         .map_err(|e| ChatError::Unavailable(format!("tentacle_unavailable: {e}")))?;
     let slot: RouteSlot = Arc::new(RwLock::new(None));
     let reason = HttpReasoningAdapter::new(acfg, Some(identity.text.clone())).with_route_slot(slot.clone());
@@ -301,7 +337,10 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
         Redaction::new(acfg.reasoning_redact_patterns.clone().unwrap_or_default()),
         Arc::new(SystemClock),
         labels,
-    ).with_control(control).with_identity_observation(identity_observation);
+    )
+    .with_control(control)
+    .with_identity_observation(identity_observation)
+    .with_approval_registry(global_approval_registry());
     runtime.run_task_with_continuation(TaskRequest { input: input.to_string() }, continuation).await.map_err(|e| match e {
         crate::runtime::RuntimeError::InvalidTask(m) => ChatError::BadRequest(m),
         other => ChatError::Internal(other.to_string()),
@@ -309,17 +348,29 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
 }
 
 fn report_payload(report: &TaskReport, cfg: &Config) -> Value {
+    let pending = report.status == JobStatus::ApprovalPending;
     let done = report.status == JobStatus::Completed;
+    let status = match report.status {
+        JobStatus::New => "new",
+        JobStatus::Running => "running",
+        JobStatus::Completed => "completed",
+        JobStatus::Failed => "failed",
+        JobStatus::ApprovalPending => "approval_pending",
+    };
     let route = report.route.clone();
     let model = route.as_ref().and_then(|r| r.model_id.clone()).or_else(|| cfg.anaphase.reasoning_model.clone());
     let memory = report.memory_summary.clone().unwrap_or_else(|| crate::run_cycle::memory_summary(&[], &[]));
     let period_id = report.period_id.clone();
-    json!({
+    let reason =
+        if pending { "approval_pending".to_string() } else { report.failure_reason.clone().unwrap_or_else(|| "completed".to_string()) };
+    let mut payload = json!({
         "runtime": FOUNDATION,
+        "status": status,
         "done": done,
         "success": done,
+        "pending": pending,
         "impasse": false,
-        "reason": report.failure_reason.clone().unwrap_or_else(|| "completed".to_string()),
+        "reason": reason,
         "failure_reason": report.failure_reason,
         "reply": report.reply.clone().unwrap_or_default(),
         "delta": report.reply.clone().unwrap_or_default(),
@@ -338,18 +389,69 @@ fn report_payload(report: &TaskReport, cfg: &Config) -> Value {
         "memory_degraded": report.memory_degraded,
         "checkpoints": report.checkpoints.iter().map(|c| c.label.clone()).collect::<Vec<_>>(),
         "journal_path": report.journal_path,
-    })
+    });
+    if let Some(approval) = &report.approval {
+        attach_approval_fields(&mut payload, approval);
+    }
+    payload
+}
+
+fn attach_approval_fields(payload: &mut Value, approval: &ApprovalPresentation) {
+    payload["approval"] = json!(approval);
+    payload["request_id"] = json!(approval.request_id);
+    payload["tool"] = json!(approval.tool);
+    payload["expires_at_ms"] = json!(approval.expires_at_ms);
+    payload["action_fingerprint"] = json!(approval.action_fingerprint);
+    payload["critical_reason"] = json!(approval.critical_reason);
+    payload["operator_hint"] = json!(approval.operator_hint);
+    payload["resume"] = json!({
+        "method": "POST",
+        "path": "/v1/approvals/resume",
+        "body": { "request_id": approval.request_id },
+    });
+}
+
+fn pending_response_payload(approval: &ApprovalPresentation) -> Value {
+    let mut payload = json!({
+        "runtime": FOUNDATION,
+        "status": "approval_pending",
+        "done": false,
+        "success": false,
+        "pending": true,
+        "error": "approval_pending",
+        "reason": "approval_pending",
+    });
+    attach_approval_fields(&mut payload, approval);
+    payload
 }
 
 pub async fn http_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: Option<Value>, headers: &HeaderMap) -> Response {
-    let wants_sse = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok())
-        .map(|v| v.to_ascii_lowercase().contains("text/event-stream")).unwrap_or(false);
+    let wants_sse = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase().contains("text/event-stream"))
+        .unwrap_or(false);
     let labels = match parse_labels(labels) {
         Ok(l) => l,
         Err(e) => return (e.status(), Json(e.body())).into_response(),
     };
     match run_chat(cfg, input, parent_job, labels).await {
         Ok(report) => {
+            if report.status == JobStatus::ApprovalPending {
+                let payload = match &report.approval {
+                    Some(approval) => pending_response_payload(approval),
+                    None => json!({
+                        "runtime": FOUNDATION,
+                        "status": "approval_pending",
+                        "done": false,
+                        "success": false,
+                        "pending": true,
+                        "error": "approval_pending",
+                        "reason": "approval_pending",
+                    }),
+                };
+                return (StatusCode::PRECONDITION_REQUIRED, Json(payload)).into_response();
+            }
             let payload = report_payload(&report, cfg);
             if wants_sse {
                 let line = format!("data: {}\n\n", serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into()));
@@ -363,6 +465,248 @@ pub async fn http_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labe
             (StatusCode::OK, Json(payload)).into_response()
         }
         Err(e) => (e.status(), Json(e.body())).into_response(),
+    }
+}
+
+/// Explicit continuation of exactly one pending Critical tool call. Only
+/// `request_id` is accepted from the caller; the original tool, normalized
+/// params, caller credential and handle remain in Anaphase process memory.
+pub async fn http_approval_resume(_cfg: &Config, body: Value) -> Response {
+    let obj = match body.as_object() {
+        Some(obj) => obj,
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "runtime": FOUNDATION,
+                    "done": false,
+                    "success": false,
+                    "resumed": false,
+                    "executed": false,
+                    "error": "bad_request",
+                    "detail": "approval resume expects a JSON object with only request_id",
+                })),
+            )
+                .into_response();
+        }
+    };
+    if obj.len() != 1 || !obj.contains_key("request_id") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "runtime": FOUNDATION,
+                "done": false,
+                "success": false,
+                "resumed": false,
+                "executed": false,
+                "error": "bad_request",
+                "detail": "approval resume accepts only request_id; tool, params and handle are retained in memory",
+            })),
+        )
+            .into_response();
+    }
+    let request_id = match obj.get("request_id").and_then(Value::as_str) {
+        Some(id) => id.trim(),
+        None => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "runtime": FOUNDATION,
+                    "done": false,
+                    "success": false,
+                    "resumed": false,
+                    "executed": false,
+                    "error": "bad_request",
+                    "detail": "request_id must be a non-empty string",
+                })),
+            )
+                .into_response();
+        }
+    };
+    if request_id.is_empty() || request_id.len() > 256 || request_id.chars().any(|c| c.is_control()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "runtime": FOUNDATION,
+                "done": false,
+                "success": false,
+                "resumed": false,
+                "executed": false,
+                "error": "bad_request",
+                "detail": "request_id is invalid",
+            })),
+        )
+            .into_response();
+    }
+    let registry = global_approval_registry();
+    approval_resume_response(resume_pending(&registry, request_id).await)
+}
+
+/// Map a resume outcome to its HTTP contract. A tool execution whose journal
+/// write failed is not a success: it stays `executed=true` with the tool
+/// result intact, but returns HTTP 500 and `success=false` so an unrecorded
+/// local audit trail can never look like a green completion.
+fn approval_resume_response(outcome: ResumeOutcome) -> Response {
+    match outcome {
+        ResumeOutcome::Pending { presentation } => {
+            (StatusCode::PRECONDITION_REQUIRED, Json(pending_response_payload(&presentation))).into_response()
+        }
+        ResumeOutcome::Executed { tool, request_id, response, period_id, journal_path, journal_error } => {
+            let tool_ok = response.ok;
+            let journal_failed = journal_error.is_some();
+            let success = tool_ok && !journal_failed;
+            let status = if journal_failed { "approval_resume_journal_failed" } else if tool_ok { "tool_completed" } else { "tool_failed" };
+            let mut payload = json!({
+                "runtime": FOUNDATION,
+                "status": status,
+                "done": false,
+                "success": success,
+                "ok": success,
+                "resumed": true,
+                "executed": true,
+                "pending": false,
+                "tool": tool,
+                "request_id": request_id,
+                "period_id": period_id,
+                "journal_path": journal_path,
+                "result": {
+                    "ok": response.ok,
+                    "data": response.data,
+                    "error": response.error,
+                    "duration_ms": response.duration_ms,
+                },
+            });
+            if journal_failed {
+                if let Some(err) = journal_error {
+                    payload["journal_error"] = json!(err);
+                }
+                payload["error"] = json!("approval_resume_journal_failed");
+            } else if !tool_ok {
+                payload["error"] = json!("tool_failed");
+            }
+            let http_status = if journal_failed { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::OK };
+            (http_status, Json(payload)).into_response()
+        }
+        ResumeOutcome::Failed { error_code, detail, tool, request_id, executed } => {
+            let status = match error_code.as_str() {
+                "tentacle_approval_denied" | "tentacle_execution_frozen" => StatusCode::FORBIDDEN,
+                "tentacle_approval_unavailable" | "tentacle_security_state_unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                "tentacle_approval_protocol_error" => StatusCode::BAD_GATEWAY,
+                "approval_resume_journal_failed" => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::INTERNAL_SERVER_ERROR,
+            };
+            let mut payload = json!({
+                "runtime": FOUNDATION,
+                "status": error_code,
+                "done": false,
+                "success": false,
+                "ok": false,
+                "resumed": true,
+                "executed": executed,
+                "pending": false,
+                "error": error_code,
+                "detail": detail,
+                "request_id": request_id,
+            });
+            if let Some(tool) = tool {
+                payload["tool"] = json!(tool);
+            }
+            (status, Json(payload)).into_response()
+        }
+        ResumeOutcome::NotResumable { error_code, detail, request_id } => {
+            let status = if error_code == "approval_continuation_unknown" { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
+            (
+                status,
+                Json(json!({
+                    "runtime": FOUNDATION,
+                    "status": error_code,
+                    "done": false,
+                    "success": false,
+                    "ok": false,
+                    "resumed": false,
+                    "executed": false,
+                    "pending": false,
+                    "error": error_code,
+                    "detail": detail,
+                    "request_id": request_id,
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+#[cfg(test)]
+mod approval_hint_tests {
+    use super::{approval_resume_response, ResumeOutcome};
+    use crate::runtime::action::ActionResponse;
+    use crate::runtime::approval::operator_command;
+    use axum::http::StatusCode;
+    use axum::response::Response;
+    use serde_json::{json, Value};
+
+    async fn response_parts(resp: Response) -> (u16, Value) {
+        let status = resp.status().as_u16();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[test]
+    fn operator_command_quotes_unsafe_paths_and_matches_plain_paths() {
+        assert_eq!(
+            operator_command("/opt/helix/tentacle-operator", Some("/tmp/security-state")),
+            "/opt/helix/tentacle-operator --security-state-dir /tmp/security-state"
+        );
+        assert_eq!(
+            operator_command("/opt/helix/tentacle-operator", Some("/tmp/space dir")),
+            "/opt/helix/tentacle-operator --security-state-dir '/tmp/space dir'"
+        );
+        assert_eq!(
+            operator_command("/opt/helix tools/tentacle-operator", Some("/tmp/space dir")),
+            "'/opt/helix tools/tentacle-operator' --security-state-dir '/tmp/space dir'"
+        );
+        assert!(operator_command("/opt/helix/tentacle-operator", None).contains("<security-state-dir>"));
+    }
+
+    #[tokio::test]
+    async fn post_execution_journal_failure_is_http_500_but_preserves_executed_result() {
+        let resp = ActionResponse { ok: true, data: r#"{"applied":"alpha"}"#.into(), error: String::new(), duration_ms: 7 };
+        let outcome = ResumeOutcome::Executed {
+            tool: "approval_probe".into(),
+            request_id: "req_alpha".into(),
+            response: resp,
+            period_id: "run-test".into(),
+            journal_path: "/tmp/run-test.events.jsonl".into(),
+            journal_error: Some("approval_resumed_event: journal opened read-only".into()),
+        };
+        let (status, body) = response_parts(approval_resume_response(outcome)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR.as_u16(), "{body}");
+        assert_eq!(body["executed"], true, "{body}");
+        assert_eq!(body["success"], false, "{body}");
+        assert_eq!(body["ok"], false, "{body}");
+        assert_eq!(body["status"], "approval_resume_journal_failed", "{body}");
+        assert_eq!(body["error"], "approval_resume_journal_failed", "{body}");
+        assert_eq!(body["result"]["ok"], true, "{body}");
+        assert_eq!(body["result"]["data"], json!(r#"{"applied":"alpha"}"#), "{body}");
+        assert!(body["journal_error"].as_str().unwrap_or("").contains("journal opened read-only"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn executed_without_journal_error_remains_http_200_success() {
+        let resp = ActionResponse { ok: true, data: r#"{"applied":"alpha"}"#.into(), error: String::new(), duration_ms: 7 };
+        let outcome = ResumeOutcome::Executed {
+            tool: "approval_probe".into(),
+            request_id: "req_alpha".into(),
+            response: resp,
+            period_id: "run-test".into(),
+            journal_path: "/tmp/run-test.events.jsonl".into(),
+            journal_error: None,
+        };
+        let (status, body) = response_parts(approval_resume_response(outcome)).await;
+        assert_eq!(status, StatusCode::OK.as_u16(), "{body}");
+        assert_eq!(body["executed"], true, "{body}");
+        assert_eq!(body["success"], true, "{body}");
+        assert_eq!(body["status"], "tool_completed", "{body}");
     }
 }
 #[cfg(test)]

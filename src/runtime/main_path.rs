@@ -4,7 +4,7 @@
 
 use super::control::ControlChain;
 use super::prompt::{self, PlanDecision};
-use super::{evidence_list, report, verdict_record, Continuation, FoundationRuntime, RuntimeError, TaskRequest, TaskReport};
+use super::{evidence_list, report, verdict_record, Continuation, FoundationRuntime, RuntimeError, TaskReport, TaskRequest};
 use crate::adapters::MemoryNode;
 use crate::contract::{derive_job_id, derive_seen_bloom, Call};
 use crate::evidence::EvidenceRecord;
@@ -27,11 +27,8 @@ impl FoundationRuntime {
             return Err(RuntimeError::InvalidTask("task input is empty".to_string()));
         }
         let job_id = derive_job_id(&request.input);
-        let period_id = try_allocate_period_id(&job_id, self.clock.now())
-            .map_err(RuntimeError::Identity)?;
-        let mut journal = SessionJournal::create(
-            self.session_events_dir.clone(), &period_id, &job_id, self.redact.clone(),
-        )?;
+        let period_id = try_allocate_period_id(&job_id, self.clock.now()).map_err(RuntimeError::Identity)?;
+        let mut journal = SessionJournal::create(self.session_events_dir.clone(), &period_id, &job_id, self.redact.clone())?;
         let mut kernel = Kernel::new(&period_id, &job_id, self.clock.clone());
         kernel.start(&mut journal, &request.input)?;
         if let Some(cont) = &continuation {
@@ -68,7 +65,9 @@ impl FoundationRuntime {
                 self.reason.reason(&prompt::plan_prompt_with_history(&request.input, &nodes, history), "foundation", &period_id).await
             } else {
                 let evidence = evidence_list(&kernel);
-                self.reason.reason(&prompt::continue_prompt_with_history(&request.input, &nodes, &evidence, history), "foundation", &period_id).await
+                self.reason
+                    .reason(&prompt::continue_prompt_with_history(&request.input, &nodes, &evidence, history), "foundation", &period_id)
+                    .await
             };
             let raw = match raw {
                 Ok(text) => text,
@@ -119,7 +118,12 @@ impl FoundationRuntime {
                     last_sig = Some(sig);
                     if repeated {
                         kernel.checkpoint(&mut journal, "no_progress_stop")?;
-                        self.fail_with_verdict(&mut kernel, &mut journal, false, "no_progress_stop: repeated tool round signature without new progress (A→B→A)")?;
+                        self.fail_with_verdict(
+                            &mut kernel,
+                            &mut journal,
+                            false,
+                            "no_progress_stop: repeated tool round signature without new progress (A→B→A)",
+                        )?;
                         return Ok(self.finish_report(&kernel, &journal, route_obs.clone(), &nodes));
                     }
                     if (round as usize) + 1 >= control.max_rounds.max(1) {
@@ -143,9 +147,7 @@ impl FoundationRuntime {
         let mut out = report(kernel, journal);
         out.route = route;
         out.memory_summary = Some(crate::run_cycle::memory_summary(nodes, &evidence_list(kernel)));
-        out.identity_degraded = self.identity_observation.as_ref()
-            .map(|o| o.degraded.clone())
-            .unwrap_or_default();
+        out.identity_degraded = self.identity_observation.as_ref().map(|o| o.degraded.clone()).unwrap_or_default();
         out
     }
 
@@ -164,14 +166,17 @@ impl FoundationRuntime {
         }
         let identity_label = self.identity_labels.get("identity").cloned();
         for step in steps {
-            let params = serde_json::to_string(&step.args)
-                .map_err(|e| RuntimeError::InvalidTask(format!("serialize args: {e}")))?;
-            let admission = safety_gate::admit_detailed(
-                &control.hitl, control.safety.as_ref(), &step.tool, std::slice::from_ref(&params),
-            ).await;
+            let params = serde_json::to_string(&step.args).map_err(|e| RuntimeError::InvalidTask(format!("serialize args: {e}")))?;
+            let admission =
+                safety_gate::admit_detailed(&control.hitl, control.safety.as_ref(), &step.tool, std::slice::from_ref(&params)).await;
             kernel.record_safety_checked(
-                journal, &step.tool, step.index, admission.high_risk,
-                admission.hitl_label(), admission.audit_label(), admission.cleared,
+                journal,
+                &step.tool,
+                step.index,
+                admission.high_risk,
+                admission.hitl_label(),
+                admission.audit_label(),
+                admission.cleared,
                 admission.refusal_reason.clone(),
             )?;
             if !admission.cleared {
@@ -193,22 +198,22 @@ impl FoundationRuntime {
                     let permits = verdict.permits();
                     let label = verdict.label();
                     let reason = if permits { None } else { Some(verdict.blocked_reason()) };
-                    kernel.record_security_gate_checked(
-                        journal, &step.tool, step.index, "installed", &label, permits, reason.clone(),
-                    )?;
+                    kernel.record_security_gate_checked(journal, &step.tool, step.index, "installed", &label, permits, reason.clone())?;
                     if let Some(reason) = reason {
                         self.block_step(kernel, journal, job_id, &step, &reason, identity_label.as_deref())?;
                         return Ok(true);
                     }
                 }
                 None => {
-                    let reason = if admission.high_risk {
-                        Some(HITLApprover::capability_undeclared_reason().to_string())
-                    } else {
-                        None
-                    };
+                    let reason = if admission.high_risk { Some(HITLApprover::capability_undeclared_reason().to_string()) } else { None };
                     kernel.record_security_gate_checked(
-                        journal, &step.tool, step.index, "gate=none", "gate_none", reason.is_none(), reason.clone(),
+                        journal,
+                        &step.tool,
+                        step.index,
+                        "gate=none",
+                        "gate_none",
+                        reason.is_none(),
+                        reason.clone(),
                     )?;
                     if let Some(reason) = reason {
                         self.block_step(kernel, journal, job_id, &step, &reason, identity_label.as_deref())?;
@@ -219,28 +224,108 @@ impl FoundationRuntime {
             kernel.start_step(journal, &step.id)?;
             let trace_id = format!("{period_id}#{}", step.index);
             let bloom = derive_seen_bloom(&step.tool, &params);
-            let outcome = self.action
-                .execute(&step.tool, &params, &trace_id, self.identity_labels.clone(), bloom)
-                .await;
+            let outcome = self.action.execute(&step.tool, &params, &trace_id, self.identity_labels.clone(), bloom.clone()).await;
             match outcome {
-                Err(transport) => {
-                    let evidence = EvidenceRecord::new(
-                        job_id, step.index, &step.tool, step.expect.clone(), false, &transport, 0,
+                Err(crate::adapters::tentacle::TentacleExecutionError::ApprovalPending(pending)) => {
+                    if pending.tool != step.tool {
+                        let detail = "approval_pending_challenge_binding_mismatch";
+                        self.block_named_step(
+                            kernel,
+                            journal,
+                            job_id,
+                            &step,
+                            "tentacle_approval_protocol_error",
+                            detail,
+                            identity_label.as_deref(),
+                        )?;
+                        return Ok(true);
+                    }
+                    let invocation = super::approval::PendingInvocation {
+                        request_id: pending.request_id.clone(),
+                        expires_at_ms: pending.expires_at_ms,
+                        action_fingerprint: pending.action_fingerprint.clone(),
+                        critical_reason: pending.critical_reason.clone(),
+                        handle: pending.handle.clone(),
+                        tool: step.tool.clone(),
+                        params: params.clone(),
+                        args: step.args.clone(),
+                        expect: step.expect.clone(),
+                        trace_id: trace_id.clone(),
+                        identity_labels: self.identity_labels.clone(),
+                        bloom: bloom.clone(),
+                        step_index: step.index,
+                        original_period_id: period_id.to_string(),
+                        original_job_id: job_id.to_string(),
+                        identity_label: identity_label.clone(),
+                        action: self.action.clone(),
+                        events_dir: self.session_events_dir.clone(),
+                        redact: self.redact.clone(),
+                        clock: self.clock.clone(),
+                    };
+                    if let Err(detail) = self.approval_registry.remember(invocation) {
+                        self.block_named_step(
+                            kernel,
+                            journal,
+                            job_id,
+                            &step,
+                            "tentacle_approval_protocol_error",
+                            &detail,
+                            identity_label.as_deref(),
+                        )?;
+                        return Ok(true);
+                    }
+                    let ledger = LedgerRecord::approval_pending(
+                        job_id,
+                        &step.tool,
+                        step.index,
+                        &pending.request_id,
+                        pending.expires_at_ms,
+                        &pending.action_fingerprint,
+                        &pending.critical_reason,
+                        identity_label.as_deref(),
                     );
+                    if let Err(e) = kernel.record_ledger(journal, ledger) {
+                        self.approval_registry.discard(&pending.request_id);
+                        return Err(e.into());
+                    }
+                    if let Err(e) = kernel.record_approval_pending_requested(
+                        journal,
+                        &step.tool,
+                        step.index,
+                        &pending.request_id,
+                        pending.expires_at_ms,
+                        &pending.action_fingerprint,
+                        &pending.critical_reason,
+                    ) {
+                        self.approval_registry.discard(&pending.request_id);
+                        return Err(e.into());
+                    }
+                    if let Err(e) = kernel.checkpoint(journal, "approval_pending") {
+                        self.approval_registry.discard(&pending.request_id);
+                        return Err(e.into());
+                    }
+                    return Ok(true);
+                }
+                Err(crate::adapters::tentacle::TentacleExecutionError::Other(transport)) => {
+                    let evidence = EvidenceRecord::new(job_id, step.index, &step.tool, step.expect.clone(), false, &transport, 0);
                     kernel.finish_step(journal, &step.id, evidence)?;
-                    let record = LedgerRecord::execution_failed(
-                        job_id, &step.tool, step.index, "transport", &transport, identity_label.as_deref(),
-                    );
+                    let record =
+                        LedgerRecord::execution_failed(job_id, &step.tool, step.index, "transport", &transport, identity_label.as_deref());
                     kernel.record_ledger(journal, record)?;
                     kernel.checkpoint(journal, "execution_failed")?;
                     kernel.fail(journal, &format!("tool_transport_failed: {}#{}", step.tool, step.index))?;
                     return Ok(true);
                 }
+                Err(err) => {
+                    let class = err.code();
+                    let detail = err.detail_named();
+                    self.block_named_step(kernel, journal, job_id, &step, class, &detail, identity_label.as_deref())?;
+                    return Ok(true);
+                }
                 Ok(resp) => {
                     let body = if resp.ok { resp.data } else { resp.error };
-                    let evidence = EvidenceRecord::new(
-                        job_id, step.index, &step.tool, step.expect.clone(), resp.ok, &body, resp.duration_ms,
-                    );
+                    let evidence =
+                        EvidenceRecord::new(job_id, step.index, &step.tool, step.expect.clone(), resp.ok, &body, resp.duration_ms);
                     let ok = evidence.ok;
                     kernel.finish_step(journal, &step.id, evidence)?;
                     kernel.checkpoint(journal, &format!("step-{}", step.index))?;
@@ -271,18 +356,39 @@ impl FoundationRuntime {
         kernel.fail(journal, &format!("blocked: {reason}"))?;
         Ok(())
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn block_named_step(
+        &self,
+        kernel: &mut Kernel,
+        journal: &mut SessionJournal,
+        job_id: &str,
+        step: &StepState,
+        class: &str,
+        detail: &str,
+        identity_label: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        let reason = format!("{class}: {detail}");
+        kernel.block_step(journal, &step.id, &reason)?;
+        let record = LedgerRecord::blocked(job_id, &step.tool, step.index, &reason, identity_label);
+        kernel.record_ledger(journal, record)?;
+        kernel.checkpoint(journal, "approval_failed")?;
+        kernel.fail(journal, &format!("approval_failed: {class}"))?;
+        Ok(())
+    }
 }
 
 fn round_signature(calls: &[Call], kernel: &Kernel, step_ids: &[String]) -> String {
-    let indices: HashSet<u32> = step_ids.iter()
-        .filter_map(|id| kernel.state().step(id).ok().map(|s| s.index))
-        .collect();
-    let mut evidence: Vec<&EvidenceRecord> = kernel.state().evidence.values()
-        .filter(|e| indices.contains(&e.call_index))
-        .collect();
+    let indices: HashSet<u32> = step_ids.iter().filter_map(|id| kernel.state().step(id).ok().map(|s| s.index)).collect();
+    let mut evidence: Vec<&EvidenceRecord> = kernel.state().evidence.values().filter(|e| indices.contains(&e.call_index)).collect();
     evidence.sort_by_key(|e| e.call_index);
-    let ev: Vec<serde_json::Value> = evidence.iter().map(|e| serde_json::json!({
-        "tool": e.tool, "ok": e.ok, "data": e.data,
-    })).collect();
+    let ev: Vec<serde_json::Value> = evidence
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "tool": e.tool, "ok": e.ok, "data": e.data,
+            })
+        })
+        .collect();
     serde_json::to_string(&serde_json::json!({ "calls": calls, "evidence": ev })).unwrap_or_default()
 }

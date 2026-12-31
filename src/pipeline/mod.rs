@@ -15,11 +15,12 @@
 //! File IO (writing evidence.jsonl / ledger.jsonl) is the caller's job — the
 //! pipeline owns the state machine + serialization, keeping it replayable.
 
+use crate::adapters::tentacle::{GrpcTentacleAdapter, TentacleCallerCredential};
 use crate::contract::{derive_seen_bloom, parse_llm_calls, Call, TtJob};
 use crate::criteria::{run_for_expect, CheckReport, RuleParams};
 use crate::evidence::{EvidenceRecord, EvidenceStore};
 use crate::ledger::{Clock, Ledger, LedgerRecord, SystemClock, VerdictStatus};
-use crate::security::{GateCheck, GateVerdict, SecurityGate}; use crate::adapters::tentacle::{GrpcTentacleAdapter, TentacleCallerCredential};
+use crate::security::{GateCheck, GateVerdict, SecurityGate};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -60,10 +61,8 @@ fn default_events_cap() -> usize {
 impl PipelineConfig {
     /// Load rules + retry policy from the codex contract file (zero hardcoding).
     pub fn from_codex(path: &str) -> Result<Self, String> {
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| format!("read codex {path}: {e}"))?;
-        let codex: Codex = serde_json::from_str(&content)
-            .map_err(|e| format!("parse codex {path}: {e}"))?;
+        let content = std::fs::read_to_string(path).map_err(|e| format!("read codex {path}: {e}"))?;
+        let codex: Codex = serde_json::from_str(&content).map_err(|e| format!("parse codex {path}: {e}"))?;
         Ok(Self {
             rules: codex.rules,
             retry_policy: codex.retry_policy,
@@ -118,8 +117,11 @@ pub struct Pipeline {
 pub fn memory_when_answer(index: &[(String, Option<String>, String)], args: &serde_json::Value) -> serde_json::Value {
     let asked = args.get("ids").and_then(|v| v.as_array());
     let row = |(id, when, snip): &(String, Option<String>, String)| serde_json::json!({ "id": id, "when": when, "snippet": snip });
-    let mut rows: Vec<serde_json::Value> = index.iter().filter(|(id, _, _)| asked.map_or(true, |a| a.iter().any(|x| x.as_str() == Some(id.as_str())))).map(row).collect();
-    if rows.is_empty() && asked.is_some() { rows = index.iter().take(20).map(row).collect(); }
+    let mut rows: Vec<serde_json::Value> =
+        index.iter().filter(|(id, _, _)| asked.map_or(true, |a| a.iter().any(|x| x.as_str() == Some(id.as_str())))).map(row).collect();
+    if rows.is_empty() && asked.is_some() {
+        rows = index.iter().take(20).map(row).collect();
+    }
     serde_json::json!({ "nodes": rows, "available_ids": index.iter().take(20).map(|(id, _, _)| id.as_str()).collect::<Vec<_>>(), "scope": "this_round_retrieval", "note": "只覆盖本轮检索命中；未命中不等于没记过" })
 }
 
@@ -132,11 +134,7 @@ fn blocked_reason(verdict: &GateVerdict) -> String {
 }
 
 impl Pipeline {
-    pub fn new(
-        tentacle: GrpcTentacleAdapter,
-        clock: Box<dyn Clock>,
-        config: PipelineConfig,
-    ) -> Self {
+    pub fn new(tentacle: GrpcTentacleAdapter, clock: Box<dyn Clock>, config: PipelineConfig) -> Self {
         // The clock lives in the ledger; the pipeline reads it via the ledger
         // so a single injectable time source drives the whole run.
         let ledger = Ledger::new(clock);
@@ -147,10 +145,8 @@ impl Pipeline {
             evidence: EvidenceStore::new(),
             ledger,
             security_gate: None,
-            events: std::sync::Arc::new(std::sync::Mutex::new(
-                crate::events::EventRing::new(events_cap),
-            )),
-            memory_index: Vec::new(),  // 由 run_cycle 在执行前填入（id → when）
+            events: std::sync::Arc::new(std::sync::Mutex::new(crate::events::EventRing::new(events_cap))),
+            memory_index: Vec::new(), // 由 run_cycle 在执行前填入（id → when）
             lodestone: None,
         }
     }
@@ -207,14 +203,23 @@ impl Pipeline {
         identity_labels: &std::collections::BTreeMap<String, String>,
     ) -> Result<Vec<EvidenceRecord>, String> {
         let mut records = Vec::with_capacity(job.calls.len());
-        self.emit_event(&job.job_id, 3, "begin", &format!("calls={}", job.calls.len()));  // 一阶段一行
+        self.emit_event(&job.job_id, 3, "begin", &format!("calls={}", job.calls.len())); // 一阶段一行
         for (i, call) in job.calls.iter().enumerate() {
-            let (params, trace_id) = (serde_json::to_string(&call.args).map_err(|e| format!("serialize args: {e}"))?, format!("{}#{i}", job.job_id));
+            let (params, trace_id) =
+                (serde_json::to_string(&call.args).map_err(|e| format!("serialize args: {e}"))?, format!("{}#{i}", job.job_id));
 
             // I7 (§13.3): "no gate installed" must not look like a gate that passed.
             self.emit_event(&job.job_id, 3, "gate", &self.gate_presence());
             if call.tool == "memory_when" {
-                records.push(EvidenceRecord::new(&job.job_id, i as u32, "memory_when", crate::contract::Expect::Ok, true, &memory_when_answer(&self.memory_index, &serde_json::json!(call.args)).to_string(), 0));
+                records.push(EvidenceRecord::new(
+                    &job.job_id,
+                    i as u32,
+                    "memory_when",
+                    crate::contract::Expect::Ok,
+                    true,
+                    &memory_when_answer(&self.memory_index, &serde_json::json!(call.args)).to_string(),
+                    0,
+                ));
                 continue;
             }
             /* Lodestone builtin (2026-12-17): the model chooses the semantic
@@ -223,9 +228,72 @@ impl Pipeline {
              * The transport is the MemoryAdapter; no new port or tool registry
              * entry is needed. Errors are normal evidence (ok=false), so the
              * model can see and correct a refused transition. */
-            if call.tool == "memory_search" { let started = std::time::Instant::now(); let outcome = match self.lodestone.clone() { Some(m) => m.memory_search(&serde_json::json!(call.args)).await, None => Err("memory_search unavailable: no memory adapter on this pipeline".to_string()) }; let (ok, data) = match outcome { Ok(v) => (true, v.to_string()), Err(e) => (false, serde_json::json!({ "error": e }).to_string()) }; records.push(EvidenceRecord::new(&job.job_id, i as u32, "memory_search", call.expect.clone().unwrap_or(crate::contract::Expect::Ok), ok, &data, started.elapsed().as_millis() as u64)); self.emit_event(&job.job_id, 3, "end", &format!("memory_search {}", if ok { "ok" } else { "err" })); continue; }
-            if call.tool == "lodestone" { let started = std::time::Instant::now(); let outcome = match self.lodestone.clone() { Some(m) => m.lodestone(&serde_json::json!(call.args)).await, None => Err("lodestone unavailable: no memory adapter on this pipeline".to_string()) }; let (ok, data) = match outcome { Ok(v) => (true, v.to_string()), Err(e) => (false, serde_json::json!({ "error": e }).to_string()) }; records.push(EvidenceRecord::new(&job.job_id, i as u32, "lodestone", call.expect.clone().unwrap_or(crate::contract::Expect::Ok), ok, &data, started.elapsed().as_millis() as u64)); self.emit_event(&job.job_id, 3, "end", &format!("lodestone {}", if ok { "ok" } else { "err" })); continue; }
-            if call.tool == "verify_derivation" { let started = std::time::Instant::now(); let outcome = match self.lodestone.clone() { Some(m) => m.verify_derivation(&serde_json::json!(call.args)).await, None => Err("verify_derivation unavailable: no memory adapter on this pipeline".to_string()) }; let (ok, data) = match outcome { Ok(v) => (true, v.to_string()), Err(e) => (false, serde_json::json!({ "error": e }).to_string()) }; records.push(EvidenceRecord::new(&job.job_id, i as u32, "verify_derivation", call.expect.clone().unwrap_or(crate::contract::Expect::Ok), ok, &data, started.elapsed().as_millis() as u64)); self.emit_event(&job.job_id, 3, "end", &format!("verify_derivation {}", if ok { "ok" } else { "err" })); continue; }
+            if call.tool == "memory_search" {
+                let started = std::time::Instant::now();
+                let outcome = match self.lodestone.clone() {
+                    Some(m) => m.memory_search(&serde_json::json!(call.args)).await,
+                    None => Err("memory_search unavailable: no memory adapter on this pipeline".to_string()),
+                };
+                let (ok, data) = match outcome {
+                    Ok(v) => (true, v.to_string()),
+                    Err(e) => (false, serde_json::json!({ "error": e }).to_string()),
+                };
+                records.push(EvidenceRecord::new(
+                    &job.job_id,
+                    i as u32,
+                    "memory_search",
+                    call.expect.clone().unwrap_or(crate::contract::Expect::Ok),
+                    ok,
+                    &data,
+                    started.elapsed().as_millis() as u64,
+                ));
+                self.emit_event(&job.job_id, 3, "end", &format!("memory_search {}", if ok { "ok" } else { "err" }));
+                continue;
+            }
+            if call.tool == "lodestone" {
+                let started = std::time::Instant::now();
+                let outcome = match self.lodestone.clone() {
+                    Some(m) => m.lodestone(&serde_json::json!(call.args)).await,
+                    None => Err("lodestone unavailable: no memory adapter on this pipeline".to_string()),
+                };
+                let (ok, data) = match outcome {
+                    Ok(v) => (true, v.to_string()),
+                    Err(e) => (false, serde_json::json!({ "error": e }).to_string()),
+                };
+                records.push(EvidenceRecord::new(
+                    &job.job_id,
+                    i as u32,
+                    "lodestone",
+                    call.expect.clone().unwrap_or(crate::contract::Expect::Ok),
+                    ok,
+                    &data,
+                    started.elapsed().as_millis() as u64,
+                ));
+                self.emit_event(&job.job_id, 3, "end", &format!("lodestone {}", if ok { "ok" } else { "err" }));
+                continue;
+            }
+            if call.tool == "verify_derivation" {
+                let started = std::time::Instant::now();
+                let outcome = match self.lodestone.clone() {
+                    Some(m) => m.verify_derivation(&serde_json::json!(call.args)).await,
+                    None => Err("verify_derivation unavailable: no memory adapter on this pipeline".to_string()),
+                };
+                let (ok, data) = match outcome {
+                    Ok(v) => (true, v.to_string()),
+                    Err(e) => (false, serde_json::json!({ "error": e }).to_string()),
+                };
+                records.push(EvidenceRecord::new(
+                    &job.job_id,
+                    i as u32,
+                    "verify_derivation",
+                    call.expect.clone().unwrap_or(crate::contract::Expect::Ok),
+                    ok,
+                    &data,
+                    started.elapsed().as_millis() as u64,
+                ));
+                self.emit_event(&job.job_id, 3, "end", &format!("verify_derivation {}", if ok { "ok" } else { "err" }));
+                continue;
+            }
 
             // Security gate before execution (ADR-0008 D'-2). Every non-permitting
             // verdict blocks the call and writes a `blocked` ledger record with a
@@ -281,7 +349,6 @@ impl Pipeline {
                 return Err(format!("blocked by security gate: {reason}"));
             }
 
-
             let started = std::time::Instant::now();
             let labels: std::collections::HashMap<String, String> = identity_labels.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             let resp = self
@@ -311,52 +378,26 @@ impl Pipeline {
                     e
                 })?;
             let duration_ms = started.elapsed().as_millis() as u64; // 真耗时，不估
-            // P0-G (2026-09-16): an undeclared `expect` is resolved to `ok`
-            // at dispatch — the historical distribution is 30/30 `ok`, and a
-            // missing field must never kill the plan. The default is *traced*,
-            // never silent: a diagnostic event marks the reuse of the fence
-            // fallback convention (contract/mod.rs), so an intent invented by
-            // the service cannot pass unnoticed.
+                                                                    // P0-G (2026-09-16): an undeclared `expect` is resolved to `ok`
+                                                                    // at dispatch — the historical distribution is 30/30 `ok`, and a
+                                                                    // missing field must never kill the plan. The default is *traced*,
+                                                                    // never silent: a diagnostic event marks the reuse of the fence
+                                                                    // fallback convention (contract/mod.rs), so an intent invented by
+                                                                    // the service cannot pass unnoticed.
             let expect = match &call.expect {
                 Some(e) => e.clone(),
                 None => {
-                    self.emit_event(
-                        &job.job_id,
-                        3,
-                        "diag",
-                        "expect=undeclared, defaulted=ok (P0-G)",
-                    );
+                    self.emit_event(&job.job_id, 3, "diag", "expect=undeclared, defaulted=ok (P0-G)");
                     crate::contract::Expect::Ok
                 }
             };
             let record = if resp.ok {
-                EvidenceRecord::new(
-                    &job.job_id,
-                    i as u32,
-                    &call.tool,
-                    expect,
-                    true,
-                    &resp.data,
-                    duration_ms,
-                )
+                EvidenceRecord::new(&job.job_id, i as u32, &call.tool, expect, true, &resp.data, duration_ms)
             } else {
-                EvidenceRecord::new(
-                    &job.job_id,
-                    i as u32,
-                    &call.tool,
-                    expect,
-                    false,
-                    &resp.error,
-                    duration_ms,
-                )
+                EvidenceRecord::new(&job.job_id, i as u32, &call.tool, expect, false, &resp.error, duration_ms)
             };
             records.push(record);
-            self.emit_event(
-                &job.job_id,
-                3,
-                "end",
-                &format!("{} {}", call.tool, if resp.ok { "ok" } else { "err" }),
-            );
+            self.emit_event(&job.job_id, 3, "end", &format!("{} {}", call.tool, if resp.ok { "ok" } else { "err" }));
         }
         Ok(records)
     }
@@ -380,11 +421,8 @@ impl Pipeline {
     pub fn check_results(records: &[EvidenceRecord], rules: &RuleParams) -> Vec<CheckReport> {
         let mut reports = Vec::new();
         for r in records {
-            let data: serde_json::Value = if r.ok {
-                serde_json::from_str(&r.data).unwrap_or(serde_json::Value::Null)
-            } else {
-                serde_json::Value::Null
-            };
+            let data: serde_json::Value =
+                if r.ok { serde_json::from_str(&r.data).unwrap_or(serde_json::Value::Null) } else { serde_json::Value::Null };
             let mut rs = run_for_expect(&r.expect, &data, rules);
             for rep in rs.iter_mut() {
                 // Provenance (ADR-0029): each check names the evidence row
@@ -463,11 +501,16 @@ impl Pipeline {
             LedgerRecord::Verdict { status, retry_due, .. } => (status.clone(), *retry_due),
             // Blocked records are appended inside execute_calls and short-circuit
             // with an Err before stage 6 — unreachable here by construction.
-            LedgerRecord::Blocked { .. } => unreachable!("blocked records only arise from the security gate path"),
+            LedgerRecord::Blocked { .. } => {
+                unreachable!("blocked records only arise from the security gate path")
+            }
             // Same shape as Blocked: execution-failure records are appended inside
             // execute_calls and short-circuit with an Err before stage 6.
             LedgerRecord::ExecutionFailed { .. } => {
                 unreachable!("execution-failure records short-circuit with an Err before stage 6")
+            }
+            LedgerRecord::ApprovalPending { .. } | LedgerRecord::ApprovalResumed { .. } => {
+                unreachable!("approval records only arise from the foundation runtime")
             }
         };
         self.ledger.append(verdict);
@@ -557,13 +600,10 @@ impl PipelineBinding {
     /// 取出可搬运的状态（供 `AgentLoop` 之类只关心“绑没绑”的消费方使用）。
     pub fn state_of(&self) -> BindingState {
         match self {
-            PipelineBinding::Unbound => BindingState::Unbound {
-                why: "no tentacle endpoint configured".to_string(),
-            },
-            PipelineBinding::Unreachable { endpoint, reason } => BindingState::Unreachable {
-                endpoint: endpoint.clone(),
-                reason: reason.clone(),
-            },
+            PipelineBinding::Unbound => BindingState::Unbound { why: "no tentacle endpoint configured".to_string() },
+            PipelineBinding::Unreachable { endpoint, reason } => {
+                BindingState::Unreachable { endpoint: endpoint.clone(), reason: reason.clone() }
+            }
             PipelineBinding::Bound(_) => BindingState::Bound,
         }
     }
@@ -608,9 +648,7 @@ impl PipelineBinding {
 /// 需要区分“没配”与“配了连不上”的调用方用 `resolve_binding`（本函数是它的薄包装）。
 pub async fn resolve_binding(endpoint: Option<String>, config: PipelineConfig) -> PipelineBinding {
     match endpoint {
-        Some(e) if !e.is_empty() => {
-            resolve_binding_with_credential(Some(e), config, TentacleCallerCredential::from_env()).await
-        }
+        Some(e) if !e.is_empty() => resolve_binding_with_credential(Some(e), config, TentacleCallerCredential::from_env()).await,
         _ => PipelineBinding::Unbound,
     }
 }
@@ -633,27 +671,15 @@ pub async fn resolve_binding_with_credential(
         }
     };
     match GrpcTentacleAdapter::new(&endpoint, credential).await {
-        Ok(tentacle) => PipelineBinding::Bound(Box::new(Pipeline::new(
-            tentacle,
-            Box::new(SystemClock),
-            config,
-        ))),
+        Ok(tentacle) => PipelineBinding::Bound(Box::new(Pipeline::new(tentacle, Box::new(SystemClock), config))),
         Err(e) => {
             // 出声保留（原行为）：配了却连不上是环境故障，不是出厂态，不许静默。
-            eprintln!(
-                "Warning: failed to connect to Tentacle at {endpoint}: {e}. Tool execution will be refused."
-            );
-            PipelineBinding::Unreachable {
-                endpoint,
-                reason: e.to_string(),
-            }
+            eprintln!("Warning: failed to connect to Tentacle at {endpoint}: {e}. Tool execution will be refused.");
+            PipelineBinding::Unreachable { endpoint, reason: e.to_string() }
         }
     }
 }
 
-pub async fn resolve_pipeline(
-    endpoint: Option<String>,
-    config: PipelineConfig,
-) -> Option<Pipeline> {
+pub async fn resolve_pipeline(endpoint: Option<String>, config: PipelineConfig) -> Option<Pipeline> {
     resolve_binding(endpoint, config).await.into_bound()
 }

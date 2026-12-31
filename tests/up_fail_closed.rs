@@ -60,7 +60,8 @@ fn run_up_until_exit(
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY")
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
         .env_remove("ANAPHASE_SECURITY_GATE_TOKEN")
-        .env_remove("ANAPHASE_SECURITY_GATE_URL");
+        .env_remove("ANAPHASE_SECURITY_GATE_URL")
+        .env_remove("HELIX_TENTACLE_OPERATOR");
     for name in removes {
         cmd.env_remove(name);
     }
@@ -253,4 +254,37 @@ fn up_loose_state_dir_fails_closed() {
         &["up_state_dir_insecure_permissions"],
     );
     assert!(!state.join("tentacle-caller-keys.json").exists());
+}
+
+
+#[test]
+fn up_missing_operator_binary_fails_closed_before_stack_start() {
+    // Keep the socket path under macOS's 104-byte limit so this test reaches
+    // operator resolution instead of failing on path length first.
+    let base = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+    let dir = base.join(format!("au-op-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("state");
+    let cfg = write_min_config(&dir);
+    let missing = dir.join("no-such-tentacle-operator");
+    let missing_str = missing.display().to_string();
+    let logs = assert_named_failure(
+        &dir,
+        &state,
+        &cfg,
+        &[
+            (
+                "ANAPHASE_TENTACLE_CALLER_KEY",
+                "anaphase-up.synthetic-secret",
+            ),
+            ("HELIX_TENTACLE_OPERATOR", &missing_str),
+        ],
+        &[],
+        &[
+            "tentacle_operator_missing",
+            "fail-closed",
+        ],
+    );
+    assert!(!logs.contains("stack up"), "logs:\n{logs}");
+    assert!(!logs.contains("Critical 审批终端"), "logs:\n{logs}");
 }

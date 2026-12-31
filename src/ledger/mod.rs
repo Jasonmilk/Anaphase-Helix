@@ -35,13 +35,7 @@ pub enum LedgerRecord {
     /// Distinct from a verdict: the action never executed, so it cannot be
     /// MET or UNMET. Kept as its own record type to preserve the append-only
     /// Verdict shape (ADR-0003 decision 10).
-    Blocked {
-        job_id: String,
-        tool: String,
-        index: u32,
-        reason: String,
-        identity_label: Option<String>,
-    },
+    Blocked { job_id: String, tool: String, index: u32, reason: String, identity_label: Option<String> },
     /// A dispatched call that failed at the execution/transport layer (no evidence produced).
     ///
     /// **Its own kind, not `Blocked`**: `Blocked` means something *refused* the call; nothing
@@ -57,6 +51,30 @@ pub enum LedgerRecord {
         /// Stable, greppable class (e.g. `"transport"`) — deliberately NOT the raw text, so a
         /// consumer can count classes without parsing prose; the text goes in `detail`.
         class: String,
+        detail: String,
+        identity_label: Option<String>,
+    },
+    /// A Tentacle Critical approval challenge stopped the step before any side
+    /// effect. Only public challenge fields are stored; the handle never enters
+    /// the ledger.
+    ApprovalPending {
+        job_id: String,
+        tool: String,
+        index: u32,
+        request_id: String,
+        expires_at_ms: u64,
+        action_fingerprint: String,
+        critical_reason: String,
+        identity_label: Option<String>,
+    },
+    /// Outcome of an explicit continuation of one pending approval call.
+    ApprovalResumed {
+        job_id: String,
+        tool: String,
+        index: u32,
+        request_id: String,
+        ok: bool,
+        outcome: String,
         detail: String,
         identity_label: Option<String>,
     },
@@ -92,14 +110,7 @@ impl LedgerRecord {
     }
 
     /// A dispatched call that failed at the execution/transport layer. See the variant doc.
-    pub fn execution_failed(
-        job_id: &str,
-        tool: &str,
-        index: u32,
-        class: &str,
-        detail: &str,
-        identity_label: Option<&str>,
-    ) -> Self {
+    pub fn execution_failed(job_id: &str, tool: &str, index: u32, class: &str, detail: &str, identity_label: Option<&str>) -> Self {
         LedgerRecord::ExecutionFailed {
             job_id: job_id.to_string(),
             tool: tool.to_string(),
@@ -111,18 +122,58 @@ impl LedgerRecord {
     }
 
     /// A call blocked by the security gate (ADR-0008). The action never ran.
-    pub fn blocked(
-        job_id: &str,
-        tool: &str,
-        index: u32,
-        reason: &str,
-        identity_label: Option<&str>,
-    ) -> Self {
+    pub fn blocked(job_id: &str, tool: &str, index: u32, reason: &str, identity_label: Option<&str>) -> Self {
         LedgerRecord::Blocked {
             job_id: job_id.to_string(),
             tool: tool.to_string(),
             index,
             reason: reason.to_string(),
+            identity_label: identity_label.map(|s| s.to_string()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn approval_pending(
+        job_id: &str,
+        tool: &str,
+        index: u32,
+        request_id: &str,
+        expires_at_ms: u64,
+        action_fingerprint: &str,
+        critical_reason: &str,
+        identity_label: Option<&str>,
+    ) -> Self {
+        LedgerRecord::ApprovalPending {
+            job_id: job_id.to_string(),
+            tool: tool.to_string(),
+            index,
+            request_id: request_id.to_string(),
+            expires_at_ms,
+            action_fingerprint: action_fingerprint.to_string(),
+            critical_reason: critical_reason.to_string(),
+            identity_label: identity_label.map(|s| s.to_string()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn approval_resumed(
+        job_id: &str,
+        tool: &str,
+        index: u32,
+        request_id: &str,
+        ok: bool,
+        outcome: &str,
+        detail: &str,
+        identity_label: Option<&str>,
+    ) -> Self {
+        LedgerRecord::ApprovalResumed {
+            job_id: job_id.to_string(),
+            tool: tool.to_string(),
+            index,
+            request_id: request_id.to_string(),
+            ok,
+            outcome: outcome.to_string(),
+            detail: detail.to_string(),
             identity_label: identity_label.map(|s| s.to_string()),
         }
     }
@@ -138,10 +189,7 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0)
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
     }
 }
 
@@ -234,10 +282,7 @@ impl Ledger {
     /// out loud. A queue that silently drops what it cannot schedule is the same
     /// defect as a retry that never fires.
     pub fn unqueueable_unmet(&self) -> Vec<&LedgerRecord> {
-        self.records
-            .iter()
-            .filter(|r| matches!(r, LedgerRecord::Verdict { status: VerdictStatus::Unmet, retry_due: None, .. }))
-            .collect()
+        self.records.iter().filter(|r| matches!(r, LedgerRecord::Verdict { status: VerdictStatus::Unmet, retry_due: None, .. })).collect()
     }
 
     /// Parent and attempt count for the next run of `job_id` (ADR-0003 decision 10).
@@ -270,9 +315,7 @@ impl Ledger {
             .records
             .iter()
             .filter_map(|r| match r {
-                LedgerRecord::Verdict { job_id: id, status, retry_due, .. }
-                    if id == job_id && *status == VerdictStatus::Unmet =>
-                {
+                LedgerRecord::Verdict { job_id: id, status, retry_due, .. } if id == job_id && *status == VerdictStatus::Unmet => {
                     *retry_due
                 }
                 _ => None,
@@ -302,8 +345,7 @@ impl Ledger {
     pub fn from_jsonl(s: &str, clock: Box<dyn Clock>) -> Result<Self, String> {
         let mut ledger = Self::new(clock);
         for (i, line) in s.lines().enumerate() {
-            let record: LedgerRecord = serde_json::from_str(line)
-                .map_err(|e| format!("line {}: {e}", i + 1))?;
+            let record: LedgerRecord = serde_json::from_str(line).map_err(|e| format!("line {}: {e}", i + 1))?;
             ledger.records.push(record);
         }
         Ok(ledger)
@@ -315,15 +357,22 @@ mod tests {
     use super::*;
 
     fn report(passed: bool) -> CheckReport {
-        CheckReport { check: "threshold".into(), passed, detail: "x".into(), judge: "rule".into(), gate: "hard".into(), expect: String::new(), evidence_id: String::new() }
+        CheckReport {
+            check: "threshold".into(),
+            passed,
+            detail: "x".into(),
+            judge: "rule".into(),
+            gate: "hard".into(),
+            expect: String::new(),
+            evidence_id: String::new(),
+        }
     }
 
     #[test]
     fn met_record_has_no_retry_due() {
         let mut ledger = Ledger::new(Box::new(FakeClock(1000)));
         ledger.append(LedgerRecord::met("tt_job-001", vec!["tt_job-001#0".into()], vec![report(true)]));
-        assert!(matches!(ledger.records()[0],
-            LedgerRecord::Verdict { status: VerdictStatus::Met, retry_due: None, .. }));
+        assert!(matches!(ledger.records()[0], LedgerRecord::Verdict { status: VerdictStatus::Met, retry_due: None, .. }));
     }
 
     #[test]
@@ -386,10 +435,7 @@ mod tests {
         // Numeric offset suffix: +HHMM / -HHMM (5 chars).
         let tail: String = s.chars().skip(19).take(6).collect();
         assert_eq!(tail.len(), 6, "HH:MM:SS + offset: {s}");
-        assert!(
-            tail.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '+' || c == '-' || c == ' '),
-            "offset shape: {s}"
-        );
+        assert!(tail.chars().all(|c| c.is_ascii_digit() || c == ':' || c == '+' || c == '-' || c == ' '), "offset shape: {s}");
         // Deterministic per host timezone.
         assert_eq!(unix_secs_to_human_local(1788393600), unix_secs_to_human_local(1788393600));
     }

@@ -1,11 +1,10 @@
-
 use anaphase::adapters::*;
 // New: Add direct import for HttpReasoningAdapter
 use anaphase::adapters::http_reasoning::HttpReasoningAdapter;
-use anaphase::run_cycle::AgentLoop;
+use anaphase::config;
 use anaphase::lifecycle::SessionNotes;
 use anaphase::reflex::ReflexArc;
-use anaphase::config;
+use anaphase::run_cycle::AgentLoop;
 use std::sync::{Arc, Mutex};
 
 #[tokio::main]
@@ -26,17 +25,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Resource base: repo-relative paths (fixture-codex, …) must resolve
     // from the config's own directory, not the launcher cwd (TUI child).
     // Safe for the daemon too — its cwd is already the repo root.
-    let cfg_abs = std::env::var("ANAPHASE_CONFIG")
-        .map(|p| std::path::PathBuf::from(p))
-        .unwrap_or_else(|_| std::path::PathBuf::from("config.toml"));
+    let cfg_abs =
+        std::env::var("ANAPHASE_CONFIG").map(|p| std::path::PathBuf::from(p)).unwrap_or_else(|_| std::path::PathBuf::from("config.toml"));
     if let Some(dir) = cfg_abs.parent().filter(|d| !d.as_os_str().is_empty()) {
         let _ = std::env::set_current_dir(dir);
     }
     // CI-144 stdio entry: accept both `--stdio` (native flag) and the
     // ecosystem launcher convention `--mode stdio` (Cellrix `--exec` appends
     // this pair for every stdio agent — one launch contract, every agent).
-    let stdio_mode = args.iter().any(|a| a == "--stdio")
-        || args.windows(2).any(|w| w[0] == "--mode" && w[1] == "stdio");
+    let stdio_mode = args.iter().any(|a| a == "--stdio") || args.windows(2).any(|w| w[0] == "--mode" && w[1] == "stdio");
 
     if stdio_mode {
         run_stdio_mode().await?;
@@ -46,18 +43,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SIGTERM/SIGINT capture is installed before building the agent or binding
     // the HTTP listener: an operator signal during startup or an active explicit
     // cycle must enter the same graceful drain path, never the OS default action.
-    let shutdown_signal = anaphase::shutdown::ShutdownSignal::install()
-        .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+    let shutdown_signal = anaphase::shutdown::ShutdownSignal::install().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
 
     // O-5 (ADR-0023): demo-task source — CLI `--input` wins, then config
     // `smoke_input`, then this protocol default (no literal at the call site;
     // DNA principle 11). Demo task: exercises the six-stage pipeline with a
     // deterministic arithmetic job.
     const DEFAULT_SMOKE_INPUT: &str = "Calculate 2 to the power of 10";
-    let cli_input = args
-        .windows(2)
-        .find(|w| w[0] == "--input")
-        .map(|w| w[1].clone());
+    let cli_input = args.windows(2).find(|w| w[0] == "--input").map(|w| w[1].clone());
 
     tracing_subscriber::fmt::init();
     let config = config::load_config()?;
@@ -78,9 +71,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // could wake/consolidate, so every daemon boot leaked a synthetic
     // "Calculate 2 to the power of 10" memory whose session was gone. Only an
     // explicit `--input` or explicit config `smoke_input` may run a demo turn.
-    let has_explicit_demo_input =
-        explicit_demo_input_requested(cli_input.as_deref(), config.anaphase.smoke_input.as_deref());
-    if cli_input.is_none() { agent.session_events_dir = None; }
+    let has_explicit_demo_input = explicit_demo_input_requested(cli_input.as_deref(), config.anaphase.smoke_input.as_deref());
+    if cli_input.is_none() {
+        agent.session_events_dir = None;
+    }
 
     // Candidate G-T2: shared snapshot projection (None = HTTP disabled).
     // The endpoint serves it; the loop refreshes it after each cycle.
@@ -91,32 +85,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if config.anaphase.cap_http_enabled && !stdio_mode {
         /// **事实单源**（K14 · 2026-12-16）：会话事件 limit 的缺省值只写一处（原两处各写 50，无主）。
-const DEFAULT_SESSION_EVENTS_LIMIT: usize = 50;
+        const DEFAULT_SESSION_EVENTS_LIMIT: usize = 50;
 
-/// 事实单源（K14 · 2026-12-16）：会话事件 limit 缺省值只写一处。
-
-use axum::{
-            Router,
+        /// 事实单源（K14 · 2026-12-16）：会话事件 limit 缺省值只写一处。
+        use axum::{
+            extract::State,
             middleware,
             routing::{get, post},
-            extract::State,
-            Json,
+            Json, Router,
         };
         use std::sync::{Arc, Mutex};
 
-        let shared: Arc<Mutex<Option<anaphase::run_cycle::AgentSnapshot>>> =
-            Arc::new(Mutex::new(None));
+        let shared: Arc<Mutex<Option<anaphase::run_cycle::AgentSnapshot>>> = Arc::new(Mutex::new(None));
         shared_snapshot = Some(shared.clone());
 
         // One-to-one binding (2026-09-07): Anaphase is the challenger. The
         // state lives here for the server's lifetime; the identity persists
         // to ~/.cellrix/anaphase-identity.json (0600) on confirm.
-        let bind_state: Arc<Mutex<anaphase::bind::BindState>> =
-            Arc::new(Mutex::new(anaphase::bind::BindState::default()));
+        let bind_state: Arc<Mutex<anaphase::bind::BindState>> = Arc::new(Mutex::new(anaphase::bind::BindState::default()));
         anaphase::bind::load(&config.anaphase, &bind_state);
         if bind_state.lock().unwrap().device.is_some() {
-            println!("  bound: device {} (one-to-one, HMAC challenge-response)",
-                bind_state.lock().unwrap().device.as_ref().unwrap().device_id);
+            println!(
+                "  bound: device {} (one-to-one, HMAC challenge-response)",
+                bind_state.lock().unwrap().device.as_ref().unwrap().device_id
+            );
         } else {
             println!("  bound: no — /v1/bind/start to bind your human (HITL)");
         }
@@ -124,7 +116,7 @@ use axum::{
         use axum::extract::Query;
         use std::collections::HashMap;
 
-let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clone(); move |Query(params): Query<HashMap<String, String>>| { let mem = mem.clone(); async move { let card = params.get("card").cloned().unwrap_or_default(); let out = if card.is_empty() { match mem.lodestone(&serde_json::json!({"op":"list"})).await { Ok(v) => { let cards = v.get("cards").and_then(|x| x.as_array()).cloned().unwrap_or_default(); let mut rows = Vec::new(); for c in cards { let Some(card) = c.as_str() else { continue }; match mem.lodestone(&serde_json::json!({"op":"read","card":card,"depth":"lodes"})).await { Ok(r) => rows.push(serde_json::json!({"card":card,"read":r})), Err(e) => rows.push(serde_json::json!({"card":card,"error":e})) } } serde_json::json!({"ok":true,"cards":rows}) }, Err(e) => serde_json::json!({"ok":false,"error":e,"cards":[]}) } } else { let depth = params.get("depth").cloned().unwrap_or_else(|| "body".to_string()); let slug = params.get("slug").cloned().unwrap_or_default(); match mem.lodestone(&serde_json::json!({"op":"read","card":card,"depth":depth,"slug":slug})).await { Ok(v) => serde_json::json!({"ok":true,"read":v}), Err(e) => serde_json::json!({"ok":false,"error":e}) } }; Json(out) } } }))
+        let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clone(); move |Query(params): Query<HashMap<String, String>>| { let mem = mem.clone(); async move { let card = params.get("card").cloned().unwrap_or_default(); let out = if card.is_empty() { match mem.lodestone(&serde_json::json!({"op":"list"})).await { Ok(v) => { let cards = v.get("cards").and_then(|x| x.as_array()).cloned().unwrap_or_default(); let mut rows = Vec::new(); for c in cards { let Some(card) = c.as_str() else { continue }; match mem.lodestone(&serde_json::json!({"op":"read","card":card,"depth":"lodes"})).await { Ok(r) => rows.push(serde_json::json!({"card":card,"read":r})), Err(e) => rows.push(serde_json::json!({"card":card,"error":e})) } } serde_json::json!({"ok":true,"cards":rows}) }, Err(e) => serde_json::json!({"ok":false,"error":e,"cards":[]}) } } else { let depth = params.get("depth").cloned().unwrap_or_else(|| "body".to_string()); let slug = params.get("slug").cloned().unwrap_or_default(); match mem.lodestone(&serde_json::json!({"op":"read","card":card,"depth":depth,"slug":slug})).await { Ok(v) => serde_json::json!({"ok":true,"read":v}), Err(e) => serde_json::json!({"ok":false,"error":e}) } }; Json(out) } } }))
             .route("/v1/agent/snapshot", get({
                 let shared = shared.clone();
                 move || async move {
@@ -579,6 +571,12 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
                 let st = bind_state.clone();
                 move || async move { Json(anaphase::bind::status(&st)) }
             }))
+            .route("/v1/approvals/resume", post({
+                let cfg = config.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
+                    anaphase::foundation_entry::http_approval_resume(&cfg, body).await
+                }
+            }))
             .route("/v1/chat", post({
                 // Partner-mode dialogue (2026-09-07): the panel's input box
                 // lands here. Each request assembles a fresh Helix (build_agent
@@ -827,14 +825,9 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
             let path = req.uri().path().to_string();
             let open = path.starts_with("/v1/bind/") || path == "/v1/health";
             if !open {
-                let header = req
-                    .headers()
-                    .get(axum::http::header::AUTHORIZATION)
-                    .and_then(|v| v.to_str().ok());
+                let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok());
                 if let Err(e) = anaphase::bind::verify_bearer(&st, header) {
-                    return (axum::http::StatusCode::UNAUTHORIZED,
-                            Json(serde_json::json!({ "error": e, "bound": true })))
-                        .into_response();
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": e, "bound": true }))).into_response();
                 }
             }
             next.run(req).await
@@ -864,15 +857,13 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
     // someone happens to poll /v1/health. `gate_ok` treats an unconfigured Tuck
     // as "nothing to gate" by design, so before this line the only way to learn
     // that the audit path was absent was to go looking for it.
-    if let Some(warning) = anaphase::governance::warning(&config.anaphase) { eprintln!("⚠️  {warning}"); }
+    if let Some(warning) = anaphase::governance::warning(&config.anaphase) {
+        eprintln!("⚠️  {warning}");
+    }
     println!("CAP HTTP endpoint: http://0.0.0.0:{}", config.anaphase.cap_http_port);
 
     // P10c T1：纪元开始 → 强制苏醒（跨纪元认知重载，读取上一纪元认知脱水简报）
-    let session_path = config
-        .anaphase
-        .session_notes_path
-        .clone()
-        .unwrap_or_else(|| "session_notes.json".to_string());
+    let session_path = config.anaphase.session_notes_path.clone().unwrap_or_else(|| "session_notes.json".to_string());
     let session = SessionNotes::new(std::path::PathBuf::from(&session_path));
     match session.wake_up() {
         Ok(a) => {
@@ -902,9 +893,7 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
         return Ok(());
     }
 
-    let user_input = cli_input
-        .or_else(|| config.anaphase.smoke_input.clone())
-        .unwrap_or_else(|| DEFAULT_SMOKE_INPUT.to_string());
+    let user_input = cli_input.or_else(|| config.anaphase.smoke_input.clone()).unwrap_or_else(|| DEFAULT_SMOKE_INPUT.to_string());
     println!("User: {}", user_input);
     // O-1 (ADR-0016 D1): run_cycle is a single-period primitive — the caller
     // owns the looping policy. Cap from config (DNA principle 11: the 7 is a
@@ -912,11 +901,7 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
     // O-3: the event trail is appended after every cycle (incremental, only
     // events after the flushed cursor) — a crash between cycles loses at most
     // the in-flight cycle, never the settled trail.
-    let events_path = config
-        .anaphase
-        .events_log_path
-        .clone()
-        .unwrap_or_else(|| "events.jsonl".to_string());
+    let events_path = config.anaphase.events_log_path.clone().unwrap_or_else(|| "events.jsonl".to_string());
     let mut flushed_seq = 0u64;
     let mut completed = false;
     /* DID IT RUN AT ALL? (Cellrix:ADR-0048 §207): the gate break below leaves `completed = false`, and
@@ -927,9 +912,9 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
     let mut gate_refused = false;
     let mut interrupted_by_signal: Option<&'static str> = None;
     for _ in 0..agent.run_config.cycle_cap {
-                    // GOVERNED-FAIL-CLOSED (Cellrix:ADR-0048 §208): when tuck_endpoint IS configured and
-                    // unreachable refuses (fail-closed); **ungoverned (unconfigured) is ALLOWED** and announced at
-                    // startup by governance::warning — a deliberate policy (health.rs:155-160), not a failure.
+        // GOVERNED-FAIL-CLOSED (Cellrix:ADR-0048 §208): when tuck_endpoint IS configured and
+        // unreachable refuses (fail-closed); **ungoverned (unconfigured) is ALLOWED** and announced at
+        // startup by governance::warning — a deliberate policy (health.rs:155-160), not a failure.
         // gateway is down — Tuck down = Helix stops thinking (SPOF
         // explicitly accepted). The process stays alive to keep showing
         // the panel and the honest ❌ state; only reasoning halts.
@@ -957,11 +942,7 @@ let app = Router::new().route("/v1/lodestone", get({ let mem = agent.memory.clon
                     buf.push('\n');
                 }
                 use std::io::Write;
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&events_path)
-                {
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&events_path) {
                     let _ = f.write_all(buf.as_bytes());
                 }
             }
@@ -1057,271 +1038,232 @@ struct BuiltAgent {
 }
 
 async fn build_agent(config: &config::Config) -> BuiltAgent {
-        // L0 identity + L1 tool awareness → the reasoning **system** message.
-        // Assembled once per build, before the adapter: the identity rides the
-        // authoritative channel (system), not the contextual one (user).
-        let identity_system = anaphase::identity_prompt::build_identity_block(&config).await.text;
-        if !identity_system.is_empty() {
-            let identity_head: String = identity_system.chars().take(240).collect();
-            eprintln!(
-                "[Identity] system prompt ({} chars) head: {}",
-                identity_system.len(),
-                identity_head
-            );
-        } else {
-            eprintln!("[Identity] system prompt EMPTY — no gene lock or tools");
-        }
+    // L0 identity + L1 tool awareness → the reasoning **system** message.
+    // Assembled once per build, before the adapter: the identity rides the
+    // authoritative channel (system), not the contextual one (user).
+    let identity_system = anaphase::identity_prompt::build_identity_block(&config).await.text;
+    if !identity_system.is_empty() {
+        let identity_head: String = identity_system.chars().take(240).collect();
+        eprintln!("[Identity] system prompt ({} chars) head: {}", identity_system.len(), identity_head);
+    } else {
+        eprintln!("[Identity] system prompt EMPTY — no gene lock or tools");
+    }
 
-        // 记忆适配器：DNA 铁律 6 fail-open 降级（空→Noop；连接失败→warn+Noop；成功→GrpcMindAdapter）
-        /* 声明过 vs 没声明：两者都可能是"0 条"，但**不是同一件事**（见 `AgentContext::memory_configured`）。 */
-    let identity_chars = identity_system.chars().count(); let identity_tokens = anaphase::context_budget::estimate_tokens(&identity_system); let memory_configured = config
-        .anaphase
-        .mind_endpoint
-        .as_deref()
-        .map(|ep| !ep.trim().is_empty())
-        .unwrap_or(false);
+    // 记忆适配器：DNA 铁律 6 fail-open 降级（空→Noop；连接失败→warn+Noop；成功→GrpcMindAdapter）
+    /* 声明过 vs 没声明：两者都可能是"0 条"，但**不是同一件事**（见 `AgentContext::memory_configured`）。 */
+    let identity_chars = identity_system.chars().count();
+    let identity_tokens = anaphase::context_budget::estimate_tokens(&identity_system);
+    let memory_configured = config.anaphase.mind_endpoint.as_deref().map(|ep| !ep.trim().is_empty()).unwrap_or(false);
     let memory: Arc<dyn MemoryAdapter> = resolve_memory_adapter(&config.anaphase).await;
 
-        // Priority 1: Use HTTP LLM reasoning adapter first. The route slot is
-        // pinned once per Turn by run_cycle/model_route and read here.
-        let route_slot: anaphase::model_routing::RouteSlot =
-            std::sync::Arc::new(std::sync::RwLock::new(None));
-        let reason: Arc<dyn ReasoningAdapter> = if let Some(endpoint) = &config.anaphase.reasoning_endpoint {
-            if endpoint.is_empty() {
-                Arc::new(NoopReasoningAdapter)
-            } else {
-                Arc::new(
-                    HttpReasoningAdapter::new(&config.anaphase, Some(identity_system))
-                        .with_route_slot(route_slot.clone()),
-                )
-            }
-        }
-        // M5（center:CONVERGENCE M5）：FlowModus gRPC 转发面已**整体退役** —— 适配器、
-        // 配置键、health 探测、proto 生成一并移除。旧配置里若仍写 `flowmodus_endpoint`，
-        // 由 config 的"退役键提示"具名告知（不静默）。
-        else {
+    // Priority 1: Use HTTP LLM reasoning adapter first. The route slot is
+    // pinned once per Turn by run_cycle/model_route and read here.
+    let route_slot: anaphase::model_routing::RouteSlot = std::sync::Arc::new(std::sync::RwLock::new(None));
+    let reason: Arc<dyn ReasoningAdapter> = if let Some(endpoint) = &config.anaphase.reasoning_endpoint {
+        if endpoint.is_empty() {
             Arc::new(NoopReasoningAdapter)
-        };
-
-        let tool: Arc<dyn ToolAdapter> = Arc::new(NoopToolAdapter);
-        let safety: Arc<dyn SafetyAdapter> = Arc::new(NoopSafetyAdapter);
-        let ui: Arc<dyn UiAdapter> = Arc::new(NoopUiAdapter);
-        let fear: Arc<dyn FearAdapter> = Arc::new(NoopFearAdapter);
-
-let reflex = ReflexArc::with_default_rules(); let model_window_tokens = match config.anaphase.flowmodus_contract_endpoint.as_deref() { Some(ep) => anaphase::context_budget::fetch_context_window(ep, config.anaphase.reasoning_model.as_deref().unwrap_or("")).await, None => None };
-
-        let mut agent = AgentLoop::new(memory, reason, tool, safety, ui, fear, reflex)
-            .with_model_routing(config.anaphase.clone(), route_slot);
-        /* INJECT THE JUDGE （原引 ADR-0048 的 §233–§236 在工作区任何 ADR 里都不存在（Cellrix 索引 232→237 跳号），见 DEBTS d-adr0048-233-236）: the engine now carries a Gate built from CONFIG —
-         * a breaker when a Tuck endpoint is configured, `Unconfigured` (announced-ungoverned) when it
-         * is not, so an unconfigured deployment behaves exactly as before. The judge is asked at the
-         * entry (next sub-step); nothing is stored from a previous answer, because a remembered
-         * result expires in the fail-OPEN direction (§210). */
-        agent.gate = anaphase::gate::Gate::from_config(
-            config.anaphase.tuck_endpoint.as_deref(),
-            anaphase::gate::GATE_COOLDOWN,
-        );
-        // O-1 (ADR-0016 D3): one physical probe at task start — "look at the
-        // pocket before leaving the house". Fail-open: dark components degrade,
-        // never block.
-        agent.context.ecosystem = anaphase::gloves::probe_ecosystem(&config.anaphase).await;
-        // candidate E (ADR-0005): run_cycle constants come from the config source
-        // (DNA principle 11 / ADR-0002), overridable via config.toml.
-        agent.context.memory_configured = memory_configured;
-        agent.run_config = config.anaphase.run_cycle.clone();
-        // O-5 (ADR-0023): cognitive-injection budget from config (protocol
-        // default 800 lives in config.rs, not here).
-        agent.memory_inject_chars = config.anaphase.memory_inject_chars; agent.l2_inject_chars = config.anaphase.mind.l2_inject_chars; agent.context.identity_chars = identity_chars; agent.context.identity_tokens = identity_tokens; agent.context_envelope_tokens = config.anaphase.context_envelope_tokens; agent.context_warn_percent = config.anaphase.context_warn_percent; agent.context.model_window_tokens = model_window_tokens;
-        agent.convergence =
-            anaphase::session_events::ConvergenceConfig::from_config(&config.anaphase);
-        agent.trace = config
-            .anaphase
-            .reasoning_trace_path
-            .as_ref()
-            .map(|p| {
-                let max = config
-                    .anaphase
-                    .reasoning_trace_max_chars
-                    .unwrap_or(4096);
-                let extra = config
-                    .anaphase
-                    .reasoning_redact_patterns
-                    .clone()
-                    .unwrap_or_default();
-                anaphase::trace::ReasoningTrace::open(
-                    std::path::PathBuf::from(p),
-                    max,
-                    anaphase::trace::Redaction::new(extra),
-                )
-                .expect("reasoning trace path must be openable")
-            });
-        // Session event stream (ProveTrack turn timeline, ADR-0023): opt-in via
-        // `session_events_path`. The stream opens per period inside
-        // run_cycle (the derived job id exists only then); this wires the
-        // directory and the redactor (same credential shapes as trace).
-        agent.session_events_dir = config
-            .anaphase
-            .session_events_path
-            .as_ref()
-            .map(|d| std::path::PathBuf::from(d));
-        agent.session_events_redact = anaphase::trace::Redaction::new(
-            config
-                .anaphase
-                .reasoning_redact_patterns
-                .clone()
-                .unwrap_or_default(),
-        );
-        // O-6 (ADR-0024): judge-point backend — explicit selection, rules by
-        // default; small_llm needs endpoint+model, else degrades to rules
-        // (fail-safe, surfaced as a startup warning).
-        let (judge, judge_warn) = anaphase::judge::resolve_judge(
-            config.anaphase.judge_backend,
-            config.anaphase.judge_endpoint.as_deref(),
-            config.anaphase.judge_model.as_deref(),
-            config.anaphase.mind.skilled_len,
-            config.anaphase.mind.anchor_len,
-        );
-        if let Some(w) = judge_warn { eprintln!("[Judge] warning: {}", w); }
-        agent.judge = judge;
-        // ADR-0006: the interaction mode is the semantic record carried through
-        // the loop; physical Mind participation is decided by resolve_memory_adapter
-        // (Noop vs gRPC) — Drive auto-achieves "no experience written" through
-        // the Noop adapter without any runtime branch.
-        /* THE AGENT KEEPS ITS OWN RUNNING STATE, THE PAYLOAD KEEPS THE DECLARATION (Cellrix:ADR-0048 §345): the
-         * agent must hold SOME value to run, but a missing config must NOT become a claim. Only an explicit
-         * `Some` is copied, and the payload reads the config's `Option` directly — so "undeclared" stays
-         * undeclared all the way into the event. */
-        if let Some(m) = config.anaphase.run_cycle.mode { agent.mode = m; }
-        /* THE DECLARATION TRAVELS SEPARATELY (Cellrix:ADR-0048 §346.3 ③): the effective value above and the declared
-         * one here are two facts — the payload reports the second, so "undeclared" can reach the event. */
-        agent.context.declared_mode = config.anaphase.run_cycle.mode;
-
-        // ADR-0007 D'-3: wire the deterministic execution channel at startup.
-        // `tentacle_endpoint` configured -> the six-stage pipeline replaces the
-        // legacy echo fallback; empty/failed -> fail-open (None, legacy path).
-        // Codex path: env override (12-factor) > repo-relative default
-        // (cwd = anaphase-helix). Zero-hardcoding: the default literal is
-        // the documented repo layout, overridable for any working dir.
-        // K16-M13: 只有 CWD 相对一条路时，换个目录启动 ⇒ 每个工具计划都被 REFUSED。
-        let codex_path = std::env::var("HELIX_CODEX").unwrap_or_else(|_| anaphase::config::default_codex_path());
-        let codex_result = anaphase::pipeline::PipelineConfig::from_codex(&codex_path);
-        if let Err(e) = &codex_result {
-            eprintln!("Warning: failed to load fixture-codex: {e}"); // warn + continue
+        } else {
+            Arc::new(HttpReasoningAdapter::new(&config.anaphase, Some(identity_system)).with_route_slot(route_slot.clone()))
         }
-        let codex_why = match &codex_result {
-            Ok(_) => "no tentacle endpoint configured".to_string(),
-            Err(e) => format!("codex contract missing or invalid ({codex_path}): {e}"),
-        };
-        let pipeline_config = codex_result.ok();
-        // O-2/O-3 (ADR-0019/0020/0021): the event ring is mode-agnostic — it is
-        // created once (cap from the codex contract, DNA principle 11: no literal
-        // fallback — a missing contract means no ring, fail-closed, never a
-        // cap=0 ring that silently drops the black box) and shared by the agent
-        // (cycle-level black box, stage 0) and the pipeline (stage 1..=6) when
-        // wired. Drive mode without a pipeline still records its black box.
-        let shared_events: Option<std::sync::Arc<std::sync::Mutex<anaphase::events::EventRing>>> =
-            pipeline_config.as_ref().map(|p| {
-                std::sync::Arc::new(std::sync::Mutex::new(anaphase::events::EventRing::new(
-                    p.events_cap,
-                )))
-            });
-        if let Some(pcfg) = pipeline_config {
-            let binding = anaphase::pipeline::resolve_binding(config.anaphase.tentacle_endpoint.clone(), pcfg).await;
-            if let anaphase::pipeline::PipelineBinding::Unreachable { endpoint, reason } = &binding {
-                agent = agent.with_binding_state(anaphase::pipeline::BindingState::Unreachable {
-                    endpoint: endpoint.clone(),
-                    reason: reason.clone(),
-                });
+    }
+    // M5（center:CONVERGENCE M5）：FlowModus gRPC 转发面已**整体退役** —— 适配器、
+    // 配置键、health 探测、proto 生成一并移除。旧配置里若仍写 `flowmodus_endpoint`，
+    // 由 config 的"退役键提示"具名告知（不静默）。
+    else {
+        Arc::new(NoopReasoningAdapter)
+    };
+
+    let tool: Arc<dyn ToolAdapter> = Arc::new(NoopToolAdapter);
+    let safety: Arc<dyn SafetyAdapter> = Arc::new(NoopSafetyAdapter);
+    let ui: Arc<dyn UiAdapter> = Arc::new(NoopUiAdapter);
+    let fear: Arc<dyn FearAdapter> = Arc::new(NoopFearAdapter);
+
+    let reflex = ReflexArc::with_default_rules();
+    let model_window_tokens = match config.anaphase.flowmodus_contract_endpoint.as_deref() {
+        Some(ep) => anaphase::context_budget::fetch_context_window(ep, config.anaphase.reasoning_model.as_deref().unwrap_or("")).await,
+        None => None,
+    };
+
+    let mut agent = AgentLoop::new(memory, reason, tool, safety, ui, fear, reflex).with_model_routing(config.anaphase.clone(), route_slot);
+    /* INJECT THE JUDGE （原引 ADR-0048 的 §233–§236 在工作区任何 ADR 里都不存在（Cellrix 索引 232→237 跳号），见 DEBTS d-adr0048-233-236）: the engine now carries a Gate built from CONFIG —
+     * a breaker when a Tuck endpoint is configured, `Unconfigured` (announced-ungoverned) when it
+     * is not, so an unconfigured deployment behaves exactly as before. The judge is asked at the
+     * entry (next sub-step); nothing is stored from a previous answer, because a remembered
+     * result expires in the fail-OPEN direction (§210). */
+    agent.gate = anaphase::gate::Gate::from_config(config.anaphase.tuck_endpoint.as_deref(), anaphase::gate::GATE_COOLDOWN);
+    // O-1 (ADR-0016 D3): one physical probe at task start — "look at the
+    // pocket before leaving the house". Fail-open: dark components degrade,
+    // never block.
+    agent.context.ecosystem = anaphase::gloves::probe_ecosystem(&config.anaphase).await;
+    // candidate E (ADR-0005): run_cycle constants come from the config source
+    // (DNA principle 11 / ADR-0002), overridable via config.toml.
+    agent.context.memory_configured = memory_configured;
+    agent.run_config = config.anaphase.run_cycle.clone();
+    // O-5 (ADR-0023): cognitive-injection budget from config (protocol
+    // default 800 lives in config.rs, not here).
+    agent.memory_inject_chars = config.anaphase.memory_inject_chars;
+    agent.l2_inject_chars = config.anaphase.mind.l2_inject_chars;
+    agent.context.identity_chars = identity_chars;
+    agent.context.identity_tokens = identity_tokens;
+    agent.context_envelope_tokens = config.anaphase.context_envelope_tokens;
+    agent.context_warn_percent = config.anaphase.context_warn_percent;
+    agent.context.model_window_tokens = model_window_tokens;
+    agent.convergence = anaphase::session_events::ConvergenceConfig::from_config(&config.anaphase);
+    agent.trace = config.anaphase.reasoning_trace_path.as_ref().map(|p| {
+        let max = config.anaphase.reasoning_trace_max_chars.unwrap_or(4096);
+        let extra = config.anaphase.reasoning_redact_patterns.clone().unwrap_or_default();
+        anaphase::trace::ReasoningTrace::open(std::path::PathBuf::from(p), max, anaphase::trace::Redaction::new(extra))
+            .expect("reasoning trace path must be openable")
+    });
+    // Session event stream (ProveTrack turn timeline, ADR-0023): opt-in via
+    // `session_events_path`. The stream opens per period inside
+    // run_cycle (the derived job id exists only then); this wires the
+    // directory and the redactor (same credential shapes as trace).
+    agent.session_events_dir = config.anaphase.session_events_path.as_ref().map(|d| std::path::PathBuf::from(d));
+    agent.session_events_redact = anaphase::trace::Redaction::new(config.anaphase.reasoning_redact_patterns.clone().unwrap_or_default());
+    // O-6 (ADR-0024): judge-point backend — explicit selection, rules by
+    // default; small_llm needs endpoint+model, else degrades to rules
+    // (fail-safe, surfaced as a startup warning).
+    let (judge, judge_warn) = anaphase::judge::resolve_judge(
+        config.anaphase.judge_backend,
+        config.anaphase.judge_endpoint.as_deref(),
+        config.anaphase.judge_model.as_deref(),
+        config.anaphase.mind.skilled_len,
+        config.anaphase.mind.anchor_len,
+    );
+    if let Some(w) = judge_warn {
+        eprintln!("[Judge] warning: {}", w);
+    }
+    agent.judge = judge;
+    // ADR-0006: the interaction mode is the semantic record carried through
+    // the loop; physical Mind participation is decided by resolve_memory_adapter
+    // (Noop vs gRPC) — Drive auto-achieves "no experience written" through
+    // the Noop adapter without any runtime branch.
+    /* THE AGENT KEEPS ITS OWN RUNNING STATE, THE PAYLOAD KEEPS THE DECLARATION (Cellrix:ADR-0048 §345): the
+     * agent must hold SOME value to run, but a missing config must NOT become a claim. Only an explicit
+     * `Some` is copied, and the payload reads the config's `Option` directly — so "undeclared" stays
+     * undeclared all the way into the event. */
+    if let Some(m) = config.anaphase.run_cycle.mode {
+        agent.mode = m;
+    }
+    /* THE DECLARATION TRAVELS SEPARATELY (Cellrix:ADR-0048 §346.3 ③): the effective value above and the declared
+     * one here are two facts — the payload reports the second, so "undeclared" can reach the event. */
+    agent.context.declared_mode = config.anaphase.run_cycle.mode;
+
+    // ADR-0007 D'-3: wire the deterministic execution channel at startup.
+    // `tentacle_endpoint` configured -> the six-stage pipeline replaces the
+    // legacy echo fallback; empty/failed -> fail-open (None, legacy path).
+    // Codex path: env override (12-factor) > repo-relative default
+    // (cwd = anaphase-helix). Zero-hardcoding: the default literal is
+    // the documented repo layout, overridable for any working dir.
+    // K16-M13: 只有 CWD 相对一条路时，换个目录启动 ⇒ 每个工具计划都被 REFUSED。
+    let codex_path = std::env::var("HELIX_CODEX").unwrap_or_else(|_| anaphase::config::default_codex_path());
+    let codex_result = anaphase::pipeline::PipelineConfig::from_codex(&codex_path);
+    if let Err(e) = &codex_result {
+        eprintln!("Warning: failed to load fixture-codex: {e}"); // warn + continue
+    }
+    let codex_why = match &codex_result {
+        Ok(_) => "no tentacle endpoint configured".to_string(),
+        Err(e) => format!("codex contract missing or invalid ({codex_path}): {e}"),
+    };
+    let pipeline_config = codex_result.ok();
+    // O-2/O-3 (ADR-0019/0020/0021): the event ring is mode-agnostic — it is
+    // created once (cap from the codex contract, DNA principle 11: no literal
+    // fallback — a missing contract means no ring, fail-closed, never a
+    // cap=0 ring that silently drops the black box) and shared by the agent
+    // (cycle-level black box, stage 0) and the pipeline (stage 1..=6) when
+    // wired. Drive mode without a pipeline still records its black box.
+    let shared_events: Option<std::sync::Arc<std::sync::Mutex<anaphase::events::EventRing>>> =
+        pipeline_config.as_ref().map(|p| std::sync::Arc::new(std::sync::Mutex::new(anaphase::events::EventRing::new(p.events_cap))));
+    if let Some(pcfg) = pipeline_config {
+        let binding = anaphase::pipeline::resolve_binding(config.anaphase.tentacle_endpoint.clone(), pcfg).await;
+        if let anaphase::pipeline::PipelineBinding::Unreachable { endpoint, reason } = &binding {
+            agent = agent
+                .with_binding_state(anaphase::pipeline::BindingState::Unreachable { endpoint: endpoint.clone(), reason: reason.clone() });
+        }
+        if let Some(mut pipeline) = binding.into_bound() {
+            /* ★ K16 M2（2026-10-09）：把「做」那道门**装上**，但**仍是不改变行为的观察态**。
+             * 地址不新增配置字段，而是从 `tuck_endpoint` 派生（那个字段的注释本就写着
+             * "audit leg + fail-closed gate"）：`AnaphaseConfig` 无 `Default`、且有 6+ 处裸字面量
+             * ⇒ 加字段会一次打破它们全部（第 27 条），且会成为**第二处**命名 Tuck 的地方。
+             * 未配置 Tuck ⇒ `gate_url` 返回 `None` ⇒ **装不上门**（而不是装一道全都放行的门 ——
+             * 那种缺席看不见，比 `None` 更糟，见 `src/security.rs` 头注）。 */
+            let gate_url = anaphase::adapters::security_gate::gate_url(
+                config.anaphase.tuck_endpoint.as_deref(),
+                std::env::var("ANAPHASE_SECURITY_GATE_URL").ok().as_deref(),
+            );
+            if let Some(u) = gate_url {
+                /* SD-01 第 1 步（2026-12-30）：可选 Bearer 凭据只从环境变量读取，
+                 * 不新增配置字段、不打印、不进事件/账本。未设置或空白 ⇒ 不发头，
+                 * 旧 Tuck 忽略该头 ⇒ 向后兼容（B 变体迁移顺序）。 */
+                let gate_token = std::env::var(anaphase::adapters::security_gate::GATE_TOKEN_ENV).ok();
+                pipeline = pipeline.with_security_gate(Some(std::sync::Arc::new(
+                    anaphase::adapters::security_gate::HttpSecurityGate::with_token(
+                        &u,
+                        anaphase::adapters::security_gate::DEFAULT_GATE_TIMEOUT,
+                        gate_token,
+                    ),
+                )));
             }
-            if let Some(mut pipeline) = binding.into_bound() {
-                /* ★ K16 M2（2026-10-09）：把「做」那道门**装上**，但**仍是不改变行为的观察态**。
-                 * 地址不新增配置字段，而是从 `tuck_endpoint` 派生（那个字段的注释本就写着
-                 * "audit leg + fail-closed gate"）：`AnaphaseConfig` 无 `Default`、且有 6+ 处裸字面量
-                 * ⇒ 加字段会一次打破它们全部（第 27 条），且会成为**第二处**命名 Tuck 的地方。
-                 * 未配置 Tuck ⇒ `gate_url` 返回 `None` ⇒ **装不上门**（而不是装一道全都放行的门 ——
-                 * 那种缺席看不见，比 `None` 更糟，见 `src/security.rs` 头注）。 */
-                let gate_url = anaphase::adapters::security_gate::gate_url(
-                    config.anaphase.tuck_endpoint.as_deref(),
-                    std::env::var("ANAPHASE_SECURITY_GATE_URL").ok().as_deref(),
-                );
-                if let Some(u) = gate_url {
-                    /* SD-01 第 1 步（2026-12-30）：可选 Bearer 凭据只从环境变量读取，
-                     * 不新增配置字段、不打印、不进事件/账本。未设置或空白 ⇒ 不发头，
-                     * 旧 Tuck 忽略该头 ⇒ 向后兼容（B 变体迁移顺序）。 */
-                    let gate_token = std::env::var(
-                        anaphase::adapters::security_gate::GATE_TOKEN_ENV,
-                    )
-                    .ok();
-                    pipeline = pipeline.with_security_gate(Some(std::sync::Arc::new(
-                        anaphase::adapters::security_gate::HttpSecurityGate::with_token(
-                            &u,
-                            anaphase::adapters::security_gate::DEFAULT_GATE_TIMEOUT,
-                            gate_token,
-                        ),
-                    )));
-                }
-                // ADR-0021: the pipeline shares the mode-agnostic ring (one
-                // stream, one ?after cursor). Its own ring is replaced by the
-                // shared one BEFORE the restore, so history lands in the single
-                // ring. Restore is fail-open: missing/corrupt log -> fresh trail.
-                let events_path = config
-                    .anaphase
-                    .events_log_path
-                    .clone()
-                    .unwrap_or_else(|| "events.jsonl".to_string());
-                let cap = shared_events.as_ref().unwrap().lock().unwrap().cap();
-                match std::fs::read_to_string(&events_path) {
-                    Ok(content) => match anaphase::events::EventRing::from_jsonl(&content, cap) {
-                        Ok(restored) => {
-                            let n = restored.events().len();
-                            *pipeline.events.lock().unwrap() = restored;
-                            eprintln!("Events trail restored from {} ({} events)", events_path, n);
-                        }
-                        Err(e) => eprintln!("Warning: event trail unreadable ({events_path}): {e} (fresh trail)"),
-                    },
-                    Err(_) => eprintln!("Events trail: no existing log at {} (fresh trail)", events_path),
-                }
-                pipeline.events = shared_events.clone().unwrap();
-                agent = agent.with_pipeline(pipeline);
-                eprintln!("Pipeline wired to Tentacle endpoint (deterministic execution channel active)");
-            }
-        }
-        // ② 未装配时写明是哪一种"没有"：codex 缺失 ≠ 没配 endpoint。
-        if !agent.binding.is_bound()
-            && !matches!(agent.binding, anaphase::pipeline::BindingState::Unreachable { .. })
-        {
-            let ep = config.anaphase.tentacle_endpoint.clone().unwrap_or_default();
-            let why = if codex_why.starts_with("codex contract") { codex_why.clone() }
-                else if ep.is_empty() { "no tentacle endpoint configured".to_string() }
-                else { format!("tentacle endpoint {ep} produced no pipeline") };
-            agent = agent.with_binding_state(anaphase::pipeline::BindingState::Unbound { why });
-        }
-        // ADR-0021: inject the shared ring regardless of pipeline assembly —
-        // every cycle records begin/state/end (+ tool) events, Drive included.
-        // No contract (codex missing) -> no ring (fail-closed), warned above.
-        if let Some(ring) = shared_events.clone() {
-            agent = agent.with_events(ring);
-        }
-
-        // Rails (ADR-0018): mount the external human knowledge rail — read-only
-        // citation asset. Missing/invalid kb dir degrades to None (fail-open,
-        // loop unaffected); a dangling link is an authoring error surfaced here.
-        agent.rails_config = config.anaphase.rails.clone();
-        if config.anaphase.rails.enabled {
-            let rails_root = std::path::Path::new(&config.anaphase.rails.kb_dir);
-            if rails_root.exists() {
-                match anaphase::rails::build_index(rails_root) {
-                    Ok(index) => {
-                        agent = agent.with_rails(index);
-                        eprintln!("Rails mounted: {}", rails_root.display());
+            // ADR-0021: the pipeline shares the mode-agnostic ring (one
+            // stream, one ?after cursor). Its own ring is replaced by the
+            // shared one BEFORE the restore, so history lands in the single
+            // ring. Restore is fail-open: missing/corrupt log -> fresh trail.
+            let events_path = config.anaphase.events_log_path.clone().unwrap_or_else(|| "events.jsonl".to_string());
+            let cap = shared_events.as_ref().unwrap().lock().unwrap().cap();
+            match std::fs::read_to_string(&events_path) {
+                Ok(content) => match anaphase::events::EventRing::from_jsonl(&content, cap) {
+                    Ok(restored) => {
+                        let n = restored.events().len();
+                        *pipeline.events.lock().unwrap() = restored;
+                        eprintln!("Events trail restored from {} ({} events)", events_path, n);
                     }
-                    Err(e) => eprintln!("Warning: rail index failed: {e} (loop continues unmounted)"),
+                    Err(e) => eprintln!("Warning: event trail unreadable ({events_path}): {e} (fresh trail)"),
+                },
+                Err(_) => eprintln!("Events trail: no existing log at {} (fresh trail)", events_path),
+            }
+            pipeline.events = shared_events.clone().unwrap();
+            agent = agent.with_pipeline(pipeline);
+            eprintln!("Pipeline wired to Tentacle endpoint (deterministic execution channel active)");
+        }
+    }
+    // ② 未装配时写明是哪一种"没有"：codex 缺失 ≠ 没配 endpoint。
+    if !agent.binding.is_bound() && !matches!(agent.binding, anaphase::pipeline::BindingState::Unreachable { .. }) {
+        let ep = config.anaphase.tentacle_endpoint.clone().unwrap_or_default();
+        let why = if codex_why.starts_with("codex contract") {
+            codex_why.clone()
+        } else if ep.is_empty() {
+            "no tentacle endpoint configured".to_string()
+        } else {
+            format!("tentacle endpoint {ep} produced no pipeline")
+        };
+        agent = agent.with_binding_state(anaphase::pipeline::BindingState::Unbound { why });
+    }
+    // ADR-0021: inject the shared ring regardless of pipeline assembly —
+    // every cycle records begin/state/end (+ tool) events, Drive included.
+    // No contract (codex missing) -> no ring (fail-closed), warned above.
+    if let Some(ring) = shared_events.clone() {
+        agent = agent.with_events(ring);
+    }
+
+    // Rails (ADR-0018): mount the external human knowledge rail — read-only
+    // citation asset. Missing/invalid kb dir degrades to None (fail-open,
+    // loop unaffected); a dangling link is an authoring error surfaced here.
+    agent.rails_config = config.anaphase.rails.clone();
+    if config.anaphase.rails.enabled {
+        let rails_root = std::path::Path::new(&config.anaphase.rails.kb_dir);
+        if rails_root.exists() {
+            match anaphase::rails::build_index(rails_root) {
+                Ok(index) => {
+                    agent = agent.with_rails(index);
+                    eprintln!("Rails mounted: {}", rails_root.display());
                 }
+                Err(e) => eprintln!("Warning: rail index failed: {e} (loop continues unmounted)"),
             }
         }
+    }
     BuiltAgent { agent, events: shared_events }
 }
-
 
 async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
     // Shared full assembly (same as the daemon): Mind gRPC memory (fail-open),
@@ -1331,7 +1273,11 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
     let built = build_agent(&config).await;
     let activity_ring = built.events.clone();
     let agent = std::sync::Arc::new(tokio::sync::Mutex::new(built.agent));
-    let steer_inbox = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new())); { let mut a = agent.lock().await; a.context.steer_inbox = Some(steer_inbox.clone()); }
+    let steer_inbox = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let mut a = agent.lock().await;
+        a.context.steer_inbox = Some(steer_inbox.clone());
+    }
 
     eprintln!("Anaphase CI-144 transport mode active (ADR-0017): full stack assembled (mind+tentacle+pipeline+rails)");
 
@@ -1345,15 +1291,24 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
             Ok(a) => {
                 let mut snap = a.capture();
                 anaphase::model_routing::attach_preference_to_snapshot(&mut snap, pref_events_dir.as_deref());
-                let clock = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
+                let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
                 let s = anaphase::ci144::with_experiences(anaphase::ci144::project_snapshot(&snap, clock), &a.experience_rows());
                 *last_projection.lock().unwrap() = Some(s.clone());
                 s
             }
-            Err(_) => { let mut s = last_projection.lock().unwrap().clone().unwrap_or_else(|| anaphase::ci144::project_snapshot(&agent_offline_snapshot(), 0)); if let Some(r) = activity_ring.as_ref() { if let Some(t) = anaphase::events::activity_text(&r.lock().unwrap()) { s.metrics["activity"] = serde_json::json!(t); } } s }
+            Err(_) => {
+                let mut s = last_projection
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .unwrap_or_else(|| anaphase::ci144::project_snapshot(&agent_offline_snapshot(), 0));
+                if let Some(r) = activity_ring.as_ref() {
+                    if let Some(t) = anaphase::events::activity_text(&r.lock().unwrap()) {
+                        s.metrics["activity"] = serde_json::json!(t);
+                    }
+                }
+                s
+            }
         }
     };
 
@@ -1373,7 +1328,9 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
         // Clone owned inputs before the async block: the future must not
         // borrow the request reference (lifetime must outlive Fn).
         let action_id = req.action_id.clone();
-        let message = req.parameters["message"].as_str().unwrap_or("").to_string(); let conversation_id = req.parameters["conversation_id"].as_str().unwrap_or("").to_string(); let period_id = req.parameters["period_id"].as_str().unwrap_or("").to_string();
+        let message = req.parameters["message"].as_str().unwrap_or("").to_string();
+        let conversation_id = req.parameters["conversation_id"].as_str().unwrap_or("").to_string();
+        let period_id = req.parameters["period_id"].as_str().unwrap_or("").to_string();
         let pref_mode = req.parameters["mode"].as_str().unwrap_or("").to_string();
         let pref_supplier = req.parameters["supplier_id"].as_str().unwrap_or("").to_string();
         let pref_model = req.parameters["model_id"].as_str().unwrap_or("").to_string();
@@ -1382,142 +1339,242 @@ async fn run_stdio_mode() -> Result<(), Box<dyn std::error::Error>> {
          * block demotes this closure to `FnOnce` (measured E0525); cloning here keeps it `Fn`. */
         let gate_cfg = gate_cfg.clone();
         let events_dir_for_action = events_dir_for_action.clone();
-        let live_tx = live_tx_for_action.clone(); let steer_inbox = steer_for_action.clone();
+        let live_tx = live_tx_for_action.clone();
+        let steer_inbox = steer_for_action.clone();
         async move {
-        use anaphase::ci144::ActionResponse;
-        match action_id.as_str() {
-            "send_message" => {
-                match act.clone().try_lock_owned() {
-                    Ok(mut a) => { tokio::spawn(async move {
-                        let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::adapters::StreamDelta>();
-                        let ev_tx = live_tx.clone();
-                        let bridge = tokio::spawn(async move { let mut gate = 0u8; let mut started = false;
-    while let Some(d) = delta_rx.recv().await {
-        if d.reset { if started { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "stream".to_string() }); let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "thinking".to_string() }); } let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageStart { message_id: "stream".to_string(), role: "assistant".to_string() }); let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageStart { message_id: "thinking".to_string(), role: "assistant".to_string() }); started = true; gate = 0; continue; }
-        if !d.thinking.is_empty() { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent { message_id: "thinking".to_string(), delta: d.thinking }); } if !d.content.is_empty() { if gate == 0 { let t = d.content.trim_start(); if t.is_empty() { continue; } gate = if t.starts_with('{') { 1 } else { 2 }; } if gate == 2 { let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent { message_id: "stream".to_string(), delta: d.content }); } }
-    } });
-a.stream_tx = Some(delta_tx); a.agent_events = Some(live_tx.clone());
-                        let result = async {
-                            let cap = a.run_config.cycle_cap; if a.context.period_id.is_some() { a.context.resume_period = a.context.period_id.clone(); a.session_events = None; } let mut completed = false;
-                            for _ in 0..cap {
-                                match a.run_cycle_gated(&message, &gate_cfg).await {
-                                    Ok(out) if out.done => { completed = true; break; }
-                                    Ok(_) => continue,
-                                    Err(e) => { return ActionResponse::Failure { error: format!("cycle failed: {e}"), recoverable: true }; }
+            use anaphase::ci144::ActionResponse;
+            match action_id.as_str() {
+                "send_message" => match act.clone().try_lock_owned() {
+                    Ok(mut a) => {
+                        tokio::spawn(async move {
+                            let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<anaphase::adapters::StreamDelta>();
+                            let ev_tx = live_tx.clone();
+                            let bridge = tokio::spawn(async move {
+                                let mut gate = 0u8;
+                                let mut started = false;
+                                while let Some(d) = delta_rx.recv().await {
+                                    if d.reset {
+                                        if started {
+                                            let _ = ev_tx
+                                                .send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "stream".to_string() });
+                                            let _ = ev_tx
+                                                .send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "thinking".to_string() });
+                                        }
+                                        let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageStart {
+                                            message_id: "stream".to_string(),
+                                            role: "assistant".to_string(),
+                                        });
+                                        let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageStart {
+                                            message_id: "thinking".to_string(),
+                                            role: "assistant".to_string(),
+                                        });
+                                        started = true;
+                                        gate = 0;
+                                        continue;
+                                    }
+                                    if !d.thinking.is_empty() {
+                                        let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent {
+                                            message_id: "thinking".to_string(),
+                                            delta: d.thinking,
+                                        });
+                                    }
+                                    if !d.content.is_empty() {
+                                        if gate == 0 {
+                                            let t = d.content.trim_start();
+                                            if t.is_empty() {
+                                                continue;
+                                            }
+                                            gate = if t.starts_with('{') { 1 } else { 2 };
+                                        }
+                                        if gate == 2 {
+                                            let _ = ev_tx.send(anaphase::ci144::AgentEvent::TextMessageContent {
+                                                message_id: "stream".to_string(),
+                                                delta: d.content,
+                                            });
+                                        }
+                                    }
                                 }
+                            });
+                            a.stream_tx = Some(delta_tx);
+                            a.agent_events = Some(live_tx.clone());
+                            let result = async {
+                                let cap = a.run_config.cycle_cap;
+                                if a.context.period_id.is_some() {
+                                    a.context.resume_period = a.context.period_id.clone();
+                                    a.session_events = None;
+                                }
+                                let mut completed = false;
+                                for _ in 0..cap {
+                                    match a.run_cycle_gated(&message, &gate_cfg).await {
+                                        Ok(out) if out.done => {
+                                            completed = true;
+                                            break;
+                                        }
+                                        Ok(_) => continue,
+                                        Err(e) => {
+                                            return ActionResponse::Failure { error: format!("cycle failed: {e}"), recoverable: true };
+                                        }
+                                    }
+                                }
+                                if !completed {
+                                    let verdict = anaphase::run_cycle::PeriodVerdict::cap_exhausted();
+                                    return ActionResponse::Failure {
+                                        error: format!(
+                                            "cycle did not complete within {} cycles (reason={})",
+                                            a.run_config.cycle_cap,
+                                            verdict.reason_str()
+                                        ),
+                                        recoverable: true,
+                                    };
+                                }
+                                let text = a.context.reasoning_output.clone();
+                                a.note_action_turn(&message).await;
+                                ActionResponse::Success { message: text }
                             }
-                            if !completed {
-                                let verdict = anaphase::run_cycle::PeriodVerdict::cap_exhausted();
-                                return ActionResponse::Failure { error: format!("cycle did not complete within {} cycles (reason={})", a.run_config.cycle_cap, verdict.reason_str()), recoverable: true };
-                            }
-                            let text = a.context.reasoning_output.clone(); a.note_action_turn(&message).await;
-                            ActionResponse::Success { message: text }
-                        }.await;
-                        a.stream_tx = None; a.agent_events = None;
-                        let _ = bridge.await;
-                        let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "stream".to_string() });
-                        let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "thinking".to_string() });
-                        result
-                    }); ActionResponse::Success { message: "accepted".to_string() }
+                            .await;
+                            a.stream_tx = None;
+                            a.agent_events = None;
+                            let _ = bridge.await;
+                            let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "stream".to_string() });
+                            let _ = live_tx.send(anaphase::ci144::AgentEvent::TextMessageEnd { message_id: "thinking".to_string() });
+                            result
+                        });
+                        ActionResponse::Success { message: "accepted".to_string() }
                     }
                     Err(_) => ActionResponse::Failure { error: "agent busy".to_string(), recoverable: true },
+                },
+                "steer_message" => {
+                    if act.try_lock().is_err() {
+                        steer_inbox.lock().unwrap().push(message);
+                        ActionResponse::Success { message: "steer accepted for next Step".to_string() }
+                    } else {
+                        ActionResponse::Failure { error: "no active turn".to_string(), recoverable: true }
+                    }
                 }
-            }
-            "steer_message" => { if act.try_lock().is_err() { steer_inbox.lock().unwrap().push(message); ActionResponse::Success { message: "steer accepted for next Step".to_string() } } else { ActionResponse::Failure { error: "no active turn".to_string(), recoverable: true } } }
-            "resume_session" => match act.try_lock() { Ok(mut a) => match a.select_experience_at(&conversation_id, &period_id).await { Ok(()) => ActionResponse::Success { message: "experience selected".to_string() }, Err(e) => ActionResponse::Failure { error: e, recoverable: true } }, Err(_) => ActionResponse::Failure { error: "agent busy".to_string(), recoverable: true } },
-            "set_model_preference" => {
-                let Some(dir) = events_dir_for_action.as_deref().filter(|d| !d.trim().is_empty()) else {
-                    return ActionResponse::Failure { error: "session_events_path not configured; model preference cannot be persisted".into(), recoverable: true };
-                };
-                let root: Option<String> = if !conversation_id.trim().is_empty() {
-                    let root = conversation_id.trim().to_string();
-                    let rows = anaphase::session_events::list_periods(std::path::Path::new(dir), usize::MAX).unwrap_or_default();
-                    let exists = anaphase::session_events::group_into_conversations(rows).iter().any(|g| g.root.as_deref() == Some(root.as_str()));
-                    if !exists { return ActionResponse::Failure { error: format!("unknown conversation: {root}"), recoverable: true }; }
-                    Some(root)
-                } else {
-                    match act.try_lock() {
-                        Ok(a) => a.context.conversation_root.clone(),
-                        Err(_) => return ActionResponse::Failure { error: "agent busy: conversation_id required to change preference mid-Turn".into(), recoverable: true },
-                    }
-                };
-                let pref = match pref_mode.as_str() {
-                    "default" => None,
-                    "auto" => Some(anaphase::model_preference::ModelPreference::Auto),
-                    "manual" => {
-                        if pref_supplier.trim().is_empty() || pref_model.trim().is_empty() {
-                            return ActionResponse::Failure { error: "invalid_parameters: manual mode requires supplier_id and model_id".into(), recoverable: true };
-                        }
-                        Some(anaphase::model_preference::ModelPreference::Manual { supplier_id: pref_supplier.trim().to_string(), model_id: pref_model.trim().to_string() })
-                    }
-                    "group" => {
-                        if pref_group.trim().is_empty() {
-                            return ActionResponse::Failure { error: "invalid_parameters: group mode requires group_id".into(), recoverable: true };
-                        }
-                        Some(anaphase::model_preference::ModelPreference::Group { group_id: pref_group.trim().to_string() })
-                    }
-                    other => return ActionResponse::Failure { error: format!("invalid_mode: `{other}` (expected auto|manual|group|default)"), recoverable: true },
-                };
-                let saved = match pref {
-                    None => {
-                        if let Err(e) = anaphase::model_preference::clear(std::path::Path::new(dir), root.as_deref()) {
-                            return ActionResponse::Failure { error: format!("model_preference_write_failed: {e}"), recoverable: true };
-                        }
-                        None
-                    }
-                    Some(pref) => match anaphase::model_preference::save(std::path::Path::new(dir), root.as_deref(), pref, &anaphase::model_preference::now_rfc3339()) {
-                        Ok(rec) => Some(rec),
-                        Err(e) => return ActionResponse::Failure { error: format!("model_preference_write_failed: {e}"), recoverable: true },
+                "resume_session" => match act.try_lock() {
+                    Ok(mut a) => match a.select_experience_at(&conversation_id, &period_id).await {
+                        Ok(()) => ActionResponse::Success { message: "experience selected".to_string() },
+                        Err(e) => ActionResponse::Failure { error: e, recoverable: true },
                     },
-                };
-                if let Ok(mut a) = act.try_lock() {
-                    if a.context.conversation_root.as_deref() == root.as_deref() {
-                        a.context.model_preference = saved.clone();
-                    }
-                }
-                let msg = match &saved {
-                    Some(rec) => format!("model preference saved: {}; effective at next Turn (updated_at={})", rec.summary(), rec.updated_at),
-                    None => "model preference cleared (configured default model); effective at next Turn".to_string(),
-                };
-                ActionResponse::Success { message: msg }
-            }
-            "status" => {
-                let guard = act.try_lock();
-                match guard {
-                    Ok(a) => {
-                        let snap = a.capture();
-                        ActionResponse::Success {
-                            message: format!(
-                                "mode={:?} state={:?} episode_step={} ledger={}",
-                                snap.mode,
-                                snap.state,
-                                snap.episode.as_ref().map(|e| e.step).unwrap_or(0),
-                                snap.ledger.len(),
-                            ),
+                    Err(_) => ActionResponse::Failure { error: "agent busy".to_string(), recoverable: true },
+                },
+                "set_model_preference" => {
+                    let Some(dir) = events_dir_for_action.as_deref().filter(|d| !d.trim().is_empty()) else {
+                        return ActionResponse::Failure {
+                            error: "session_events_path not configured; model preference cannot be persisted".into(),
+                            recoverable: true,
+                        };
+                    };
+                    let root: Option<String> = if !conversation_id.trim().is_empty() {
+                        let root = conversation_id.trim().to_string();
+                        let rows = anaphase::session_events::list_periods(std::path::Path::new(dir), usize::MAX).unwrap_or_default();
+                        let exists = anaphase::session_events::group_into_conversations(rows)
+                            .iter()
+                            .any(|g| g.root.as_deref() == Some(root.as_str()));
+                        if !exists {
+                            return ActionResponse::Failure { error: format!("unknown conversation: {root}"), recoverable: true };
+                        }
+                        Some(root)
+                    } else {
+                        match act.try_lock() {
+                            Ok(a) => a.context.conversation_root.clone(),
+                            Err(_) => {
+                                return ActionResponse::Failure {
+                                    error: "agent busy: conversation_id required to change preference mid-Turn".into(),
+                                    recoverable: true,
+                                }
+                            }
+                        }
+                    };
+                    let pref = match pref_mode.as_str() {
+                        "default" => None,
+                        "auto" => Some(anaphase::model_preference::ModelPreference::Auto),
+                        "manual" => {
+                            if pref_supplier.trim().is_empty() || pref_model.trim().is_empty() {
+                                return ActionResponse::Failure {
+                                    error: "invalid_parameters: manual mode requires supplier_id and model_id".into(),
+                                    recoverable: true,
+                                };
+                            }
+                            Some(anaphase::model_preference::ModelPreference::Manual {
+                                supplier_id: pref_supplier.trim().to_string(),
+                                model_id: pref_model.trim().to_string(),
+                            })
+                        }
+                        "group" => {
+                            if pref_group.trim().is_empty() {
+                                return ActionResponse::Failure {
+                                    error: "invalid_parameters: group mode requires group_id".into(),
+                                    recoverable: true,
+                                };
+                            }
+                            Some(anaphase::model_preference::ModelPreference::Group { group_id: pref_group.trim().to_string() })
+                        }
+                        other => {
+                            return ActionResponse::Failure {
+                                error: format!("invalid_mode: `{other}` (expected auto|manual|group|default)"),
+                                recoverable: true,
+                            }
+                        }
+                    };
+                    let saved = match pref {
+                        None => {
+                            if let Err(e) = anaphase::model_preference::clear(std::path::Path::new(dir), root.as_deref()) {
+                                return ActionResponse::Failure { error: format!("model_preference_write_failed: {e}"), recoverable: true };
+                            }
+                            None
+                        }
+                        Some(pref) => match anaphase::model_preference::save(
+                            std::path::Path::new(dir),
+                            root.as_deref(),
+                            pref,
+                            &anaphase::model_preference::now_rfc3339(),
+                        ) {
+                            Ok(rec) => Some(rec),
+                            Err(e) => {
+                                return ActionResponse::Failure { error: format!("model_preference_write_failed: {e}"), recoverable: true }
+                            }
+                        },
+                    };
+                    if let Ok(mut a) = act.try_lock() {
+                        if a.context.conversation_root.as_deref() == root.as_deref() {
+                            a.context.model_preference = saved.clone();
                         }
                     }
-                    Err(_) => ActionResponse::Failure {
-                        error: "agent busy".to_string(),
-                        recoverable: true,
-                    },
+                    let msg = match &saved {
+                        Some(rec) => {
+                            format!("model preference saved: {}; effective at next Turn (updated_at={})", rec.summary(), rec.updated_at)
+                        }
+                        None => "model preference cleared (configured default model); effective at next Turn".to_string(),
+                    };
+                    ActionResponse::Success { message: msg }
                 }
+                "status" => {
+                    let guard = act.try_lock();
+                    match guard {
+                        Ok(a) => {
+                            let snap = a.capture();
+                            ActionResponse::Success {
+                                message: format!(
+                                    "mode={:?} state={:?} episode_step={} ledger={}",
+                                    snap.mode,
+                                    snap.state,
+                                    snap.episode.as_ref().map(|e| e.step).unwrap_or(0),
+                                    snap.ledger.len(),
+                                ),
+                            }
+                        }
+                        Err(_) => ActionResponse::Failure { error: "agent busy".to_string(), recoverable: true },
+                    }
+                }
+                other => ActionResponse::Failure { error: format!("unknown action: {other}"), recoverable: true },
             }
-            other => ActionResponse::Failure {
-                error: format!("unknown action: {other}"),
-                recoverable: true,
-            },
-        }
         }
     };
 
-    anaphase::ci144::server::run_stdio(
-        snapshot,
-        handle_action,
-        anaphase::ci144::SNAPSHOT_PUSH_INTERVAL,
-        Some(live_evt_rx),
-    )
-    .await
-    .map_err(|e| std::io::Error::other(e))?;
+    anaphase::ci144::server::run_stdio(snapshot, handle_action, anaphase::ci144::SNAPSHOT_PUSH_INTERVAL, Some(live_evt_rx))
+        .await
+        .map_err(|e| std::io::Error::other(e))?;
     eprintln!("Anaphase CI-144 mode exiting");
     Ok(())
 }
@@ -1538,12 +1595,14 @@ fn agent_offline_snapshot() -> anaphase::run_cycle::AgentSnapshot {
         state: anaphase::states::HelixState::Perception,
         episode: None,
         ledger: vec![],
-        ecosystem: vec![], conversation: None, context_budget: None,
-        conversation_root: None, model_preference: None, active_model: None,
+        ecosystem: vec![],
+        conversation: None,
+        context_budget: None,
+        conversation_root: None,
+        model_preference: None,
+        active_model: None,
     }
 }
-
-
 
 #[cfg(test)]
 mod builtin_tool_tests {

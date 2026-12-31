@@ -27,48 +27,26 @@ pub struct SessionJournal {
 impl SessionJournal {
     /// Create a new journal for a newly allocated period id. An existing file
     /// is refused rather than appended to: one period id names one run.
-    pub fn create(
-        dir: PathBuf,
-        period_id: &str,
-        job_id: &str,
-        redact: Redaction,
-    ) -> Result<Self, KernelError> {
+    pub fn create(dir: PathBuf, period_id: &str, job_id: &str, redact: Redaction) -> Result<Self, KernelError> {
         let path = dir.join(format!("{period_id}.events.jsonl"));
         if path.exists() {
             return Err(KernelError::PeriodExists { period_id: period_id.to_string() });
         }
         let stream = SessionEventStream::open(dir.clone(), period_id, job_id, redact.clone())
             .map_err(|e| KernelError::JournalIo { message: e.to_string() })?;
-        Ok(Self {
-            dir,
-            period_id: period_id.to_string(),
-            job_id: job_id.to_string(),
-            redact,
-            stream: Some(stream),
-        })
+        Ok(Self { dir, period_id: period_id.to_string(), job_id: job_id.to_string(), redact, stream: Some(stream) })
     }
 
     /// Resume appending to an existing period journal (never truncates; seq
     /// continues from the file's last seq via `open_append`).
-    pub fn resume(
-        dir: PathBuf,
-        period_id: &str,
-        job_id: &str,
-        redact: Redaction,
-    ) -> Result<Self, KernelError> {
+    pub fn resume(dir: PathBuf, period_id: &str, job_id: &str, redact: Redaction) -> Result<Self, KernelError> {
         let path = dir.join(format!("{period_id}.events.jsonl"));
         if !path.exists() {
             return Err(KernelError::PeriodNotFound { period_id: period_id.to_string() });
         }
         let stream = SessionEventStream::open_append(dir.clone(), period_id, job_id, redact.clone())
             .map_err(|e| KernelError::JournalIo { message: e.to_string() })?;
-        Ok(Self {
-            dir,
-            period_id: period_id.to_string(),
-            job_id: job_id.to_string(),
-            redact,
-            stream: Some(stream),
-        })
+        Ok(Self { dir, period_id: period_id.to_string(), job_id: job_id.to_string(), redact, stream: Some(stream) })
     }
 
     /// Open an existing journal read-only for replay. The job id is read from
@@ -84,48 +62,43 @@ impl SessionJournal {
                 got: first.job_id.clone(),
             });
         }
-        Ok(Self {
-            dir,
-            period_id: period_id.to_string(),
-            job_id: first.job_id.clone(),
-            redact: Redaction::new(vec![]),
-            stream: None,
-        })
+        Ok(Self { dir, period_id: period_id.to_string(), job_id: first.job_id.clone(), redact: Redaction::new(vec![]), stream: None })
     }
 
-    pub fn period_id(&self) -> &str { &self.period_id }
-    pub fn job_id(&self) -> &str { &self.job_id }
-    pub fn dir(&self) -> &PathBuf { &self.dir }
-    pub fn path(&self) -> PathBuf { self.dir.join(format!("{}.events.jsonl", self.period_id)) }
-    pub fn redact(&self) -> &Redaction { &self.redact }
+    pub fn period_id(&self) -> &str {
+        &self.period_id
+    }
+    pub fn job_id(&self) -> &str {
+        &self.job_id
+    }
+    pub fn dir(&self) -> &PathBuf {
+        &self.dir
+    }
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(format!("{}.events.jsonl", self.period_id))
+    }
+    pub fn redact(&self) -> &Redaction {
+        &self.redact
+    }
 
     /// Canonicalize an event before it enters kernel state: apply the same
     /// recursive redaction the journal writer uses to disk, so live state,
     /// checkpoint digests, `TaskReport` and replay all see one representation.
     pub fn canonicalize_event(&self, event: &KernelEvent) -> Result<KernelEvent, KernelError> {
-        let value = serde_json::to_value(event).map_err(|e| KernelError::CanonicalizationFailed {
-            message: e.to_string(),
-        })?;
+        let value = serde_json::to_value(event).map_err(|e| KernelError::CanonicalizationFailed { message: e.to_string() })?;
         let redacted = self.redact.apply_value(value);
-        serde_json::from_value(redacted).map_err(|e| KernelError::CanonicalizationFailed {
-            message: e.to_string(),
-        })
+        serde_json::from_value(redacted).map_err(|e| KernelError::CanonicalizationFailed { message: e.to_string() })
     }
 
     pub fn append(&mut self, event: &KernelEvent) -> Result<(), KernelError> {
-        let stream = self.stream.as_mut().ok_or_else(|| KernelError::JournalIo {
-            message: "journal opened read-only".to_string(),
-        })?;
+        let stream = self.stream.as_mut().ok_or_else(|| KernelError::JournalIo { message: "journal opened read-only".to_string() })?;
         let time = unix_secs_to_rfc3339(event.at());
         let data = row_data(event);
-        stream
-            .emit(&time, event_type(event), data)
-            .map_err(|e| KernelError::JournalIo { message: e.to_string() })
+        stream.emit(&time, event_type(event), data).map_err(|e| KernelError::JournalIo { message: e.to_string() })
     }
 
     pub fn read_events(&self) -> Result<Vec<StoredKernelEvent>, KernelError> {
-        let rows = read_period(&self.dir, &self.period_id)
-            .map_err(|e| KernelError::JournalIo { message: e.to_string() })?;
+        let rows = read_period(&self.dir, &self.period_id).map_err(|e| KernelError::JournalIo { message: e.to_string() })?;
         if rows.is_empty() {
             return Err(KernelError::EmptyLog);
         }
@@ -155,11 +128,7 @@ impl SessionJournal {
                 });
             }
             if row.time != unix_secs_to_rfc3339(event.at()) {
-                return Err(KernelError::RowTimeMismatch {
-                    seq: row.seq,
-                    row_time: row.time,
-                    event_at: event.at(),
-                });
+                return Err(KernelError::RowTimeMismatch { seq: row.seq, row_time: row.time, event_at: event.at() });
             }
             out.push(StoredKernelEvent { seq: row.seq, event });
         }
@@ -178,9 +147,12 @@ fn event_type(event: &KernelEvent) -> EventType {
         KernelEvent::SafetyChecked { .. } | KernelEvent::SecurityGateChecked { .. } => EventType::Check,
         KernelEvent::StepStarted { .. } => EventType::ToolCall,
         KernelEvent::StepFinished { .. } | KernelEvent::StepBlocked { .. } => EventType::ToolResult,
+        KernelEvent::ApprovalPendingRequested { .. } | KernelEvent::ApprovalResumed { .. } => EventType::FrameworkNote,
         KernelEvent::LedgerRecorded { .. } => EventType::Verdict,
         KernelEvent::ReplyRecorded { .. } => EventType::AssistantReply,
-        KernelEvent::WakeupScheduled { .. } | KernelEvent::WakeupFired { .. } | KernelEvent::Checkpointed { .. } => EventType::FrameworkNote,
+        KernelEvent::WakeupScheduled { .. } | KernelEvent::WakeupFired { .. } | KernelEvent::Checkpointed { .. } => {
+            EventType::FrameworkNote
+        }
         KernelEvent::JobCompleted { .. } | KernelEvent::JobFailed { .. } => EventType::TurnEnd,
     }
 }
@@ -260,6 +232,26 @@ fn row_data(event: &KernelEvent) -> Value {
             "outcome_sha": short_sha(reason),
             "source": "foundation-runtime-blocked",
         }),
+        KernelEvent::ApprovalPendingRequested { tool, index, request_id, expires_at_ms, action_fingerprint, critical_reason, .. } => {
+            json!({
+                "kind": "kernel/approval_pending",
+                "text": format!("approval pending for {tool}#{index} request_id={request_id}"),
+                "tool": tool,
+                "index": index,
+                "request_id": request_id,
+                "expires_at_ms": expires_at_ms,
+                "action_fingerprint": action_fingerprint,
+                "critical_reason": critical_reason,
+            })
+        }
+        KernelEvent::ApprovalResumed { request_id, tool, index, outcome, .. } => json!({
+            "kind": "kernel/approval_resumed",
+            "text": format!("approval resumed for {tool}#{index} request_id={request_id} outcome={outcome}"),
+            "request_id": request_id,
+            "tool": tool,
+            "index": index,
+            "outcome": outcome,
+        }),
         KernelEvent::LedgerRecorded { record, .. } => ledger_summary(record),
         KernelEvent::ReplyRecorded { text, .. } => json!({ "text": text }),
         KernelEvent::WakeupScheduled { wakeup_id, due_at, reason, .. } => json!({
@@ -312,25 +304,46 @@ fn ledger_summary(record: &LedgerRecord) -> Value {
             "index": index,
             "reason": format!("{class}: {detail}"),
         }),
+        LedgerRecord::ApprovalPending { job_id, tool, index, request_id, expires_at_ms, action_fingerprint, critical_reason, .. } => {
+            json!({
+                "record_type": "approval_pending",
+                "job_id": job_id,
+                "status": "ApprovalPending",
+                "tool": tool,
+                "index": index,
+                "request_id": request_id,
+                "expires_at_ms": expires_at_ms,
+                "action_fingerprint": action_fingerprint,
+                "critical_reason": critical_reason,
+            })
+        }
+        LedgerRecord::ApprovalResumed { job_id, tool, index, request_id, ok, outcome, detail, .. } => json!({
+            "record_type": "approval_resumed",
+            "job_id": job_id,
+            "status": "ApprovalResumed",
+            "tool": tool,
+            "index": index,
+            "request_id": request_id,
+            "ok": ok,
+            "outcome": outcome,
+            "detail": detail,
+        }),
     }
 }
 
 fn decode_event(seq: u64, data: &Value) -> Result<KernelEvent, KernelError> {
-    let kernel = data.get("kernel").ok_or_else(|| KernelError::MissingKernelPayload {
-        seq,
-        event_type: "<missing>".to_string(),
-    })?;
-    let schema = kernel.get("schema").and_then(Value::as_u64).ok_or_else(|| KernelError::BadKernelPayload {
-        seq,
-        message: "kernel payload has no numeric schema".to_string(),
-    })?;
+    let kernel = data.get("kernel").ok_or_else(|| KernelError::MissingKernelPayload { seq, event_type: "<missing>".to_string() })?;
+    let schema = kernel
+        .get("schema")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| KernelError::BadKernelPayload { seq, message: "kernel payload has no numeric schema".to_string() })?;
     if schema != KERNEL_SCHEMA as u64 {
         return Err(KernelError::UnsupportedSchema { seq, schema });
     }
-    let event_value = kernel.get("event").cloned().ok_or_else(|| KernelError::BadKernelPayload {
-        seq,
-        message: "kernel payload has no event".to_string(),
-    })?;
+    let event_value = kernel
+        .get("event")
+        .cloned()
+        .ok_or_else(|| KernelError::BadKernelPayload { seq, message: "kernel payload has no event".to_string() })?;
     serde_json::from_value(event_value).map_err(|e| KernelError::BadKernelPayload { seq, message: e.to_string() })
 }
 

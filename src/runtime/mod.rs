@@ -4,12 +4,14 @@
 //! and persistence only through the kernel's existing session-event journal.
 
 pub mod action;
+pub mod approval;
 pub mod control;
 mod main_path;
 mod period;
 mod prompt;
 
 pub use action::{ActionPort, ActionResponse, TentacleAction};
+pub use approval::{ApprovalPresentation, ApprovalRegistry, ResumeOutcome};
 pub use control::{ControlChain, RoutePort};
 pub use period::{conversation_history, inspect_period, PeriodInspection};
 
@@ -19,8 +21,8 @@ use crate::criteria::{exec_ok, CheckReport};
 use crate::evidence::EvidenceRecord;
 use crate::hitl::HITLApprover;
 use crate::kernel::{
-    Checkpoint, IdentityObservation, JobState, JobStatus, Kernel, KernelError, MemoryObservation,
-    RouteObservation, SessionJournal, StepState,
+    Checkpoint, IdentityObservation, JobState, JobStatus, Kernel, KernelError, MemoryObservation, RouteObservation, SessionJournal,
+    StepState,
 };
 use crate::ledger::{Clock, LedgerRecord};
 use crate::session_events::try_allocate_period_id;
@@ -51,7 +53,9 @@ impl fmt::Display for RuntimeError {
 impl std::error::Error for RuntimeError {}
 
 impl From<KernelError> for RuntimeError {
-    fn from(value: KernelError) -> Self { Self::Kernel(value) }
+    fn from(value: KernelError) -> Self {
+        Self::Kernel(value)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -92,6 +96,10 @@ pub struct TaskReport {
     /// Named degradation reasons from the identity/tool prompt assembly.
     #[serde(default)]
     pub identity_degraded: Vec<String>,
+    /// Public pending-approval presentation when status is ApprovalPending.
+    /// Never carries the one-time approval handle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalPresentation>,
 }
 
 pub struct FoundationRuntime {
@@ -104,6 +112,7 @@ pub struct FoundationRuntime {
     identity_labels: BTreeMap<String, String>,
     control: Option<ControlChain>,
     identity_observation: Option<IdentityObservation>,
+    approval_registry: Arc<ApprovalRegistry>,
 }
 
 impl FoundationRuntime {
@@ -116,7 +125,28 @@ impl FoundationRuntime {
         clock: Arc<dyn Clock>,
         identity_labels: BTreeMap<String, String>,
     ) -> Self {
-        Self { memory, reason, action, session_events_dir, redact, clock, identity_labels, control: None, identity_observation: None }
+        Self {
+            memory,
+            reason,
+            action,
+            session_events_dir,
+            redact,
+            clock,
+            identity_labels,
+            control: None,
+            identity_observation: None,
+            approval_registry: Arc::new(ApprovalRegistry::new()),
+        }
+    }
+
+    /// Share one in-memory approval registry across requests in this process.
+    pub fn with_approval_registry(mut self, registry: Arc<ApprovalRegistry>) -> Self {
+        self.approval_registry = registry;
+        self
+    }
+
+    pub fn approval_registry(&self) -> Arc<ApprovalRegistry> {
+        Arc::clone(&self.approval_registry)
     }
 
     /// Attach the production control chain (route, HITL/safety audit, Tuck
@@ -147,19 +177,14 @@ impl FoundationRuntime {
             return self.run_controlled(request, continuation).await;
         }
         if continuation.is_some() {
-            return Err(RuntimeError::InvalidTask(
-                "continuation requires the controlled foundation runtime".to_string(),
-            ));
+            return Err(RuntimeError::InvalidTask("continuation requires the controlled foundation runtime".to_string()));
         }
         if request.input.trim().is_empty() {
             return Err(RuntimeError::InvalidTask("task input is empty".to_string()));
         }
         let job_id = derive_job_id(&request.input);
-        let period_id = try_allocate_period_id(&job_id, self.clock.now())
-            .map_err(RuntimeError::Identity)?;
-        let mut journal = SessionJournal::create(
-            self.session_events_dir.clone(), &period_id, &job_id, self.redact.clone(),
-        )?;
+        let period_id = try_allocate_period_id(&job_id, self.clock.now()).map_err(RuntimeError::Identity)?;
+        let mut journal = SessionJournal::create(self.session_events_dir.clone(), &period_id, &job_id, self.redact.clone())?;
         let mut kernel = Kernel::new(&period_id, &job_id, self.clock.clone());
         kernel.start(&mut journal, &request.input)?;
         kernel.checkpoint(&mut journal, "job_started")?;
@@ -168,9 +193,7 @@ impl FoundationRuntime {
         kernel.record_memory(&mut journal, observation)?;
         kernel.checkpoint(&mut journal, "memory_observed")?;
 
-        let raw_plan = self.reason
-            .reason(&prompt::plan_prompt(&request.input, &nodes), "foundation", &period_id)
-            .await;
+        let raw_plan = self.reason.reason(&prompt::plan_prompt(&request.input, &nodes), "foundation", &period_id).await;
         let raw_plan = match raw_plan {
             Ok(text) => text,
             Err(e) => {
@@ -208,9 +231,8 @@ impl FoundationRuntime {
                     return Ok(report(&kernel, &journal));
                 }
                 let evidence = evidence_list(&kernel);
-                let raw_final = self.reason
-                    .reason(&prompt::final_prompt(&request.input, &nodes, &evidence), "foundation", &period_id)
-                    .await;
+                let raw_final =
+                    self.reason.reason(&prompt::final_prompt(&request.input, &nodes, &evidence), "foundation", &period_id).await;
                 let raw_final = match raw_final {
                     Ok(text) => text,
                     Err(e) => {
@@ -239,17 +261,9 @@ impl FoundationRuntime {
         match self.memory.query(input, false).await {
             Ok(result) => {
                 let node_ids = result.nodes.iter().map(|n| n.id.clone()).collect();
-                (MemoryObservation {
-                    node_ids,
-                    trace_id: result.trace_id,
-                    degraded: None,
-                }, result.nodes)
+                (MemoryObservation { node_ids, trace_id: result.trace_id, degraded: None }, result.nodes)
             }
-            Err(e) => (MemoryObservation {
-                node_ids: Vec::new(),
-                trace_id: None,
-                degraded: Some(e),
-            }, Vec::new()),
+            Err(e) => (MemoryObservation { node_ids: Vec::new(), trace_id: None, degraded: Some(e) }, Vec::new()),
         }
     }
 
@@ -265,14 +279,11 @@ impl FoundationRuntime {
         steps.sort_by_key(|s| s.index);
         let identity_label = self.identity_labels.get("identity").cloned();
         for step in steps {
-            let params = serde_json::to_string(&step.args)
-                .map_err(|e| RuntimeError::InvalidTask(format!("serialize args: {e}")))?;
+            let params = serde_json::to_string(&step.args).map_err(|e| RuntimeError::InvalidTask(format!("serialize args: {e}")))?;
             if HITLApprover::is_high_risk_call(&step.tool, &params) {
                 let reason = HITLApprover::capability_undeclared_reason().to_string();
                 kernel.block_step(journal, &step.id, &reason)?;
-                let record = LedgerRecord::blocked(
-                    job_id, &step.tool, step.index, &reason, identity_label.as_deref(),
-                );
+                let record = LedgerRecord::blocked(job_id, &step.tool, step.index, &reason, identity_label.as_deref());
                 kernel.record_ledger(journal, record)?;
                 kernel.checkpoint(journal, "blocked")?;
                 kernel.fail(journal, &format!("blocked: {reason}"))?;
@@ -281,18 +292,35 @@ impl FoundationRuntime {
             kernel.start_step(journal, &step.id)?;
             let trace_id = format!("{period_id}#{}", step.index);
             let bloom = derive_seen_bloom(&step.tool, &params);
-            let outcome = self.action
-                .execute(&step.tool, &params, &trace_id, self.identity_labels.clone(), bloom)
-                .await;
+            let outcome = self.action.execute(&step.tool, &params, &trace_id, self.identity_labels.clone(), bloom).await;
             match outcome {
-                Err(transport) => {
-                    let evidence = EvidenceRecord::new(
-                        job_id, step.index, &step.tool, step.expect.clone(), false, &transport, 0,
-                    );
+                Err(crate::adapters::tentacle::TentacleExecutionError::ApprovalPending(pending)) => {
+                    let body = "approval_pending_requires_controlled_runtime";
+                    let evidence = EvidenceRecord::new(job_id, step.index, &step.tool, step.expect.clone(), false, body, 0);
                     kernel.finish_step(journal, &step.id, evidence)?;
-                    let record = LedgerRecord::execution_failed(
-                        job_id, &step.tool, step.index, "transport", &transport, identity_label.as_deref(),
+                    let record = LedgerRecord::approval_pending(
+                        job_id,
+                        &step.tool,
+                        step.index,
+                        &pending.request_id,
+                        pending.expires_at_ms,
+                        &pending.action_fingerprint,
+                        &pending.critical_reason,
+                        identity_label.as_deref(),
                     );
+                    kernel.record_ledger(journal, record)?;
+                    kernel.checkpoint(journal, "approval_pending")?;
+                    kernel.fail(journal, body)?;
+                    return Ok(Some(body.to_string()));
+                }
+                Err(err) => {
+                    let transport = err.detail_named();
+                    let class =
+                        if matches!(err, crate::adapters::tentacle::TentacleExecutionError::Other(_)) { "transport" } else { err.code() };
+                    let evidence = EvidenceRecord::new(job_id, step.index, &step.tool, step.expect.clone(), false, &transport, 0);
+                    kernel.finish_step(journal, &step.id, evidence)?;
+                    let record =
+                        LedgerRecord::execution_failed(job_id, &step.tool, step.index, class, &transport, identity_label.as_deref());
                     kernel.record_ledger(journal, record)?;
                     kernel.checkpoint(journal, "execution_failed")?;
                     kernel.fail(journal, &format!("tool_transport_failed: {}#{}", step.tool, step.index))?;
@@ -300,9 +328,8 @@ impl FoundationRuntime {
                 }
                 Ok(resp) => {
                     let body = if resp.ok { resp.data } else { resp.error };
-                    let evidence = EvidenceRecord::new(
-                        job_id, step.index, &step.tool, step.expect.clone(), resp.ok, &body, resp.duration_ms,
-                    );
+                    let evidence =
+                        EvidenceRecord::new(job_id, step.index, &step.tool, step.expect.clone(), resp.ok, &body, resp.duration_ms);
                     let ok = evidence.ok;
                     kernel.finish_step(journal, &step.id, evidence)?;
                     kernel.checkpoint(journal, &format!("step-{}", step.index))?;
@@ -341,14 +368,17 @@ fn evidence_list(kernel: &Kernel) -> Vec<EvidenceRecord> {
 
 fn verdict_record(kernel: &Kernel, job_id: &str, answer_ok: bool, now: u64) -> LedgerRecord {
     let evidence = evidence_list(kernel);
-    let mut reports: Vec<CheckReport> = evidence.iter().map(|e| {
-        let mut report = exec_ok(e.ok);
-        report = report.with_provenance(e.expect.as_str(), &e.evidence_id);
-        if !e.ok {
-            report.detail = format!("{} (tool returned ok=false)", report.detail);
-        }
-        report
-    }).collect();
+    let mut reports: Vec<CheckReport> = evidence
+        .iter()
+        .map(|e| {
+            let mut report = exec_ok(e.ok);
+            report = report.with_provenance(e.expect.as_str(), &e.evidence_id);
+            if !e.ok {
+                report.detail = format!("{} (tool returned ok=false)", report.detail);
+            }
+            report
+        })
+        .collect();
     reports.push(CheckReport {
         check: "answer.final".to_string(),
         passed: answer_ok,
@@ -388,5 +418,6 @@ fn report(kernel: &Kernel, journal: &SessionJournal) -> TaskReport {
         parent_period_id: state.parent_period_id.clone(),
         memory_summary: None,
         identity_degraded: Vec::new(),
+        approval: state.pending_approval.as_ref().map(ApprovalPresentation::from_state),
     }
 }

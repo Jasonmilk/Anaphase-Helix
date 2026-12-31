@@ -484,8 +484,8 @@ reason = "default-switch-1 (2026-12-30): Tentacle caller credential type, env/fi
 
 [[split_window]]
 target    = "src/adapters/tentacle.rs"
-allowance = 80
-reason    = "SD-01 default-switch-1 (2026-12-30): the caller-key transport and credential boundary adds 127 NOCL to tentacle.rs (79 -> 206). Fix ceiling is max(47, 40% of 79)=47, leaving 80 under this bounded window; splitting the credential type away would scatter one security boundary across modules. Revisit by due date."
+allowance = 249
+reason = "SD-01 default-switch-1 (2026-12-30): the caller-key transport and credential boundary adds 127 NOCL to tentacle.rs (79 -> 206). Fix ceiling is max(47, 40% of 79)=47. critical-approval-client (2026-12-31) adds named approval status mapping, strict challenge parsing and explicit-handle metadata on the adapter; measured 375 with the current formatted source, allowance = 375 - 79 - 47 = 249. Revisit by due date."
 due       = "2027-06-30"
 
 # The module declaration itself. One line, and it cannot be merged into another item
@@ -513,9 +513,9 @@ reason = "one `pub mod` line registering the new HTTP security gate; FOUNDATION-
 # existing fix cap 34 -> 42, still under max(47, 40% of 382)).
 [[fix_window]]
 target = "src/pipeline/mod.rs"
-cap    = 42
-k_id   = "B7, K-112,K17-L2-CLAIM,SD-01"
-reason = "B7 (+13): the `None` arm that blocks high-risk calls when no door-keeper is configured, and the message that names the explicit opt-out — measured 269 -> 282. K-112 (+8): `gate_presence()` and one stage-3 `gate` event per call, so a missing gate is recorded as absent instead of being indistinguishable from a gate that passed — measured 269 -> 290. Measured 269 -> 291 together; the cap sits one line above the measurement so a later edit has to come back and say so rather than slipping through. SD-01 default-switch-1 (2026-12-30): resolve_binding fails closed before opening a Tentacle connection when the caller key is missing, naming the reason instead of falling back; measured 382 -> 424 (+42 total, cap 42)."
+cap    = 71
+k_id = "B7, K-112,K17-L2-CLAIM,SD-01,CRITICAL-APPROVAL-CLIENT"
+reason = "B7 (+13): the `None` arm that blocks high-risk calls when no door-keeper is configured, and the message that names the explicit opt-out — measured 269 -> 282. K-112 (+8): `gate_presence()` and one stage-3 `gate` event per call, so a missing gate is recorded as absent instead of being indistinguishable from a gate that passed — measured 269 -> 290. Measured 269 -> 291 together. SD-01 default-switch-1 (2026-12-30): resolve_binding fails closed before opening a Tentacle connection when the caller key is missing; measured 382 -> 424 (+42 total). CRITICAL-APPROVAL-CLIENT (2026-12-31): ApprovalPending/ApprovalResumed LedgerRecord arms exhaust the match in pipeline (measured 382 -> 453 after formatting, growth 71; cap 71)."
 
 # K-113: the trace export's arithmetic stopped depending on arrival order, and an
 # out-of-order stream is now refused at the door. The ledger-side half is
@@ -524,9 +524,9 @@ reason = "B7 (+13): the `None` arm that blocks high-risk calls when no door-keep
 
 [[fix_window]]
 target = "src/ledger/mod.rs"
-cap    = 28
-k_id   = "K-113"
-reason = "`next_attempt()` derives the retry parent and attempt count from the ledger, so the lineage M1.5 counts by is actually written instead of every attempt looking like a first (+2), and `job_state()` is the read side of that lineage: without a consumer the field changes no decision, which is the same as not writing it (+16). Measured 219 -> 237; the cap sits at the measurement so any further line in this file trips the ratchet again"
+cap    = 40
+k_id = "K-113,CRITICAL-APPROVAL-CLIENT"
+reason = "`next_attempt()` derives the retry parent and attempt count from the ledger, so the lineage M1.5 counts by is actually written instead of every attempt looking like a first (+2), and `job_state()` is the read side of that lineage: without a consumer the field changes no decision, which is the same as not writing it (+16). CRITICAL-APPROVAL-CLIENT (2026-12-31): public ApprovalPending/ApprovalResumed ledger records and constructors (measured 265 -> 305 after formatting, growth 40; cap 40)."
 
 # K-045 + K-059: the body carries the mode Mind actually ran and Mind's reason for
 # overriding, and the mode that is *reported* is now the mode that *diffuses*. Both are
@@ -691,9 +691,9 @@ reason = "the call site: Pipeline::execute_calls records the failure at the tool
 
 [[fix_window]]
 target = "src/run_cycle/reflection.rs"
-cap    = 3
-k_id   = "K26-EXECUTION-FAILED-ROW"
-reason = "the downstream consumer: its match on LedgerRecord gained the arm for the new kind, mirroring the existing Blocked arm in the same match."
+cap    = 51
+k_id = "K26-EXECUTION-FAILED-ROW,CRITICAL-APPROVAL-CLIENT"
+reason = "the downstream consumer: its match on LedgerRecord gained the arm for the new kind, mirroring the existing Blocked arm in the same match; critical-approval-client (2026-12-31) adds ApprovalPending/ApprovalResumed arms (measured 218 -> 269 after formatting, growth 51; cap 51)."
 [[fix_window]]
 target = "src/session_events/query.rs"
 cap    = 30
@@ -887,38 +887,45 @@ reason = "kernel module surface (re-exports only)"
 
 [[seed]]
 target = "src/kernel/state.rs"
-ncloc  = 584
+ncloc  = 733
 counter = 2
-k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors (rework 2026-12-30: named canonicalization error); FOUNDATION-MAINPATH-02 adds observation events and RoundPlanned for the controlled main path (measured 482 -> 546); switchover 2026-12-30 adds continuation lineage parent_period_id, ContinuationRecorded/IdentityAssembled events and IdentityObservation (measured 546 -> 584)"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT"
+reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors (rework 2026-12-30: named canonicalization error); FOUNDATION-MAINPATH-02 adds observation events and RoundPlanned for the controlled main path (measured 482 -> 546); switchover 2026-12-30 adds continuation lineage parent_period_id, ContinuationRecorded/IdentityAssembled events and IdentityObservation (measured 546 -> 584); critical-approval-client (2026-12-31) adds ApprovalPending job status/pending state and ApprovalPendingRequested/ApprovalResumed events (measured 584 -> 733 with the current formatted source)"
 
 [[seed]]
 target = "src/kernel/journal.rs"
-ncloc  = 311
+ncloc  = 324
 counter = 2
-k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "SessionJournal adapter over existing SessionEventStream (no second store); rework 2026-12-30 adds canonicalize_event; FOUNDATION-MAINPATH-02 journals model/safety/gate observations and round plans in the same stream (measured 270 -> 296); switchover 2026-12-30 maps continuation resume_from and identity observation rows (measured 296 -> 311)"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT"
+reason = "SessionJournal adapter over existing SessionEventStream (no second store); rework 2026-12-30 adds canonicalize_event; FOUNDATION-MAINPATH-02 journals model/safety/gate observations and round plans in the same stream (measured 270 -> 296); switchover 2026-12-30 maps continuation resume_from and identity observation rows (measured 296 -> 311); critical-approval-client (2026-12-31) maps ApprovalPendingRequested/ApprovalResumed framework rows without handle material (measured 324 after formatting)"
 
 [[seed]]
 target = "src/kernel/engine.rs"
-ncloc  = 204
+ncloc  = 239
 counter = 2
-k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "Kernel commands and deterministic replay/clock/wakeup owner; rework 2026-12-30 canonicalizes every commit; FOUNDATION-MAINPATH-02 adds record_round_plan/route/safety/gate commands (measured 167 -> 185); switchover 2026-12-30 adds record_continuation/record_identity_assembled (measured 185 -> 204)"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT"
+reason = "Kernel commands and deterministic replay/clock/wakeup owner; rework 2026-12-30 canonicalizes every commit; FOUNDATION-MAINPATH-02 adds record_round_plan/route/safety/gate commands (measured 167 -> 185); switchover 2026-12-30 adds record_continuation/record_identity_assembled (measured 185 -> 204); critical-approval-client (2026-12-31) adds record_approval_pending_requested/record_approval_resumed commands (measured 239 after formatting)"
 
 [[seed]]
 target = "src/runtime/mod.rs"
-ncloc  = 351
+ncloc  = 377
 counter = 2
-k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02"
-reason = "FoundationRuntime orchestration: Mind memory, reasoning, Tentacle action, evidence, ledger, report; FOUNDATION-MAINPATH-02 adds optional ControlChain dispatch and RouteObservation on reports (measured 304 -> 320); switchover 2026-12-30 adds continuation/identity observation plumbing and report parity fields (measured 320 -> 351)"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT"
+reason = "FoundationRuntime orchestration: Mind memory, reasoning, Tentacle action, evidence, ledger, report; FOUNDATION-MAINPATH-02 adds optional ControlChain dispatch and RouteObservation on reports (measured 304 -> 320); switchover 2026-12-30 adds continuation/identity observation plumbing and report parity fields (measured 320 -> 351); critical-approval-client (2026-12-31) attaches the approval registry/presentation and named non-controlled pending handling (measured 377 after formatting)"
 
 [[seed]]
 target = "src/runtime/action.rs"
-ncloc  = 52
+ncloc  = 72
 counter = 2
-k_id   = "FOUNDATION-KR-01"
-reason = "ActionPort contract boundary wrapping GrpcTentacleAdapter::execute_tool_with_labels"
+k_id   = "FOUNDATION-KR-01,CRITICAL-APPROVAL-CLIENT"
+reason = "ActionPort contract boundary wrapping GrpcTentacleAdapter::execute_tool_with_labels; critical-approval-client (2026-12-31) switches the port to the named TentacleExecutionError and adds the fail-closed explicit execute_with_approval continuation (measured 72 after formatting)"
+
+[[seed]]
+target = "src/runtime/approval.rs"
+ncloc  = 537
+counter = 2
+k_id   = "CRITICAL-APPROVAL-CLIENT"
+reason = "in-memory critical approval continuation registry (handle only in process memory), single-flight explicit resume using original tool/params/identity/handle with a dedicated one-step journal, public pending presentation and operator-command hint; seeded at birth (measured 413 NCLOC); critical-approval-client rework (2026-12-31) lets operator_command take an explicit executable path with shell quoting (measured 530 -> 537 after default rustfmt)"
 
 [[seed]]
 target = "src/runtime/prompt.rs"
@@ -943,10 +950,10 @@ reason = "ControlChain + RoutePort contract boundary for routing/HITL/audit/gate
 
 [[seed]]
 target = "src/runtime/main_path.rs"
-ncloc  = 276
+ncloc  = 381
 counter = 2
-k_id   = "FOUNDATION-MAINPATH-02"
-reason = "controlled kernel main-path execution: routing observation, safety gate, Tuck gate, Tentacle action, multi-round no-progress stop; switchover 2026-12-30 wires continuation lineage/history and single-source report memory/identity parity (measured 253 -> 276)"
+k_id   = "FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT"
+reason = "controlled kernel main-path execution: routing observation, safety gate, Tuck gate, Tentacle action, multi-round no-progress stop; switchover 2026-12-30 wires continuation lineage/history and single-source report memory/identity parity (measured 253 -> 276); critical-approval-client (2026-12-31) stops on typed ApprovalPending, records public pending evidence and named approval failures (measured 381 after formatting)"
 
 [[seed]]
 target = "src/runtime/period.rs"
@@ -971,10 +978,10 @@ reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly e
 
 [[seed]]
 target = "src/foundation_entry.rs"
-ncloc  = 344
+ncloc  = 669
 counter = 2
-k_id   = "FOUNDATION-MAINPATH-02"
-reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26); switchover 2026-12-30 wires kernel continuation, shared identity prompt and live-agent parity fields (measured 318 -> 337, +19); default-switch-1 (2026-12-30) reads Tentacle caller credential before gate/identity connections (measured 337 -> 339, +2); default-switch-2 (2026-12-30) runs the shared identity/Tentacle probe after side-effect-free parent validation and returns 503 named caller rejection before Tuck/Mind/LLM/audit/tool side effects (measured 339 -> 344)"
+k_id   = "FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT"
+reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26); switchover 2026-12-30 wires kernel continuation, shared identity prompt and live-agent parity fields (measured 318 -> 337, +19); default-switch-1 (2026-12-30) reads Tentacle caller credential before gate/identity connections (measured 337 -> 339, +2); default-switch-2 (2026-12-30) runs the shared identity/Tentacle probe after side-effect-free parent validation and returns 503 named caller rejection before Tuck/Mind/LLM/audit/tool side effects (measured 339 -> 344); critical-approval-client (2026-12-31) adds the process approval registry, 428 pending presentation and explicit request_id-only /v1/approvals/resume (measured 602 with formatted source); critical-approval-client rework (2026-12-31) extracts approval resume response mapping so post-execution journal failure returns 500 while preserving executed/result/journal_error, plus response and operator-command tests (measured 602 -> 669)"
 
 [[fix_window]]
 target = "src/run_cycle/safety_gate.rs"
@@ -984,8 +991,8 @@ reason = "FOUNDATION-MAINPATH-02 adds admit_detailed (named HITL four-value outc
 
 [[split_window]]
 target    = "src/"
-allowance = 2219
-reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; switchover 2026-12-30 adds shared src/identity_prompt.rs (+221) and grows foundation_entry (+19) while moving identity code out of main.rs (-189) and dropping one unused prompt wrapper (-3) = direct src/ total 6455; default-switch-2 (2026-12-30) adds +13 = 6479; default-switch-3c (2026-12-31) adds src/shutdown.rs (+134), governance rewrite (+84), main graceful shutdown (+27), lib shutdown module (+8) and config Tuck pointer (+4) = direct src/ total 6750 measured; default-switch-3c rework (2026-12-31) adds early ShutdownSignal install and active-cycle select in main, B17 real capability/audit-growth probe + env audit source in governance, health gate capability probe, up exit-code propagation + Cellrix group confirmation, and grows shutdown.rs seed to 181 = direct src/ total 7116 measured; allowance raised 1465 -> 1504 -> 1530 -> 1582 -> 1853 -> 2219 (measured, no broad re-base). Handoff leaves budget ownership with lead; revisit by due date."
+allowance = 2635
+reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; switchover 2026-12-30 adds shared src/identity_prompt.rs (+221) and grows foundation_entry (+19) while moving identity code out of main.rs (-189) and dropping one unused prompt wrapper (-3) = direct src/ total 6455; default-switch-2 (2026-12-30) adds +13 = 6479; default-switch-3c (2026-12-31) adds src/shutdown.rs (+134), governance rewrite (+84), main graceful shutdown (+27), lib shutdown module (+8) and config Tuck pointer (+4) = direct src/ total 6750 measured; default-switch-3c rework (2026-12-31) adds early ShutdownSignal install and active-cycle select in main, B17 real capability/audit-growth probe + env audit source in governance, health gate capability probe, up exit-code propagation + Cellrix group confirmation, and grows shutdown.rs seed to 181 = direct src/ total 7116 measured; critical-approval-client (2026-12-31) adds src/runtime/approval.rs (+520) and approval wiring across adapters/tentacle.rs (+250), foundation_entry (+257), runtime/kernel/ledger/pipeline files = direct src/ total 7532 measured; allowance raised 1465 -> 1504 -> 1530 -> 1582 -> 1853 -> 2219 -> 2459 -> 2518 -> 2635 (measured, no broad re-base). Handoff leaves budget ownership with lead; revisit by due date."
 due       = "2027-06-30"
 
 [[fix_window]]
@@ -1000,6 +1007,6 @@ reason = "canonicalization rework (2026-12-30): Redaction::apply_value is shared
 # here until the file can be split into focused modules; revisit by due date.
 [[split_window]]
 target    = "src/bin/up.rs"
-allowance = 536
-reason    = "default-switch-2 (2026-12-30) fail-closed caller-key provisioning, Tentacle --caller-keys + real ListManifests probe, Tuck gate auth preflight and readiness gate: measured 890 NOCL = base 545 + fix cap 218 + bounded 127; default-switch-3a (2026-12-30) adds protected Anaphase-only credential/launcher, removes caller-key env from up before spawning and explicitly strips it from every non-Anaphase child, plus HELIX_CELLRIX_CLI override: measured 890 -> 960 NOCL (+70, bounded allowance raised 127 -> 197 = 960 - 545 - 218); default-switch-3c (2026-12-31) adds signal capture, interruptible TTY menu/cockpit, ordered graceful stack shutdown with named timeouts and caller artifact cleanup, plus Tuck config governance pointer injection: measured 960 -> 1233 NOCL (+273, bounded allowance raised 197 -> 470 = 1233 - 545 - 218); 2026-12-31 rework propagates Anaphase nonzero exit codes and confirms the Cellrix process group is gone after SIGKILL before artifact cleanup: measured 1233 -> 1299 NOCL (+66, allowance raised 470 -> 536 = 1299 - 545 - 218)"
+allowance = 593
+reason = "default-switch-2 (2026-12-30) fail-closed caller-key provisioning, Tentacle --caller-keys + real ListManifests probe, Tuck gate auth preflight and readiness gate; default-switch-3a (2026-12-30) protected credential/launcher; default-switch-3c (2026-12-31) signal capture, interruptible TTY menu/cockpit, ordered graceful shutdown and Tuck config governance pointer; 2026-12-31 rework propagates Anaphase nonzero exit codes and confirms the Cellrix group is gone before cleanup; critical-approval-client (2026-12-31) passes a persistent 0700 --security-state-dir with socket-length fail-closed check, displays/injects the copyable tentacle-operator command, and passes through HELIX_CRITICAL_POLICY; critical-approval-client rework (2026-12-31) resolves and validates the absolute tentacle-operator binary, shell-quotes the copyable command, and adds fail-closed/argument tests; measured 1356 NOCL with the current source, allowance = 1356 - 545 - 218 = 593."
 due       = "2027-06-30"

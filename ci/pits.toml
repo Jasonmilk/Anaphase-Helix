@@ -305,3 +305,8 @@ summary  = "Helix kernel+runtime foundation (db-agent handoff 2026-12-30): the n
 id       = "FOUNDATION-MAINPATH-02"
 recorded = "2026-12-30"
 summary  = "Foundation 2 main-path handoff (db-agent 2026-12-30): wires the accepted kernel/runtime into the explicit foundation mode of the real anaphase HTTP POST /v1/chat entry with FlowModus routing, Mind memory, Tuck gate, safety audit/HITL fail-closed, Tentacle action, multi-round A->B->A stop, and read-only legacy periods. This pit records measured line-budget registration for the new entry/runtime/audit modules and modified kernel/security/safety-gate files, not an unrelated defect; SD-03/SD-05 remain OPEN."
+
+[[pit]]
+id       = "CRITICAL-APPROVAL-CLIENT"
+recorded = "2026-12-31"
+summary  = "Tentacle Critical approval client handoff (db-agent 2026-12-31): adapter named approval classification and in-memory handle continuation, kernel ApprovalPending state/events, /v1/chat 428 pending presentation and explicit /v1/approvals/resume, plus up security-state-dir/operator-hint wiring. This pit records measured line-budget registration for the new approval/runtime modules and modified kernel/entry/ledger/pipeline files, not an unrelated defect; SD-03/SD-05 remain OPEN."
