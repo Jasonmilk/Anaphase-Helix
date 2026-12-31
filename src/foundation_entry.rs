@@ -157,12 +157,19 @@ struct ConfigRoutePort {
     cfg: AnaphaseConfig,
     events_dir: std::path::PathBuf,
     slot: RouteSlot,
+    /// For continuation turns: the conversation root whose persisted preference
+    /// applies. `None` means a new conversation, which adopts the `_new` draft.
+    preference_root: Option<String>,
 }
 
 #[async_trait]
 impl RoutePort for ConfigRoutePort {
     async fn resolve(&self, input: &str, period_id: &str) -> RouteObservation {
-        let pref = match model_preference::adopt_draft(&self.events_dir, period_id) {
+        let pref = match &self.preference_root {
+            Some(root) => model_preference::load(&self.events_dir, Some(root)),
+            None => model_preference::adopt_draft(&self.events_dir, period_id),
+        };
+        let pref = match pref {
             Ok(p) => p,
             Err(e) => return failure_observation("error", "preference_error", format!("model_preference_failed: {e}")),
         };
@@ -251,6 +258,18 @@ fn resolve_parent_period(events_dir: &str, key: &str) -> Result<String, ChatErro
     }
 }
 
+/// Resolve the conversation root a continuation period belongs to. Full
+/// listing guarantees `group_into_conversations` fills `conversation_id`.
+fn conversation_root_for_period(events_dir: &str, period_id: &str) -> Result<String, ChatError> {
+    let rows = crate::session_events::list_periods(Path::new(events_dir), usize::MAX)
+        .map_err(|e| ChatError::Internal(format!("list session periods for preference root: {e}")))?;
+    Ok(rows
+        .iter()
+        .find(|r| r.period_id == period_id)
+        .and_then(|r| r.conversation_id.clone())
+        .unwrap_or_else(|| period_id.to_string()))
+}
+
 async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: BTreeMap<String, String>) -> Result<TaskReport, ChatError> {
     let acfg = &cfg.anaphase;
     let events_dir = required(&acfg.session_events_path, "session_events_path")?;
@@ -263,8 +282,10 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
         TentacleCallerCredential::from_env().map_err(|e| ChatError::Unavailable(format!("tentacle_unavailable: {e}")))?;
 
     let mut continuation: Option<Continuation> = None;
+    let mut preference_root: Option<String> = None;
     if let Some(key) = parent_job.map(str::trim).filter(|s| !s.is_empty()) {
         let period_id = resolve_parent_period(events_dir, key)?;
+        preference_root = Some(conversation_root_for_period(events_dir, &period_id)?);
         let info = match inspect_period(Path::new(events_dir), &period_id) {
             Ok(info) => info,
             Err(e) => {
@@ -322,7 +343,12 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
         .ok_or_else(|| ChatError::Unavailable("security gate URL is not configured".into()))?;
     let gate = HttpSecurityGate::with_token(&gate_u, DEFAULT_GATE_TIMEOUT, std::env::var(GATE_TOKEN_ENV).ok());
     let control = ControlChain {
-        route: Some(Arc::new(ConfigRoutePort { cfg: acfg.clone(), events_dir: events_dir.into(), slot })),
+        route: Some(Arc::new(ConfigRoutePort {
+            cfg: acfg.clone(),
+            events_dir: events_dir.into(),
+            slot,
+            preference_root,
+        })),
         hitl: crate::hitl::HITLApprover::default(),
         safety: Arc::new(HttpSafetyAudit::from_env()),
         gate: Some(Arc::new(gate)),
@@ -423,6 +449,194 @@ fn pending_response_payload(approval: &ApprovalPresentation) -> Value {
     });
     attach_approval_fields(&mut payload, approval);
     payload
+}
+
+const PREF_KEYS: [&str; 5] = ["mode", "conversation_id", "supplier_id", "model_id", "group_id"];
+
+fn pref_error(status: StatusCode, code: &str, detail: impl Into<String>) -> (StatusCode, Value) {
+    (status, json!({"ok": false, "error": code, "detail": detail.into()}))
+}
+
+fn pref_clean_string(value: &Value, key: &str) -> Result<Option<String>, String> {
+    let raw = value.as_str().ok_or_else(|| format!("{key} must be a string"))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 256 {
+        return Err(format!("{key} is too long (max 256 bytes)"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(format!("{key} must not contain control characters"));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn pref_validate_root(events_dir: &str, root: &str) -> Result<(), (StatusCode, Value)> {
+    let rows = crate::session_events::list_periods(Path::new(events_dir), usize::MAX)
+        .map_err(|e| pref_error(StatusCode::SERVICE_UNAVAILABLE, "model_preference_unavailable", format!("list session periods: {e}")))?;
+    let exists = crate::session_events::group_into_conversations(rows)
+        .iter()
+        .any(|g| g.root.as_deref() == Some(root));
+    if !exists {
+        return Err(pref_error(StatusCode::NOT_FOUND, "unknown_conversation", format!("conversation_id {root:?} does not exist")));
+    }
+    Ok(())
+}
+
+fn pref_events_dir(cfg: &Config) -> Result<&str, (StatusCode, Value)> {
+    cfg.anaphase
+        .session_events_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| pref_error(StatusCode::SERVICE_UNAVAILABLE, "model_preference_unavailable", "session_events_path is not configured"))
+}
+
+/// `GET /v1/model-preference?conversation_id=<root>` — read the real persisted
+/// preference for an existing conversation root, or the `_new` draft when
+/// `conversation_id` is empty/absent.
+pub fn http_model_preference_get(cfg: &Config, conversation_id: Option<&str>) -> (StatusCode, Value) {
+    let dir = match pref_events_dir(cfg) {
+        Ok(d) => d,
+        Err(e) => return e,
+    };
+    let root = match conversation_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            if raw.len() > 256 || raw.chars().any(char::is_control) {
+                return pref_error(StatusCode::BAD_REQUEST, "invalid_conversation_id", "conversation_id must be <=256 bytes and have no control characters");
+            }
+            if let Err(e) = pref_validate_root(dir, raw) {
+                return e;
+            }
+            Some(raw.to_string())
+        }
+        None => None,
+    };
+    match model_preference::load(Path::new(dir), root.as_deref()) {
+        Ok(pref) => (
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "conversation_id": root.unwrap_or_default(),
+                "preference": pref,
+            }),
+        ),
+        Err(e) => pref_error(StatusCode::INTERNAL_SERVER_ERROR, "model_preference_invalid", e),
+    }
+}
+
+/// `POST /v1/model-preference` — minimal HTTP carrier equivalent to the stdio
+/// `set_model_preference` action. Writes the same preference file; the next
+/// turn resolves through the existing routing path.
+pub fn http_model_preference_set(cfg: &Config, body: Value) -> (StatusCode, Value) {
+    let dir = match pref_events_dir(cfg) {
+        Ok(d) => d,
+        Err(e) => return e,
+    };
+    let obj = match body.as_object() {
+        Some(o) => o,
+        None => return pref_error(StatusCode::BAD_REQUEST, "bad_request", "model preference expects a JSON object"),
+    };
+    for key in obj.keys() {
+        if !PREF_KEYS.contains(&key.as_str()) {
+            return pref_error(StatusCode::BAD_REQUEST, "bad_request", format!("unknown field `{key}`"));
+        }
+    }
+    let mode = match obj.get("mode") {
+        Some(v) => match pref_clean_string(v, "mode") {
+            Ok(Some(m)) => m,
+            Ok(None) => return pref_error(StatusCode::BAD_REQUEST, "invalid_mode", "mode is required"),
+            Err(e) => return pref_error(StatusCode::BAD_REQUEST, "invalid_mode", e),
+        },
+        None => return pref_error(StatusCode::BAD_REQUEST, "invalid_mode", "mode is required"),
+    };
+    let field = |key: &str| -> Result<Option<String>, (StatusCode, Value)> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => pref_clean_string(v, key).map_err(|e| pref_error(StatusCode::BAD_REQUEST, "bad_request", e)),
+        }
+    };
+    let root_raw = match field("conversation_id") {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let supplier_id = match field("supplier_id") {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let model_id = match field("model_id") {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let group_id = match field("group_id") {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let root = match root_raw {
+        Some(raw) => {
+            if let Err(e) = pref_validate_root(dir, &raw) {
+                return e;
+            }
+            Some(raw)
+        }
+        None => None,
+    };
+    let pref = match mode.as_str() {
+        "default" | "auto" => {
+            if supplier_id.is_some() || model_id.is_some() || group_id.is_some() {
+                return pref_error(StatusCode::BAD_REQUEST, "invalid_parameters", format!("mode `{mode}` must not include supplier_id, model_id or group_id"));
+            }
+            if mode == "auto" { Some(model_preference::ModelPreference::Auto) } else { None }
+        }
+        "manual" => {
+            if supplier_id.is_none() || model_id.is_none() || group_id.is_some() {
+                return pref_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_parameters",
+                    "manual mode requires supplier_id and model_id (and no group_id)",
+                );
+            }
+            Some(model_preference::ModelPreference::Manual {
+                supplier_id: supplier_id.unwrap_or_default(),
+                model_id: model_id.unwrap_or_default(),
+            })
+        }
+        "group" => {
+            if group_id.is_none() || supplier_id.is_some() || model_id.is_some() {
+                return pref_error(StatusCode::BAD_REQUEST, "invalid_parameters", "group mode requires group_id (and no supplier_id/model_id)");
+            }
+            Some(model_preference::ModelPreference::Group { group_id: group_id.unwrap_or_default() })
+        }
+        other => {
+            return pref_error(StatusCode::BAD_REQUEST, "invalid_mode", format!("unknown mode `{other}` (expected default|auto|group|manual)"));
+        }
+    };
+    let saved = match pref {
+        None => {
+            if let Err(e) = model_preference::clear(Path::new(dir), root.as_deref()) {
+                return pref_error(StatusCode::INTERNAL_SERVER_ERROR, "model_preference_write_failed", e);
+            }
+            None
+        }
+        Some(p) => match model_preference::save(Path::new(dir), root.as_deref(), p, &model_preference::now_rfc3339()) {
+            Ok(rec) => Some(rec),
+            Err(e) => return pref_error(StatusCode::INTERNAL_SERVER_ERROR, "model_preference_write_failed", e),
+        },
+    };
+    let message = match &saved {
+        None => "模型偏好已设为默认（已清除偏好）".to_string(),
+        Some(rec) => format!("模型偏好已保存：{}", rec.summary()),
+    };
+    (
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "conversation_id": root.unwrap_or_default(),
+            "preference": saved,
+            "message": message,
+        }),
+    )
 }
 
 pub async fn http_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: Option<Value>, headers: &HeaderMap) -> Response {

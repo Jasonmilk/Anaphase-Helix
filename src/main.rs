@@ -571,6 +571,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let st = bind_state.clone();
                 move || async move { Json(anaphase::bind::status(&st)) }
             }))
+            .route("/v1/model-preference", get({
+                let cfg = config.clone();
+                move |axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>| {
+                    let cfg = cfg.clone();
+                    async move {
+                        let cid = params.get("conversation_id").map(String::as_str);
+                        let (status, body) = anaphase::foundation_entry::http_model_preference_get(&cfg, cid);
+                        (status, Json(body))
+                    }
+                }
+            }).post({
+                let cfg = config.clone();
+                move |Json(body): Json<serde_json::Value>| {
+                    let cfg = cfg.clone();
+                    async move {
+                        let (status, body) = anaphase::foundation_entry::http_model_preference_set(&cfg, body);
+                        (status, Json(body))
+                    }
+                }
+            }))
             .route("/v1/approvals/resume", post({
                 let cfg = config.clone();
                 move |Json(body): Json<serde_json::Value>| async move {

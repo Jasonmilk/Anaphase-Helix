@@ -377,10 +377,19 @@ where
 
 fn llm_handler() -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
     |req| {
-        let content = if req.body.contains("Tool evidence:") {
+        // Foundation prompts carry "Tool evidence:"; legacy prompts carry the
+        // executed tool results as "Tool results:" / "[tool results so far ...]".
+        let has_tool_result = req.body.contains("Tool evidence:")
+            || req.body.contains("Tool results:")
+            || req.body.contains("tool results so far");
+        let content = if has_tool_result {
             "The answer is 14.".to_string()
         } else {
-            r#"{"calls":[{"tool":"numbers","args":{},"expect":"ok"}]}"#.to_string()
+            // Legacy criteria for Expect::Ok expects a flat {"ok":true,...}
+            // envelope, while the real `numbers` tool returns {"series":[...]}.
+            // Declare the tool's native `numbers` expectation so both the
+            // default legacy and Foundation paths can reach a Met verdict.
+            r#"{"calls":[{"tool":"numbers","args":{},"expect":"numbers"}]}"#.to_string()
         };
         (200, json!({ "choices": [{ "message": { "content": content } }] }).to_string())
     }
@@ -418,6 +427,110 @@ fn flowmodus_handler(llm_url: String) -> impl Fn(&HttpReq) -> (u16, String) + Se
         } else {
             (404, json!({"error":"not found"}).to_string())
         }
+    }
+}
+
+/// FlowModus double for the opt-in WebUI E2E: exposes a text model + group
+/// and answers `/api/route` according to the requested preference mode, while
+/// recording every route request so the test can prove real mode application.
+/// LLM double for the real WebUI E2E: decides from the *current* last user
+/// turn (not whole history, which contains earlier 7+7 prompts) so the
+/// Critical turn on an existing conversation still routes to approval_probe.
+fn routing_llm_handler() -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
+    |req| {
+        let content = if req.body.contains("Tool evidence:") {
+            "The answer is 14.".to_string()
+        } else {
+            let body: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let last_user = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("user")))
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            // Prompts start with `Task:\n{current input}` followed by history; only the
+            // current task section may decide the plan on an existing conversation.
+            let task = last_user.strip_prefix("Task:\n").unwrap_or(last_user).split("\n\n").next().unwrap_or("");
+            if task.contains("critical approval") {
+                let markers = ["ALPHA", "BETA", "GAMMA", "DELTA", "EPSILON", "ZETA"];
+                let note = markers.iter().find(|m| task.contains(**m)).map(|m| m.to_ascii_lowercase()).unwrap_or_else(|| "alpha".to_string());
+                format!(r#"{{"calls":[{{"tool":"approval_probe","args":{{"note":"{note}"}},"expect":"ok"}}]}}"#)
+            } else if task.contains("7 + 7") {
+                r#"{"calls":[{"tool":"numbers","args":{},"expect":"ok"}]}"#.to_string()
+            } else {
+                "The answer is 14.".to_string()
+            }
+        };
+        (200, json!({ "choices": [{ "message": { "content": content } }] }).to_string())
+    }
+}
+
+fn routing_flowmodus_handler(
+    llm_url: String,
+    routes: Arc<Mutex<Vec<Value>>>,
+) -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
+    move |req| {
+        if req.method == "GET" && req.path == "/api/contract" {
+            return (
+                200,
+                json!({
+                    "contract_version": 1,
+                    "registry_digest": "sha256:test-contract",
+                    "routing_groups": [{
+                        "id": "fast",
+                        "display_name": "快速组",
+                        "description": "mock routing group"
+                    }],
+                    "models": [{
+                        "supplier_id": "local",
+                        "model_id": "mock-model",
+                        "display_name": "Mock One",
+                        "supplier_base_url": llm_url,
+                        "verified": true,
+                        "tier": "fast",
+                        "capability_tags": ["modality:text"],
+                        "capabilities": {
+                            "context_window": 4096,
+                            "max_output_tokens": 512,
+                            "modalities": ["text"]
+                        }
+                    }]
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "POST" && req.path == "/api/route" {
+            let body: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            routes.lock().unwrap().push(body.clone());
+            let mode = body.get("mode").and_then(Value::as_str).unwrap_or("manual");
+            let (policy, model_id, group) = match mode {
+                "auto" => ("auto_text_pipeline", "mock-model".to_string(), Value::Null),
+                "group" => (
+                    "group_priority_weight",
+                    "mock-model".to_string(),
+                    json!({"id": body.get("group_id").and_then(Value::as_str).unwrap_or("fast"), "display_name": "快速组"}),
+                ),
+                _ => (
+                    "manual_exact",
+                    body.pointer("/manual/model_id").and_then(Value::as_str).unwrap_or("mock-model").to_string(),
+                    Value::Null,
+                ),
+            };
+            let mut out = json!({
+                "contract_digest": "sha256:test-contract",
+                "supplier_id": "local",
+                "model_id": model_id,
+                "endpoint_url": llm_url,
+                "policy": policy,
+                "reason": format!("mock FlowModus route mode={mode}")
+            });
+            if !group.is_null() {
+                out["group"] = group;
+            }
+            return (200, out.to_string());
+        }
+        (404, json!({"error":"not found"}).to_string())
     }
 }
 
@@ -614,6 +727,7 @@ fn apply_up_env(
 ) {
     cmd.current_dir(env!("CARGO_MANIFEST_DIR"))
         .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("HELIX_LIVE_AGENT")
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY")
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
         .env_remove("ANAPHASE_SECURITY_GATE_URL")
@@ -627,7 +741,6 @@ fn apply_up_env(
         .env_remove("ANAPHASE_TENTACLE_OPERATOR_COMMAND")
         .env_remove("ANAPHASE_TENTACLE_SECURITY_STATE_DIR")
         .env("ANAPHASE_CONFIG", config)
-        .env("ANAPHASE_RUNTIME", "foundation")
         .env("ANAPHASE_SAFETY_AUDIT_URL", audit_url)
         .env("ANAPHASE_SECURITY_GATE_TOKEN", gate_token)
         .env("HELIX_UP_STATE_DIR", state_dir)
@@ -780,6 +893,16 @@ fn read_json_lines(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect()
 }
 
+fn read_session_events(events_dir: &Path) -> Vec<Value> {
+    let mut files = Vec::new();
+    collect_files(events_dir, &mut files);
+    files
+        .into_iter()
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+        .flat_map(|p| read_json_lines(&p))
+        .collect()
+}
+
 // ---------- Scenarios ----------
 
 async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
@@ -840,6 +963,8 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
     assert!(logs.contains("numbers"), "real tool catalog must name numbers; logs:\n{logs}");
     assert!(logs.contains("Tuck gate 就绪且认证通过"), "logs:\n{logs}");
     assert!(logs.contains("启动前检查通过"), "logs:\n{logs}");
+    assert!(logs.contains("WebUI 传输: legacy 默认"), "default up must stay legacy WebUI; logs:\n{logs}");
+    assert!(!logs.contains("opt-in ANAPHASE_RUNTIME=foundation"), "default up must not enable Foundation WebUI; logs:\n{logs}");
 
     // Protected state dir + server-side hash table only.
     #[cfg(unix)]
@@ -919,6 +1044,8 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
     // Real /v1/chat through real Anaphase + real Tentacle + real Tuck.
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let base = format!("http://127.0.0.1:{anaphase_port}");
+    let info: Value = client.get(format!("{base}/v1/runtime/info")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(info["runtime"], "legacy", "default up must run legacy runtime: {info}");
     let resp = client.post(format!("{base}/v1/chat")).json(&json!({"message": "What is 7 + 7?"})).send().await.unwrap();
     let status = resp.status().as_u16();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -930,14 +1057,27 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
         !degraded.iter().any(|v| v.as_str().unwrap_or("").contains("tentacle_tools_unavailable")),
         "real tool catalog must not degrade: {degraded:?}"
     );
-    let journal_path = PathBuf::from(body["journal_path"].as_str().unwrap());
-    let journal = read_json_lines(&journal_path);
-    let gate_row = journal
-        .iter()
-        .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("security_gate_checked")))
-        .expect("security_gate_checked journal row");
-    assert_eq!(gate_row["data"]["kernel"]["event"]["verdict"], "pass", "gate row={gate_row}");
-    assert_eq!(gate_row["data"]["kernel"]["event"]["permits"], true);
+    // Default up is legacy: its HTTP report has no Foundation journal_path.
+    // Prove the real governed tool round via session events + Tuck audit (below).
+    // A Foundation response (journal_path present) must also carry the gate row.
+    if let Some(journal_path) = body["journal_path"].as_str() {
+        let journal = read_json_lines(Path::new(journal_path));
+        let gate_row = journal
+            .iter()
+            .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("security_gate_checked")))
+            .expect("security_gate_checked journal row");
+        assert_eq!(gate_row["data"]["kernel"]["event"]["verdict"], "pass", "gate row={gate_row}");
+        assert_eq!(gate_row["data"]["kernel"]["event"]["permits"], true);
+    } else {
+        let events = read_session_events(&events_dir);
+        let tool_result = events
+            .iter()
+            .find(|r| r["type"] == "tool/result" && r.pointer("/data/tool") == Some(&json!("numbers")))
+            .unwrap_or_else(|| panic!("legacy session events missing numbers tool/result: {events:?}"));
+        assert_eq!(tool_result["data"]["ok"], true, "tool_result={tool_result}");
+        let verdict = events.iter().find(|r| r["type"] == "verdict/status").expect("legacy verdict/status event");
+        assert_eq!(verdict["data"]["status"], "Met", "verdict={verdict}");
+    }
 
     // Real ListManifests catalog reached the model identity prompt.
     let llm_seen = llm_requests.lock().unwrap().clone();
@@ -949,9 +1089,13 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
     );
 
     // Real Tuck audit includes an authenticated gate pass for the executed tool.
+    // Foundation additionally posts the safety audit; legacy's audited path is
+    // the Tuck gateway chain asserted here.
     let audit_text = std::fs::read_to_string(dir.join("tuck-gateway-audit.chain")).unwrap_or_default();
     assert!(audit_text.contains(r#""decision":"pass""#), "Tuck audit missing pass: {audit_text}");
-    assert!(!audit_requests.lock().unwrap().is_empty(), "safety audit should be called on success");
+    if body["journal_path"].is_string() {
+        assert!(!audit_requests.lock().unwrap().is_empty(), "safety audit should be called on success");
+    }
 
     // No secret in logs/events/state/config/table/launcher; the only plaintext
     // copy is the designated 0600 protected credential file (asserted above).
@@ -1645,28 +1789,33 @@ async fn run_real_mind_env_and_memory_scenario(key_via_file: bool) {
     assert_eq!(status, 200, "body={body}\nlogs:\n{}", up.logs());
     assert_eq!(body["success"], true, "body={body}");
     assert_eq!(body["reply"], "The answer is 14.", "body={body}");
-    let memory_ids = body["memory_node_ids"].as_array().cloned().unwrap_or_default();
-    assert!(
-        memory_ids.iter().any(|v| v.as_str() == Some(node_id.as_str())),
-        "Anaphase response memory_node_ids must include real Mind node {node_id}: {memory_ids:?}"
-    );
-    let memory_summary: Value = serde_json::from_str(body["memory"].as_str().unwrap_or("{}")).unwrap_or(Value::Null);
-    assert!(memory_summary["nodes"].as_u64().unwrap_or(0) >= 1, "memory summary must show non-empty nodes: {memory_summary}");
-    let journal_path = PathBuf::from(body["journal_path"].as_str().unwrap());
-    let journal = read_json_lines(&journal_path);
-    let observed = journal
+    // Default up is legacy: memory injection is recorded in the session event
+    // stream (context/inject), not the Foundation response/journal.
+    let events = read_session_events(&events_dir);
+    let inject = events.iter().find(|r| r["type"] == "context/inject").expect("context/inject session event");
+    let injected_nodes = inject
+        .pointer("/data/choice/memory_retrieval/nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let memory_ids: Vec<String> = injected_nodes
         .iter()
-        .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("memory_observed")))
-        .expect("memory_observed journal row");
-    let observed_ids = observed["data"]["kernel"]["event"]["observation"]["node_ids"].as_array().cloned().unwrap_or_default();
+        .filter_map(|n| n.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
     assert!(
-        observed_ids.iter().any(|v| v.as_str() == Some(node_id.as_str())),
-        "journal memory_observed must include real Mind node {node_id}: {observed_ids:?}"
+        memory_ids.iter().any(|v| v == &node_id),
+        "legacy context/inject must include real Mind node {node_id}: {memory_ids:?}"
+    );
+    assert!(
+        inject.pointer("/data/choice/memory_retrieval/nodes_returned").and_then(Value::as_u64).unwrap_or(0) >= 1,
+        "legacy context/inject must show non-empty nodes: {inject}"
     );
     let llm_seen = llm_requests.lock().unwrap().clone();
     assert!(
-        llm_seen.iter().any(|r| r.body.contains(&marker) && r.body.contains(&node_id)),
-        "model prompt must contain real Mind node id/content; requests={:?}",
+        llm_seen
+            .iter()
+            .any(|r| r.body.contains(&marker) && r.body.contains("real Helix-Mind non-empty memory marker for default-switch-3a")),
+        "model prompt must contain real Mind memory content; requests={:?}",
         llm_seen.iter().map(|r| r.body.chars().take(500).collect::<String>()).collect::<Vec<_>>()
     );
 
@@ -1686,11 +1835,10 @@ async fn run_real_mind_env_and_memory_scenario(key_via_file: bool) {
         .any(|(pid, _, cmd)| live_descendants.contains(&pid) && cmd.contains("target/debug/anaphase") && cmd.contains("--mode stdio"));
     assert!(stdio_anaphase, "Cellrix WebUI did not leave an Anaphase --mode stdio child alive");
     println!(
-        "real-mind-nonempty evidence: key_source={} node_id={} memory_node_ids={:?} journal_observed_node_ids={:?} child_env_captures=tuck,mind,flowmodus,cellrix:key_unset,file_unset cellrix_web_state=connected",
+        "real-mind-nonempty evidence: key_source={} node_id={} legacy_context_inject_node_ids={:?} child_env_captures=tuck,mind,flowmodus,cellrix:key_unset,file_unset cellrix_web_state=connected",
         if key_via_file { "file" } else { "direct" },
         node_id,
-        memory_ids,
-        observed_ids
+        memory_ids
     );
 
     let allowed_plaintext: Vec<&Path> =
@@ -2033,7 +2181,7 @@ async fn up_3c_sigterm_noninteractive_hold_governed_clean_shutdown() {
 async fn up_3c_sigterm_inflight_sse_drains_journal_and_cleans_after_drain() {
     let (llm_url, mut arrived, release) = spawn_slow_llm().await;
     let fix = prepare_real_up("3c-inflight", &llm_url).await;
-    let mut up = fix.spawn(&[("ANAPHASE_SHUTDOWN_GRACE_SECS", "10")]);
+    let mut up = fix.spawn(&[("ANAPHASE_RUNTIME", "foundation"), ("ANAPHASE_SHUTDOWN_GRACE_SECS", "10")]);
     let logs = up.wait_ready(Duration::from_secs(90));
     assert!(logs.contains("WebUI 就绪"), "real Cellrix WebUI should be up; logs:\n{logs}");
     assert_governed_health(fix.anaphase_port).await;
@@ -2567,6 +2715,43 @@ process.stdout.write(JSON.stringify({ applied: note }));
     plugins
 }
 
+/// Sandbox-dialect critical plugin for the `up` opt-in E2E: no Node host
+/// capabilities, so it runs through Tentacle's unified JS sandbox without
+/// `--trust-layer`, while still classified Critical (approval gate applies).
+fn write_critical_sandbox_probe_plugin(dir: &Path, fixtures_dir: &Path) -> PathBuf {
+    let plugins = dir.join("approval-plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    for file in ["numbers.js", "numbers.manifest.json"] {
+        let src = fixtures_dir.join(file);
+        let dst = plugins.join(file);
+        std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("copy {}: {e}", src.display()));
+    }
+    let script = r#"JSON.stringify({ applied: globalThis.__tentacle_params__.note })"#;
+    std::fs::write(plugins.join("approval_probe.js"), script).unwrap();
+    let manifest = json!({
+        "name": "approval_probe",
+        "version": "1.0.0",
+        "description": "E2E critical approval probe in the unified JS sandbox",
+        "author": "CommonIntents",
+        "executable": "approval_probe.js",
+        "integrity": {
+            "algorithm": "sha256",
+            "hash": sha256_hex(script.as_bytes()),
+        },
+        "parameters_schema": {
+            "type": "object",
+            "properties": {
+                "note": { "type": "string", "description": "Note to echo" }
+            },
+            "required": ["note"]
+        },
+        "security_level": "critical",
+        "tags": ["fixture"]
+    });
+    std::fs::write(plugins.join("approval_probe.manifest.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    plugins
+}
+
 struct RealOperatorPty {
     child: Child,
     stdin: std::process::ChildStdin,
@@ -3046,5 +3231,207 @@ async fn critical_approval_client_real_pty_end_to_end() {
     let _ = tentacle2.wait();
     let _ = tuck.kill();
     let _ = tuck.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: real up + Tuck + Tentacle + Anaphase Foundation + live-agent + cellrix serve + Chrome + PTY operator"]
+async fn up_foundation_opt_in_webui_real_stack_and_chrome_approval_e2e() {
+    let dir = temp_dir("up-foundation-webui-e2e");
+    let state_dir = dir.join("state");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let tentacle_bin = real_binary("TENTACLE_BIN", "helix-tentacle/target/debug/tentacle");
+    let tuck_bin = real_binary("TUCK_BIN", "Tuck/target/debug/tuck");
+    let cellrix_cli = workspace.join("Cellrix/target/debug/cellrix-cli");
+    let live_agent = workspace.join("Cellrix/target/debug/live-agent");
+    let source_fixtures = workspace.join("helix-tentacle/fixtures");
+    assert!(tentacle_bin.exists(), "missing real tentacle: {}", tentacle_bin.display());
+    assert!(tuck_bin.exists(), "missing real tuck: {}", tuck_bin.display());
+    assert!(cellrix_cli.exists(), "missing cellrix-cli {}; run: cd Cellrix && cargo build -p cellrix-cli -p live-agent", cellrix_cli.display());
+    assert!(live_agent.exists(), "missing live-agent {}; run: cd Cellrix && cargo build -p live-agent", live_agent.display());
+    let chrome_bin = std::env::var("CHROME_BIN").unwrap_or_else(|_| "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_string());
+    assert!(Path::new(&chrome_bin).exists(), "missing Chrome: {chrome_bin}");
+    let probe_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/up_approval_ui_probe.js");
+    assert!(probe_script.exists(), "missing probe script: {}", probe_script.display());
+
+    let plugins_dir = write_critical_sandbox_probe_plugin(&dir, &source_fixtures);
+
+    let gate_secret = format!("synthetic-{}", uuid::Uuid::new_v4());
+    let gate_token = format!("anaphase-e2e.{gate_secret}");
+    let tentacle_port = free_port();
+    let tuck_port = free_port();
+    let anaphase_port = free_port();
+    let web_port = free_port();
+    let (mind_url, _mind_queries) = spawn_mock_mind().await;
+    let (llm_url, llm_requests) = spawn_http(routing_llm_handler()).await;
+    let route_requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let (flowmodus_url, _fm_requests) = spawn_http(routing_flowmodus_handler(llm_url.clone(), route_requests.clone())).await;
+    let (audit_url, _audit_requests) = spawn_http(audit_handler()).await;
+
+    let config = write_config(
+        &dir,
+        anaphase_port,
+        &events_dir,
+        &mind_url,
+        &format!("http://127.0.0.1:{tentacle_port}"),
+        &llm_url,
+        &flowmodus_url,
+        &format!("http://127.0.0.1:{tuck_port}"),
+    );
+    let tuck_config = write_tuck_config_for_approval(&dir, tuck_port, &gate_secret);
+    let web_port_s = web_port.to_string();
+    let mut up = spawn_up(
+        &dir,
+        &state_dir,
+        &config,
+        &tentacle_bin,
+        &plugins_dir,
+        &tuck_bin,
+        &tuck_config,
+        &audit_url,
+        &gate_token,
+        None,
+        &[("ANAPHASE_RUNTIME", "foundation"), ("WEB_PORT", web_port_s.as_str())],
+    );
+    let logs = up.wait_ready(Duration::from_secs(120));
+    assert!(logs.contains("WebUI 传输（opt-in ANAPHASE_RUNTIME=foundation）: live-agent "), "opt-in transport line missing:\n{logs}");
+    assert!(logs.contains(&format!("opt-in: live-agent → http://127.0.0.1:{anaphase_port}")), "WebUI ready line missing live-agent transport:\n{logs}");
+    assert!(logs.contains("WebUI 就绪"), "WebUI not ready:\n{logs}");
+    assert!(logs.contains("真实工具目录") && logs.contains("approval_probe"), "real approval tool catalog missing:\n{logs}");
+    assert!(logs.contains("Critical 审批终端（本机 TTY）"), "operator hint line missing:\n{logs}");
+    assert!(!logs.contains("WebUI 传输: legacy 默认"), "opt-in must not report legacy WebUI:\n{logs}");
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let info: Value = client
+        .get(format!("http://127.0.0.1:{anaphase_port}/v1/runtime/info"))
+        .send()
+        .await
+        .expect("runtime info")
+        .json()
+        .await
+        .expect("runtime info json");
+    assert_eq!(info["runtime"], "foundation", "opt-in main Anaphase must run foundation: {info}");
+
+    let web_url = format!("http://127.0.0.1:{web_port}");
+    // First /api/state triggers cellrix-cli's lazy stdio connection to live-agent.
+    let state_resp = client.get(format!("{web_url}/api/state")).send().await.expect("WebUI /api/state");
+    assert_eq!(state_resp.status().as_u16(), 200, "WebUI /api/state failed");
+
+    // Real process chain: WebUI server -> live-agent --mode stdio <Anaphase HTTP>.
+    let mut cmds: Vec<String> = Vec::new();
+    let mut live_cmd_found: Option<String> = None;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && live_cmd_found.is_none() {
+        let table = parse_ppid_table();
+        let desc = descendants_of(up.child.id());
+        cmds = table
+            .iter()
+            .filter(|(pid, _, _)| desc.contains(pid))
+            .map(|(_, _, cmd)| cmd.clone())
+            .collect();
+        live_cmd_found = cmds
+            .iter()
+            .find(|c| c.contains("target/debug/live-agent") && c.contains(&format!("--mode stdio http://127.0.0.1:{anaphase_port}")))
+            .cloned();
+        if live_cmd_found.is_none() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let live_cmd = live_cmd_found.unwrap_or_else(|| panic!("no real live-agent child with Anaphase endpoint; descendants={cmds:?}"));
+    assert!(live_cmd.contains(live_agent.to_string_lossy().as_ref()), "live-agent path not absolute: {live_cmd}");
+    assert!(
+        cmds.iter().any(|c| c.contains("target/debug/cellrix-cli") && c.contains("serve")),
+        "no real cellrix-cli serve child; descendants={cmds:?}"
+    );
+    assert!(
+        !cmds.iter().any(|c| c.contains("target/debug/anaphase") && c.contains("--mode stdio")),
+        "Foundation opt-in WebUI must not spawn legacy Anaphase stdio; descendants={cmds:?}"
+    );
+
+    let out = Command::new("node")
+        .arg(&probe_script)
+        .env("WEB_URL", &web_url)
+        .env("CHROME_BIN", &chrome_bin)
+        .output()
+        .expect("run node Chrome probe");
+    let probe_stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let probe_stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    std::fs::write(dir.join("up_ui_probe.json"), &probe_stdout).unwrap();
+    std::fs::write(dir.join("up_ui_probe.stderr"), &probe_stderr).unwrap();
+    assert!(
+        out.status.success(),
+        "Chrome probe failed: status={:?}\nstdout:\n{probe_stdout}\nstderr:\n{probe_stderr}\nup logs:\n{}",
+        out.status,
+        up.logs()
+    );
+    let evidence: Value = serde_json::from_str(&probe_stdout).unwrap_or_else(|e| panic!("probe output not JSON: {e}\n{probe_stdout}"));
+    assert_eq!(evidence["ok"], true, "{evidence}");
+    let root_a = evidence["root_a"].as_str().expect("root_a").to_string();
+    let root_b = evidence["root_b"].as_str().expect("root_b").to_string();
+    let first_period = evidence["first_period"].as_str().expect("first_period").to_string();
+    let resumed_anchor = evidence["resumed_anchor"].as_str().expect("resumed_anchor").to_string();
+    let followup_anchor = evidence["followup_anchor"].as_str().expect("followup_anchor").to_string();
+    assert_ne!(root_a, root_b, "new chat must create a distinct root");
+    assert_ne!(resumed_anchor, first_period, "resume must advance the period anchor");
+    assert_ne!(followup_anchor, resumed_anchor, "follow-up must advance the period anchor");
+    assert_eq!(evidence["final_model_preference"]["mode"], "manual", "{evidence}");
+    assert_eq!(evidence["final_active_model"]["policy"], "manual_exact", "{evidence}");
+    let mut event_blob = String::new();
+    for entry in std::fs::read_dir(&events_dir).unwrap() {
+        event_blob.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap_or_default());
+        event_blob.push('\n');
+    }
+    assert!(event_blob.contains("approval_resumed"), "resumed period did not record approval_resumed");
+    assert!(event_blob.contains("applied") && event_blob.contains("alpha"), "real critical tool result missing echoed alpha");
+
+    // Action-face evidence: all four real actions exercised; no dead actions.
+    let before = evidence["actions_before_reload"].as_array().expect("actions_before_reload");
+    let after = evidence["actions_after_reload"].as_array().expect("actions_after_reload");
+    let count = |arr: &[Value], name: &str| arr.iter().filter(|v| v.as_str() == Some(name)).count();
+    assert_eq!(count(before, "set_model_preference"), 5, "before={before:?}");
+    assert_eq!(count(before, "send_message"), 3, "before={before:?}");
+    assert_eq!(count(before, "resume_session"), 2, "before={before:?}");
+    assert_eq!(count(before, "resume_approval"), 1, "before={before:?}");
+    assert_eq!(count(after, "send_message"), 1, "after={after:?}");
+    assert_eq!(count(after, "resume_approval"), 0, "no auto resume after reload: {after:?}");
+
+    // Real FlowModus route evidence: every route request used the saved manual preference.
+    let routes = route_requests.lock().unwrap().clone();
+    assert!(routes.len() >= 3, "expected route calls for first/critical/follow-up turns, got {routes:?}");
+    for r in &routes {
+        assert_eq!(r["mode"], "manual", "route must honor root manual preference: {r}");
+        assert_eq!(r["manual"]["supplier_id"], "local", "{r}");
+        assert_eq!(r["manual"]["model_id"], "mock-model", "{r}");
+    }
+    assert!(!llm_requests.lock().unwrap().iter().any(|r| r.body.contains("apv_") || r.body.contains("x-tentacle-approval-handle")));
+
+    // Tuck audit and real runtime tree carry no approval handle.
+    let tuck_audit = dir.join("tuck-approval-chain");
+    let audit_text = std::fs::read_to_string(&tuck_audit).unwrap_or_default();
+    assert!(audit_text.contains(r#""decision":"pass""#), "Tuck audit missing pass for approval_probe: {audit_text}");
+    let leaks = find_needle_in_tree(&dir, "apv_");
+    assert!(leaks.is_empty(), "approval handle leaked in runtime tree: {leaks:?}");
+    let header_leaks = find_needle_in_tree(&dir, "x-tentacle-approval-handle");
+    assert!(header_leaks.is_empty(), "approval handle header leaked in runtime tree: {header_leaks:?}");
+    let logs_before_stop = up.logs();
+    assert!(!logs_before_stop.contains(&gate_secret), "gate secret leaked in up output");
+
+    send_signal(up.child.id(), "-TERM").await;
+    let (code, logs_after) = up.wait_exit(Duration::from_secs(30));
+    assert_eq!(code, Some(0), "up SIGTERM graceful exit must be 0\nlogs:\n{logs_after}");
+    assert!(!logs_after.contains(&gate_secret), "gate secret leaked in final up output");
+    for port in [anaphase_port, tentacle_port, tuck_port, web_port] {
+        wait_port_closed(port, "up opt-in stack port").await;
+    }
+
+    println!(
+        "up_approval_ui_e2e ok: root_a={root_a} first_period={first_period} resumed={resumed_anchor} followup={followup_anchor} root_b={root_b} route_modes={:?} probe_checks={:?}",
+        routes.iter().map(|r| r["mode"].clone()).collect::<Vec<_>>(),
+        evidence["checks"]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

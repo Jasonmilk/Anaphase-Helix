@@ -310,3 +310,8 @@ summary  = "Foundation 2 main-path handoff (db-agent 2026-12-30): wires the acce
 id       = "CRITICAL-APPROVAL-CLIENT"
 recorded = "2026-12-31"
 summary  = "Tentacle Critical approval client handoff (db-agent 2026-12-31): adapter named approval classification and in-memory handle continuation, kernel ApprovalPending state/events, /v1/chat 428 pending presentation and explicit /v1/approvals/resume, plus up security-state-dir/operator-hint wiring. This pit records measured line-budget registration for the new approval/runtime modules and modified kernel/entry/ledger/pipeline files, not an unrelated defect; SD-03/SD-05 remain OPEN."
+
+[[pit]]
+id       = "CRITICAL-APPROVAL-UI"
+recorded = "2026-12-31"
+summary  = "Critical approval user face through up opt-in (db-agent 2026-12-31): explicit ANAPHASE_RUNTIME=foundation starts the main Anaphase in Foundation and the WebUI through real live-agent HTTP, with whole-process-group SIGTERM shutdown; foundation_entry adds the HTTP model-preference carrier and preference-root continuation resolution; Cellrix live-agent exposes four real actions, real session/conversation projection and model preference save/echo. This pit records measured line-budget registration for growth in src/bin/up.rs, src/main.rs, src/foundation_entry.rs and the src/ directory, not an unrelated defect; default runtime remains legacy and 3b real model/audit remains pending."

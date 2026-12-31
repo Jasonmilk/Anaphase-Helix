@@ -348,30 +348,61 @@ fn stop_cellrix_group(slot: &mut Option<Child>, wait: Duration) -> (bool, bool) 
         return (true, true);
     };
     let mut one = slot.take();
-    let graceful = stop_child_gracefully(&mut one, "Cellrix", wait);
-    *slot = None;
+    /* The WebUI owns its own process group (`web_cmd.process_group(0)`).
+     * Signal the whole group, not only the `cellrix-cli serve` leader:
+     * `--exec` children (live-agent, Anaphase stdio) are group members and
+     * live-agent deliberately stays alive on stdin EOF, so leader-only
+     * SIGTERM used to force a SIGKILL five seconds later (exit 4). */
+    #[cfg(unix)]
+    let _ = send_signal_to(-(pgid as i32), SIGTERM_NUM);
+    #[cfg(not(unix))]
+    if let Some(child) = one.as_mut() {
+        let _ = child.kill();
+    }
+    let deadline = Instant::now() + wait;
+    let mut main_exited = false;
+    loop {
+        if !main_exited {
+            if let Ok(Some(status)) = one.as_mut().expect("cellrix child slot").try_wait() {
+                println!("[shutdown] Cellrix stopped (graceful: {status})");
+                main_exited = true;
+            }
+        }
+        #[cfg(unix)]
+        let group_alive = process_group_alive(pgid);
+        #[cfg(not(unix))]
+        let group_alive = !main_exited;
+        if main_exited && !group_alive {
+            return (true, true);
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(SHUTDOWN_POLL);
+    }
+    if !main_exited {
+        eprintln!("[shutdown] timeout: Cellrix did not exit within {}s — forcing SIGKILL", wait.as_secs());
+        if let Some(child) = one.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    } else {
+        eprintln!("[shutdown] timeout: Cellrix descendants did not exit within {}s — forcing SIGKILL to group {pgid}", wait.as_secs());
+    }
     #[cfg(unix)]
     {
-        let deadline = Instant::now() + wait;
-        while process_group_alive(pgid) && Instant::now() < deadline {
+        let _ = send_signal_to(-(pgid as i32), 9);
+        let confirm_deadline = Instant::now() + Duration::from_secs(5);
+        while process_group_alive(pgid) && Instant::now() < confirm_deadline {
             std::thread::sleep(SHUTDOWN_POLL);
         }
         if process_group_alive(pgid) {
-            eprintln!("[shutdown] timeout: Cellrix descendants did not exit within {}s — forcing SIGKILL to group {pgid}", wait.as_secs());
-            let _ = send_signal_to(-(pgid as i32), 9);
-            let confirm_deadline = Instant::now() + Duration::from_secs(5);
-            while process_group_alive(pgid) && Instant::now() < confirm_deadline {
-                std::thread::sleep(SHUTDOWN_POLL);
-            }
-            if process_group_alive(pgid) {
-                eprintln!("[shutdown] error: Cellrix process group {pgid} still alive after SIGKILL — descendants NOT confirmed stopped");
-                return (false, false);
-            }
-            eprintln!("[shutdown] Cellrix process group {pgid} confirmed gone after SIGKILL");
-            return (false, true);
+            eprintln!("[shutdown] error: Cellrix process group {pgid} still alive after SIGKILL — descendants NOT confirmed stopped");
+            return (false, false);
         }
+        eprintln!("[shutdown] Cellrix process group {pgid} confirmed gone after SIGKILL");
     }
-    (graceful, true)
+    (false, true)
 }
 
 /// Anaphase's own exit code must be propagated: 0 stays success, 3 stays the
@@ -648,6 +679,63 @@ fn shell_quote_single(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Optional live-agent binary for the Foundation WebUI opt-in; default is the
+/// sibling workspace build output. Only consulted when `ANAPHASE_RUNTIME`
+/// selects Foundation, so the legacy default never requires it.
+const LIVE_AGENT_ENV: &str = "HELIX_LIVE_AGENT";
+
+fn foundation_web_opt_in() -> Result<bool, String> {
+    match anaphase::foundation_entry::validate_runtime_mode() {
+        Ok(anaphase::foundation_entry::RuntimeKind::Foundation) => Ok(true),
+        Ok(anaphase::foundation_entry::RuntimeKind::Legacy) => Ok(false),
+        Err(e) => Err(format!("up_runtime_invalid: {e}")),
+    }
+}
+
+fn resolve_live_agent_bin(workspace_root: &Path) -> PathBuf {
+    std::env::var(LIVE_AGENT_ENV)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root.join("Cellrix/target/debug/live-agent"))
+}
+
+fn validate_live_agent_bin(path: &Path) -> Result<(), String> {
+    let hint = "cd Cellrix && cargo build -p live-agent";
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "live_agent_missing: {} 不存在；ANAPHASE_RUNTIME=foundation 的 WebUI 需要真实 live-agent，请先运行 `{hint}`（或设 {LIVE_AGENT_ENV}）",
+                path.display()
+            ));
+        }
+        Err(e) => return Err(format!("live_agent_unreadable: {}: {e}", path.display())),
+    };
+    if !meta.is_file() {
+        return Err(format!("live_agent_not_file: {} 不是可执行文件；请运行 `{hint}`", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(format!(
+                "live_agent_not_executable: {} 没有执行权限；请运行 `{hint}` 或 chmod +x",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn live_agent_exec_command(live_agent: &Path, endpoint: &str) -> String {
+    format!(
+        "{} --mode stdio {}",
+        shell_quote_single(&live_agent.to_string_lossy()),
+        shell_quote_single(endpoint)
+    )
+}
+
 fn write_anaphase_launcher(state_dir: &Path, raw_credential: &str, anaphase_bin: &Path) -> Result<PathBuf, String> {
     ensure_protected_dir(state_dir)?;
     let credential_path = state_dir.join(ANAPHASE_CREDENTIAL_FILE);
@@ -743,6 +831,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 2. Derive binaries + fixtures (explicit env > workspace layout).
     let cwd = std::env::current_dir()?;
     let workspace_root = cwd.parent().unwrap_or(&cwd).to_path_buf();
+    let foundation_web = foundation_web_opt_in().unwrap_or_else(|e| fail_closed(&e));
+    let mut live_agent_bin = resolve_live_agent_bin(&workspace_root);
+    if foundation_web {
+        if let Err(e) = validate_live_agent_bin(&live_agent_bin) {
+            fail_closed(&e);
+        }
+        // A relative HELIX_LIVE_AGENT override must still yield an absolute
+        // path in the shell-quoted WebUI --exec command.
+        live_agent_bin = std::fs::canonicalize(&live_agent_bin)
+            .unwrap_or_else(|e| fail_closed(&format!("live_agent_unreadable: {}: {e}", live_agent_bin.display())));
+    }
     let tentacle_bin = std::env::var("HELIX_TENTACLE")
         .ok()
         .filter(|v| !v.is_empty())
@@ -841,6 +940,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if anaphase_cfg.reasoning_endpoint.as_deref().map_or(true, |s| s.is_empty()) {
         println!("  [i] reasoning 未配置 → Anaphase 运行在 Noop 模式（无 LLM 认知，ledger 为空）");
         println!("      菜单 [3] 配置说明 可查看如何开启");
+    }
+    if foundation_web {
+        println!(
+            "  [i] WebUI 传输（opt-in ANAPHASE_RUNTIME=foundation）: live-agent {} → Anaphase HTTP :{snapshot_port}",
+            live_agent_bin.display()
+        );
+    } else {
+        println!("  [i] WebUI 传输: legacy 默认（Anaphase stdio；未启用 Foundation WebUI）");
     }
 
     // 4b. Caller credential: validate an operator source (or generate a
@@ -1100,7 +1207,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let web_port = std::env::var("WEB_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(WEB_PORT_DEFAULT);
     let mut web: Option<Child> = None;
     if cellrix_cli.exists() {
-        let exec = shell_quote_single(&anaphase_launcher.to_string_lossy());
+        let endpoint = format!("http://127.0.0.1:{snapshot_port}");
+        let exec = if foundation_web {
+            live_agent_exec_command(&live_agent_bin, &endpoint)
+        } else {
+            shell_quote_single(&anaphase_launcher.to_string_lossy())
+        };
+        let transport_note = if foundation_web {
+            format!("opt-in: live-agent → {endpoint}")
+        } else {
+            "默认 legacy: Anaphase stdio".to_string()
+        };
         let mut web_cmd = Command::new(&cellrix_cli);
         web_cmd
             .args(["serve", "--mode", "stdio", "--exec"])
@@ -1116,7 +1233,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 web = Some(child);
                 match wait_for_port(web_port, "cellrix web") {
                     Ok(()) => {
-                        println!("  [ok] WebUI 就绪: http://127.0.0.1:{web_port}（界面·半成品）")
+                        println!("  [ok] WebUI 就绪: http://127.0.0.1:{web_port}（{transport_note}）")
                     }
                     Err(e) => println!("  [warn] WebUI 端口 :{web_port} 未就绪（{e}；栈照常运行）"),
                 }
@@ -1448,6 +1565,25 @@ fn wait_for_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_cellrix_group_gracefully_signals_descendants_in_same_group() {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new("python3");
+        // Reset SIGTERM to default explicitly (the test harness may inherit
+        // SIG_IGN), then spawn a child in the same group that ignores stdin EOF.
+        let code = "import signal,subprocess,sys,time; signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM}); signal.signal(signal.SIGTERM, signal.SIG_DFL); subprocess.Popen([sys.executable, '-c', 'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_DFL); time.sleep(30)']); time.sleep(30)";
+        cmd.args(["-c", code]);
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.process_group(0);
+        let child = cmd.spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        let mut slot = Some(child);
+        let (clean, stopped) = stop_cellrix_group(&mut slot, Duration::from_secs(3));
+        assert!(clean, "group SIGTERM must stop Cellrix descendants without SIGKILL");
+        assert!(stopped, "whole process group must be confirmed gone");
+    }
 
     #[test]
     fn shutdown_stack_returns_anaphase_nonzero_exit_code() {

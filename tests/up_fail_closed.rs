@@ -57,6 +57,7 @@ fn run_up_until_exit(
         .env("HELIX_MIND_BIN", "/nonexistent/helix-mind-up-test")
         .env("HELIX_CHAIN_FILE", "/nonexistent/chain.json")
         .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("HELIX_LIVE_AGENT")
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY")
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
         .env_remove("ANAPHASE_SECURITY_GATE_TOKEN")
@@ -287,4 +288,76 @@ fn up_missing_operator_binary_fails_closed_before_stack_start() {
     );
     assert!(!logs.contains("stack up"), "logs:\n{logs}");
     assert!(!logs.contains("Critical 审批终端"), "logs:\n{logs}");
+}
+
+
+#[test]
+fn up_foundation_opt_in_missing_live_agent_fails_closed_before_stack_start() {
+    let dir = temp_dir("missing-live-agent");
+    let state = dir.join("state");
+    let cfg = write_min_config(&dir);
+    let missing = dir.join("no-such-live-agent");
+    let missing_str = missing.display().to_string();
+    let logs = assert_named_failure(
+        &dir,
+        &state,
+        &cfg,
+        &[
+            ("ANAPHASE_RUNTIME", "foundation"),
+            ("HELIX_LIVE_AGENT", &missing_str),
+        ],
+        &[],
+        &[
+            "live_agent_missing",
+            "cargo build -p live-agent",
+            "fail-closed",
+        ],
+    );
+    assert!(!logs.contains("stack up"), "logs:\n{logs}");
+    assert!(!state.exists(), "missing live-agent must fail before any state writes");
+}
+
+#[test]
+fn up_foundation_opt_in_non_executable_live_agent_fails_closed_before_stack_start() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("nonexec-live-agent");
+        let state = dir.join("state");
+        let cfg = write_min_config(&dir);
+        let bin = dir.join("live-agent");
+        std::fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let bin_str = bin.display().to_string();
+        let logs = assert_named_failure(
+            &dir,
+            &state,
+            &cfg,
+            &[
+                ("ANAPHASE_RUNTIME", "foundation"),
+                ("HELIX_LIVE_AGENT", &bin_str),
+            ],
+            &[],
+            &["live_agent_not_executable", "cargo build -p live-agent"],
+        );
+        assert!(!logs.contains("stack up"), "logs:\n{logs}");
+        assert!(!state.exists());
+    }
+}
+
+#[test]
+fn up_invalid_runtime_fails_closed_before_stack_start() {
+    let dir = temp_dir("invalid-runtime");
+    let state = dir.join("state");
+    let cfg = write_min_config(&dir);
+    let logs = assert_named_failure(
+        &dir,
+        &state,
+        &cfg,
+        &[("ANAPHASE_RUNTIME", "turbo")],
+        &[],
+        &["up_runtime_invalid", "fail-closed"],
+    );
+    assert!(!logs.contains("stack up"), "logs:\n{logs}");
+    assert!(!state.exists());
 }
