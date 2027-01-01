@@ -81,6 +81,7 @@
 | 0058 | Critical 审批与模型偏好的 Foundation HTTP 合同 | Active · 部分取代（2027-01-01；§5 由 ADR-0059 取代） | 2026-12-31 |
 | 0059 | CAP HTTP 默认 loopback 绑定与未绑定 fail-closed 认证边界 | Active | 2027-01-01 |
 | 0060 | Foundation 唯一 Tuck 安全门（移除本地安全审计前置、严格 permit、保留 HITL） | Active | 2027-01-01 |
+| 0061 | Foundation 逐 Turn FlowModus 路由 + Tuck 严格端点绑定（R3） | Active | 2027-01-02 |
 
 > **索引缺口（2026-10-09 实测，未处置）**：`ADR-0045`（端点字符串单一解释）与
 > `ADR-0046`（接线声明单一来源）**有文件、无索引行**，状态均为 `Proposed`。

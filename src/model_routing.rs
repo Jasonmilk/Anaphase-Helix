@@ -42,6 +42,14 @@ pub struct RouteAudit {
     pub allowed_supplier_ids: Vec<String>,
     pub endpoint_url: Option<String>,
     pub preference_updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowlist_version: Option<String>,
+    #[serde(default)]
+    pub route_call: bool,
     pub ok: bool,
     pub error: Option<String>,
     pub reason: Option<String>,
@@ -328,6 +336,10 @@ fn failure_audit(
         allowed_supplier_ids: allowed,
         endpoint_url: None,
         preference_updated_at: pref.map(|p| p.updated_at.clone()),
+        upstream_endpoint_url: None,
+        route_binding: None,
+        allowlist_version: None,
+        route_call: false,
         ok: false,
         error: Some(error.clone()),
         reason: None,
@@ -346,10 +358,62 @@ fn preference_mode(pref: &ModelPreference) -> (&'static str, &'static str) {
     }
 }
 
-/// Resolve the decision for one Turn. `pref == None` keeps the configured
-/// fixed model (the pre-existing behavior) and only tries to read capability
-/// facts for the window display.
+/// Resolve the decision for one Turn. Binding dispatch:
+/// - `direct` (default/empty): existing ADR-0056 behavior, unchanged.
+/// - `tuck`: per-Turn FlowModus route inside the declared allowlist + strict
+///   Tuck endpoint binding (anaphase:ADR-0061).
 pub async fn resolve_turn_route(
+    cfg: &AnaphaseConfig,
+    pref: Option<&PreferenceRecord>,
+    user_input: &str,
+) -> TurnRouteOutcome {
+    match crate::route_binding::binding_plan(cfg) {
+        Ok(Some(plan)) => resolve_turn_route_tuck_with_plan(cfg, &plan, pref, user_input).await,
+        Ok(None) => resolve_turn_route_direct(cfg, pref, user_input).await,
+        Err(e) => {
+            let mut out = failure_audit(pref, "unknown", "none", vec![], e);
+            out.audit.route_binding = Some(crate::route_binding::BINDING_TUCK.to_string());
+            out
+        }
+    }
+}
+
+/// Tuck-bound per-Turn resolution entry point (public for targeted tests).
+pub async fn resolve_turn_route_tuck(
+    cfg: &AnaphaseConfig,
+    pref: Option<&PreferenceRecord>,
+    user_input: &str,
+) -> TurnRouteOutcome {
+    match crate::route_binding::binding_plan(cfg) {
+        Ok(Some(plan)) => resolve_turn_route_tuck_with_plan(cfg, &plan, pref, user_input).await,
+        Ok(None) => failure_audit(
+            pref,
+            "unknown",
+            "none",
+            vec![],
+            "route_binding_not_tuck: reasoning_route_binding is direct".into(),
+        ),
+        Err(e) => {
+            let mut out = failure_audit(pref, "unknown", "none", vec![], e);
+            out.audit.route_binding = Some(crate::route_binding::BINDING_TUCK.to_string());
+            out
+        }
+    }
+}
+
+fn stamp_tuck_binding(
+    mut outcome: TurnRouteOutcome,
+    plan: &crate::route_binding::TuckBindingPlan,
+    route_call: bool,
+) -> TurnRouteOutcome {
+    outcome.audit.route_binding = Some(crate::route_binding::BINDING_TUCK.to_string());
+    outcome.audit.allowlist_version = Some(plan.allowlist_version.clone());
+    outcome.audit.allowed_supplier_ids = plan.allowlist.clone();
+    outcome.audit.route_call = route_call;
+    outcome
+}
+
+async fn resolve_turn_route_direct(
     cfg: &AnaphaseConfig,
     pref: Option<&PreferenceRecord>,
     user_input: &str,
@@ -371,6 +435,10 @@ pub async fn resolve_turn_route(
             allowed_supplier_ids: Vec::new(),
             endpoint_url: if endpoint.trim().is_empty() { None } else { Some(endpoint.clone()) },
             preference_updated_at: None,
+            upstream_endpoint_url: None,
+            route_binding: None,
+            allowlist_version: None,
+            route_call: false,
             ok: true,
             error: None,
             reason: Some("no model preference; configured default model".into()),
@@ -592,6 +660,10 @@ pub async fn resolve_turn_route(
             allowed_supplier_ids: allowed,
             endpoint_url: Some(route.endpoint_url.clone()),
             preference_updated_at: Some(record.updated_at.clone()),
+            upstream_endpoint_url: None,
+            route_binding: None,
+            allowlist_version: None,
+            route_call: true,
             ok: true,
             error: None,
             reason: route.reason.clone(),
@@ -602,6 +674,385 @@ pub async fn resolve_turn_route(
     TurnRouteOutcome {
         decision: Ok(resolved.clone()),
         audit: resolved.audit,
+    }
+}
+
+/// Tuck binding resolution (anaphase:ADR-0061).
+async fn resolve_turn_route_tuck_with_plan(
+    cfg: &AnaphaseConfig,
+    plan: &crate::route_binding::TuckBindingPlan,
+    pref: Option<&PreferenceRecord>,
+    user_input: &str,
+) -> TurnRouteOutcome {
+    let model = cfg.reasoning_model.clone().unwrap_or_default();
+    let tuck_endpoint = cfg.reasoning_endpoint.clone().unwrap_or_default();
+
+    let Some(record) = pref else {
+        // Q1: no preference => never call /api/route. Fixed configured model +
+        // default tier through Tuck; contract is read for capability facts and
+        // the declared default supplier base_url only.
+        if model.trim().is_empty() {
+            let out = failure_audit(
+                None,
+                "default",
+                "config_default",
+                plan.allowlist.clone(),
+                "reasoning_model_missing: tuck default path requires reasoning_model".into(),
+            );
+            return stamp_tuck_binding(out, plan, false);
+        }
+        let mut audit = RouteAudit {
+            mode: "default".into(),
+            group_id: None,
+            target_supplier_id: None,
+            target_model_id: Some(model.clone()),
+            policy: "config_default".into(),
+            contract_digest: None,
+            supplier_id: Some(plan.default_tier.clone()),
+            model_id: Some(model.clone()),
+            allowed_supplier_ids: plan.allowlist.clone(),
+            endpoint_url: Some(tuck_endpoint.clone()),
+            preference_updated_at: None,
+            upstream_endpoint_url: None,
+            route_binding: Some(crate::route_binding::BINDING_TUCK.to_string()),
+            allowlist_version: Some(plan.allowlist_version.clone()),
+            route_call: false,
+            ok: true,
+            error: None,
+            reason: Some("no model preference; configured default model via Tuck default tier".into()),
+        };
+        let mut window = None;
+        let mut reserve = None;
+        if let Some(base) = cfg.flowmodus_contract_endpoint.as_deref().filter(|s| !s.trim().is_empty()) {
+            match client() {
+                Ok(c) => match fetch_contract(&c, base).await {
+                    Ok(contract) => {
+                        if !contract.registry_digest.is_empty() {
+                            audit.contract_digest = Some(contract.registry_digest.clone());
+                        }
+                        let (w, r, found) = capabilities_for(&contract, &plan.default_tier, &model);
+                        if found {
+                            window = w;
+                            reserve = r;
+                        } else {
+                            audit.reason = Some(format!(
+                                "no model preference; configured default model `{model}` not found for default tier `{}` in contract",
+                                plan.default_tier
+                            ));
+                        }
+                        // Declared default supplier base_url (routing metadata only).
+                        let declared = contract
+                            .models
+                            .iter()
+                            .filter(|m| m.supplier_id == plan.default_tier)
+                            .filter_map(|m| m.supplier_base_url.as_deref())
+                            .map(crate::route_binding::normalize_base_url)
+                            .find(|s| !s.is_empty());
+                        audit.upstream_endpoint_url = declared.map(str::to_string);
+                    }
+                    Err(e) => {
+                        audit.reason = Some(format!(
+                            "no model preference; configured default model via Tuck (FlowModus contract unavailable: {e})"
+                        ));
+                    }
+                },
+                Err(e) => audit.reason = Some(format!("no model preference; configured default model ({e})")),
+            }
+        }
+        let active = ActiveModel {
+            endpoint: tuck_endpoint,
+            model: model.clone(),
+            supplier_id: Some(plan.default_tier.clone()),
+            policy: "config_default".into(),
+            contract_digest: audit.contract_digest.clone(),
+        };
+        return TurnRouteOutcome {
+            decision: Ok(ResolvedRoute {
+                active,
+                audit: audit.clone(),
+                model_window_tokens: window,
+                model_output_reserve_tokens: reserve,
+            }),
+            audit,
+        };
+    };
+
+    // A preference exists: every failure below is explicit — never fall back.
+    let pref = match record.to_preference() {
+        Ok(p) => p,
+        Err(e) => {
+            let out = failure_audit(Some(record), "unknown", "none", plan.allowlist.clone(), format!("model_preference_invalid: {e}"));
+            return stamp_tuck_binding(out, plan, false);
+        }
+    };
+    let (mode, policy) = preference_mode(&pref);
+    let allowed = plan.allowlist.clone();
+    let Some(base) = cfg.flowmodus_contract_endpoint.as_deref().filter(|s| !s.trim().is_empty()) else {
+        let out = failure_audit(
+            Some(record),
+            mode,
+            policy,
+            allowed,
+            "flowmodus_contract_endpoint_not_configured: cannot resolve tuck route".into(),
+        );
+        return stamp_tuck_binding(out, plan, false);
+    };
+    let c = match client() {
+        Ok(c) => c,
+        Err(e) => return stamp_tuck_binding(failure_audit(Some(record), mode, policy, allowed, e), plan, false),
+    };
+    let contract = match fetch_contract(&c, base).await {
+        Ok(v) => v,
+        Err(e) => return stamp_tuck_binding(failure_audit(Some(record), mode, policy, allowed, e), plan, false),
+    };
+
+    if let ModelPreference::Manual { supplier_id, model_id } = &pref {
+        if !allowed.iter().any(|s| s == supplier_id) {
+            let out = failure_audit(
+                Some(record),
+                mode,
+                policy,
+                allowed.clone(),
+                format!("manual_model_ineligible: supplier `{supplier_id}` is not in reasoning_allowed_supplier_ids"),
+            );
+            return stamp_tuck_binding(out, plan, false);
+        }
+        if !contract.models.iter().any(|m| m.supplier_id == *supplier_id && m.model_id == *model_id) {
+            let out = failure_audit(
+                Some(record),
+                mode,
+                policy,
+                allowed.clone(),
+                format!("manual_model_ineligible: model `{model_id}` for supplier `{supplier_id}` is not declared in the FlowModus contract"),
+            );
+            return stamp_tuck_binding(out, plan, false);
+        }
+    }
+
+    let body = match build_route_body(&pref, user_input, &allowed) {
+        Ok(b) => b,
+        Err(e) => {
+            let out = failure_audit(Some(record), mode, policy, allowed, format!("invalid_route_request: {e}"));
+            return stamp_tuck_binding(out, plan, false);
+        }
+    };
+    let url = format!("{}/api/route", normalize_endpoint(base));
+    let resp = match c.post(&url).json(&body).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let out = failure_audit(
+                Some(record),
+                mode,
+                policy,
+                allowed,
+                format!("flowmodus_unreachable: POST {url}: {e}"),
+            );
+            return stamp_tuck_binding(out, plan, true);
+        }
+    };
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let err = parse_route_error(status, &text);
+        return stamp_tuck_binding(failure_audit(Some(record), mode, policy, allowed, err), plan, true);
+    }
+    let route: RouteResponse = match serde_json::from_str(&text) {
+        Ok(r) => r,
+        Err(e) => {
+            let out = failure_audit(Some(record), mode, policy, allowed, format!("route_response_invalid: {e}"));
+            return stamp_tuck_binding(out, plan, true);
+        }
+    };
+
+    let mut contract = contract;
+    if route.contract_digest != contract.registry_digest {
+        match fetch_contract(&c, base).await {
+            Ok(fresh) if fresh.registry_digest == route.contract_digest => contract = fresh,
+            Ok(_) => {
+                let out = failure_audit(
+                    Some(record),
+                    mode,
+                    policy,
+                    allowed,
+                    format!(
+                        "contract_digest_mismatch: route returned {} but contract changed during resolution",
+                        route.contract_digest
+                    ),
+                );
+                return stamp_tuck_binding(out, plan, true);
+            }
+            Err(e) => {
+                let out = failure_audit(
+                    Some(record),
+                    mode,
+                    policy,
+                    allowed,
+                    format!("contract_digest_refresh_failed: {e}"),
+                );
+                return stamp_tuck_binding(out, plan, true);
+            }
+        }
+    }
+
+    if !allowed.iter().any(|s| s == &route.supplier_id) {
+        let out = failure_audit(
+            Some(record),
+            mode,
+            policy,
+            allowed.clone(),
+            format!(
+                "route_violated_supplier_constraint: route returned `{}` outside reasoning_allowed_supplier_ids {allowed:?}",
+                route.supplier_id
+            ),
+        );
+        return stamp_tuck_binding(out, plan, true);
+    }
+    let supplier_models: Vec<&ContractModel> = contract
+        .models
+        .iter()
+        .filter(|m| m.supplier_id == route.supplier_id)
+        .collect();
+    if supplier_models.is_empty() {
+        let out = failure_audit(
+            Some(record),
+            mode,
+            policy,
+            allowed.clone(),
+            format!(
+                "route_violated_supplier_constraint: supplier_not_in_contract: route returned `{}` which the FlowModus contract does not declare",
+                route.supplier_id
+            ),
+        );
+        return stamp_tuck_binding(out, plan, true);
+    }
+    if let ModelPreference::Manual { supplier_id, .. } = &pref {
+        if supplier_id != &route.supplier_id {
+            let out = failure_audit(
+                Some(record),
+                mode,
+                policy,
+                allowed.clone(),
+                format!(
+                    "route_violated_supplier_constraint: route returned `{}` but manual target is `{supplier_id}`",
+                    route.supplier_id
+                ),
+            );
+            return stamp_tuck_binding(out, plan, true);
+        }
+    }
+    let Some(model_entry) = supplier_models.iter().find(|m| m.model_id == route.model_id) else {
+        let out = failure_audit(
+            Some(record),
+            mode,
+            policy,
+            allowed.clone(),
+            format!(
+                "route_violated_model_constraint: model_not_in_contract: model `{}` is not declared for supplier `{}` in the FlowModus contract",
+                route.model_id, route.supplier_id
+            ),
+        );
+        return stamp_tuck_binding(out, plan, true);
+    };
+    if let ModelPreference::Manual { model_id, .. } = &pref {
+        if model_id != &route.model_id {
+            let out = failure_audit(
+                Some(record),
+                mode,
+                policy,
+                allowed.clone(),
+                format!(
+                    "route_violated_model_constraint: route returned `{}` but manual target is `{model_id}`",
+                    route.model_id
+                ),
+            );
+            return stamp_tuck_binding(out, plan, true);
+        }
+    }
+    let declared_base = model_entry
+        .supplier_base_url
+        .as_deref()
+        .map(crate::route_binding::normalize_base_url)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            supplier_models
+                .iter()
+                .filter_map(|m| m.supplier_base_url.as_deref())
+                .map(crate::route_binding::normalize_base_url)
+                .find(|s| !s.is_empty())
+        });
+    let route_base = crate::route_binding::normalize_base_url(&route.endpoint_url);
+    let Some(declared_base) = declared_base else {
+        let out = failure_audit(
+            Some(record),
+            mode,
+            policy,
+            allowed.clone(),
+            format!(
+                "endpoint_mismatch: FlowModus contract declares no supplier_base_url for supplier `{}`",
+                route.supplier_id
+            ),
+        );
+        return stamp_tuck_binding(out, plan, true);
+    };
+    if route_base.is_empty() || route_base != declared_base {
+        let out = failure_audit(
+            Some(record),
+            mode,
+            policy,
+            allowed.clone(),
+            format!(
+                "endpoint_mismatch: route selected `{}` for supplier `{}`, but contract declares `{declared_base}`",
+                route.endpoint_url, route.supplier_id
+            ),
+        );
+        return stamp_tuck_binding(out, plan, true);
+    }
+
+    let (window, reserve, _found) = capabilities_for(&contract, &route.supplier_id, &route.model_id);
+    let audit = RouteAudit {
+        mode: mode.to_string(),
+        group_id: route.group.as_ref().map(|g| g.id().to_string()).or_else(|| match &pref {
+            ModelPreference::Group { group_id } => Some(group_id.clone()),
+            _ => None,
+        }),
+        target_supplier_id: match &pref {
+            ModelPreference::Manual { supplier_id, .. } => Some(supplier_id.clone()),
+            _ => None,
+        },
+        target_model_id: match &pref {
+            ModelPreference::Manual { model_id, .. } => Some(model_id.clone()),
+            _ => None,
+        },
+        policy: route.policy.clone(),
+        contract_digest: Some(route.contract_digest.clone()),
+        supplier_id: Some(route.supplier_id.clone()),
+        model_id: Some(route.model_id.clone()),
+        allowed_supplier_ids: allowed,
+        endpoint_url: Some(tuck_endpoint.clone()),
+        preference_updated_at: Some(record.updated_at.clone()),
+        upstream_endpoint_url: Some(route.endpoint_url.clone()),
+        route_binding: Some(crate::route_binding::BINDING_TUCK.to_string()),
+        allowlist_version: Some(plan.allowlist_version.clone()),
+        route_call: true,
+        ok: true,
+        error: None,
+        reason: route.reason.clone(),
+    };
+    let resolved = ResolvedRoute {
+        active: ActiveModel {
+            endpoint: tuck_endpoint,
+            model: route.model_id.clone(),
+            supplier_id: Some(route.supplier_id.clone()),
+            policy: route.policy.clone(),
+            contract_digest: Some(route.contract_digest.clone()),
+        },
+        audit: audit.clone(),
+        model_window_tokens: window,
+        model_output_reserve_tokens: reserve,
+    };
+    TurnRouteOutcome {
+        decision: Ok(resolved),
+        audit,
     }
 }
 

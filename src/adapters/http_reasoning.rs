@@ -23,6 +23,11 @@ pub struct HttpReasoningAdapter {
     model: String,
     api_key: Option<String>,
     route_tier: Option<String>,
+    /// R3 (ADR-0061): in explicit tuck binding the per-Turn pinned
+    /// `ActiveModel.supplier_id` wins for `X-Route-Tier`; static
+    /// `reasoning_route_tier` is only the fallback. Direct mode keeps the
+    /// legacy static header unchanged.
+    prefer_pinned_tier: bool,
     max_tokens: u32,
     /// L0 identity + L1 tool awareness — sent as the **system** message so
     /// it overrides the model vendor's default identity ("I am Agnes…").
@@ -47,6 +52,11 @@ impl HttpReasoningAdapter {
             model: config.reasoning_model.clone().unwrap_or_default(),
             api_key: config.reasoning_api_key.clone(),
             route_tier: config.reasoning_route_tier.clone(),
+            prefer_pinned_tier: config
+                .reasoning_route_binding
+                .as_deref()
+                .map(str::trim)
+                == Some(crate::route_binding::BINDING_TUCK),
             max_tokens: config.reasoning_max_tokens.unwrap_or(2048),
             system_prompt,
             last_meta: std::sync::Arc::new(std::sync::Mutex::new(UpstreamMeta::default())),
@@ -67,15 +77,18 @@ impl HttpReasoningAdapter {
         self
     }
 
-    /// Current endpoint/model for this Turn: pinned route if present, otherwise
-    /// the configured fixed model (preference-free behavior unchanged).
-    fn active_endpoint_model(&self) -> (String, String) {
+    /// Current endpoint/model/tier for this Turn: pinned route if present,
+    /// otherwise the configured fixed model (preference-free behavior
+    /// unchanged). In tuck binding the pinned supplier_id is the per-Turn
+    /// `X-Route-Tier`; static config never overrides it.
+    fn active_endpoint_model(&self) -> (String, String, Option<String>) {
         if let Some(slot) = &self.route_slot {
             if let Some(active) = slot.read().unwrap().clone() {
-                return (active.endpoint, active.model);
+                let pinned = if self.prefer_pinned_tier { active.supplier_id } else { None };
+                return (active.endpoint, active.model, pinned);
             }
         }
-        (self.endpoint.clone(), self.model.clone())
+        (self.endpoint.clone(), self.model.clone(), None)
     }
 
     /// Begin a round trip: the previous round trip's accounting has been
@@ -119,7 +132,7 @@ impl HttpReasoningAdapter {
         trace_id: &str,
         stream: bool,
     ) -> Result<reqwest::Response, String> {
-        let (endpoint, model) = self.active_endpoint_model();
+        let (endpoint, model, pinned_tier) = self.active_endpoint_model();
         let body = serde_json::json!({
             "model": model,
             "messages": messages_with_system(self.system_prompt.as_deref(), prompt),
@@ -132,7 +145,8 @@ impl HttpReasoningAdapter {
         // records it as the trace_id, so chain + body trace + ledger share
         // one join key in Cellrix's ProveTrack view (missing header = "local").
         req = req.header("x-tuck-trace", trace_id);
-        if let Some(ref tier) = self.route_tier {
+        let tier = pinned_tier.or_else(|| self.route_tier.clone());
+        if let Some(ref tier) = tier {
             req = req.header("X-Route-Tier", tier);
         }
         if let Some(ref key) = self.api_key {

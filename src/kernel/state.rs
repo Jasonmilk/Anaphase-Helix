@@ -93,6 +93,15 @@ pub struct RouteObservation {
     pub error: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    /// R3 (ADR-0061) optional audit fields; absent on old rows/direct mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_endpoint_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowlist_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_call: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

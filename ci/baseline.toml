@@ -279,9 +279,9 @@ reason = "src/governance.rs (56 NOCL) plus the payload key and startup line, mea
 
 [[fix_window]]
 target = "src/lib.rs"
-cap    = 9
-k_id   = "B17,FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,B22,SD-09"
-reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines); FOUNDATION-MAINPATH-02 declares foundation_entry (measured 43 -> 44, +1 line); switchover 2026-12-30 declares identity_prompt (measured 44 -> 45, +1; cap 6 -> 7); default-switch-3c declares shutdown (measured 45 -> 46, +1; cap 7 -> 8); SD-09 (2027-01-01) declares http_auth (measured 46 -> 47, +1; cap 8 -> 9)"
+cap    = 10
+k_id   = "B17,FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,B22,SD-09,R3-FLOWMODUS-TUCK-BINDING"
+reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines); FOUNDATION-MAINPATH-02 declares foundation_entry (measured 43 -> 44, +1 line); switchover 2026-12-30 declares identity_prompt (measured 44 -> 45, +1; cap 6 -> 7); default-switch-3c declares shutdown (measured 45 -> 46, +1; cap 7 -> 8); SD-09 (2027-01-01) declares http_auth (measured 46 -> 47, +1; cap 8 -> 9); R3 (2027-01-02) declares route_binding (measured 47 -> 48, +1; cap 9 -> 10)"
 
 # This file was SEEDED MID-DEVELOPMENT: D6 seeds a new file at birth, and the first
 # run happened while it was 56 lines, before the contract assertions added the two
@@ -836,9 +836,9 @@ reason = "过程带规模策略独立成模块：削在生产端，展示层只�
 
 [[fix_window]]
 target = "src/config.rs"
-cap    = 39
-k_id   = "K16-M13,K16-M15,K16-M16,K17-L2-CLAIM,B17,SD-09"
-reason = "codex 契约默认位置从「CWD 相对一条路」改为「CWD → 可执行文件附近」：换个目录启动不再让每个工具计划被 REFUSED（先记坑后修复）；default-switch-3c (2026-12-31) adds tuck_config_path non-secret pointer config field plus ANAPHASE_TUCK_CONFIG env override (measured 433 -> 437 NOCL, +4; cap 27 -> 31); SD-09 (2027-01-01) adds cap_http_bind Option and cap_http_allow_unauthenticated bool config fields with safe defaults (measured 437 -> 445 NOCL, +8; cap 31 -> 39)"
+cap    = 47
+k_id   = "K16-M13,K16-M15,K16-M16,K17-L2-CLAIM,B17,SD-09,R3-FLOWMODUS-TUCK-BINDING"
+reason = "codex 契约默认位置从「CWD 相对一条路」改为「CWD → 可执行文件附近」：换个目录启动不再让每个工具计划被 REFUSED（先记坑后修复）；default-switch-3c (2026-12-31) adds tuck_config_path non-secret pointer config field plus ANAPHASE_TUCK_CONFIG env override (measured 433 -> 437 NOCL, +4; cap 27 -> 31); SD-09 (2027-01-01) adds cap_http_bind Option and cap_http_allow_unauthenticated bool config fields with safe defaults (measured 437 -> 445 NOCL, +8; cap 31 -> 39); R3 (2027-01-02) adds reasoning_route_binding and reasoning_allowed_supplier_ids fields plus defaults/test literal (measured 445 -> 453, +8; cap 39 -> 47)"
 
 [[seed]]
 target = "src/context_budget.rs"
@@ -846,6 +846,13 @@ ncloc  = 33
 counter = 2
 adr = "JW-Zen/PLAN-whitebox-memory-retrieval §7.5"
 reason = "owner 2026-12-20 要求可见上下文剩余与告警：新增只读预算读模型（不新建事实源）"
+
+[[seed]]
+target = "src/route_binding.rs"
+ncloc  = 375
+counter = 2
+k_id   = "R3-FLOWMODUS-TUCK-BINDING"
+reason = "R3 (2027-01-02, anaphase:ADR-0061): explicit binding_plan validation, stable allowlist_version digest, secretless Tuck config extraction (skips upstream_key lines), startup mechanical preflight against FlowModus contract and Tuck strict/tier/base_url (measured 337 at birth, 375 after rustfmt of the new file)"
 
 [[seed]]
 target = "src/model_preference.rs"
@@ -856,17 +863,17 @@ reason = "会话级模型偏好持久化（按 conversation root 落盘，新会
 
 [[seed]]
 target = "src/model_routing.rs"
-ncloc  = 677
+ncloc  = 1109
 counter = 2
-adr = "anaphase:ADR-0056"
-reason = "FlowModus 纯路由裁决客户端 + 单凭据 supplier 边界 + 窗口能力解析；2026-12-21 模型选择端到端接线"
+adr = "anaphase:ADR-0056,anaphase:ADR-0061"
+reason = "FlowModus 纯路由裁决客户端 + 单凭据 supplier 边界 + 窗口能力解析；2026-12-21 模型选择端到端接线；R3 (2027-01-02) adds explicit tuck binding path: per-Turn FlowModus route inside the one declared allowlist, contract/model/endpoint/manual validation, tuck endpoint pin + audit fields (measured 677 -> 1109, +432)"
 
 [[seed]]
 target = "src/run_cycle/model_route.rs"
-ncloc  = 95
+ncloc  = 99
 counter = 2
-adr = "anaphase:ADR-0056"
-reason = "Turn 级路由锁定与 assistant/model_route 审计事件；2026-12-21 模型选择端到端接线"
+adr = "anaphase:ADR-0056,anaphase:ADR-0061"
+reason = "Turn 级路由锁定与 assistant/model_route 审计事件；2026-12-21 模型选择端到端接线；R3 (2027-01-02) adds the optional RouteAudit fields to the preference-error literal (measured 95 -> 99, +4)"
 
 [[fix_window]]
 target = "src/bind.rs"
@@ -882,9 +889,9 @@ reason = "按 ecosystem/chain.json 的 flowmodus-serve 声明拉起/探活 FlowM
 
 [[fix_window]]
 target = "src/adapters/http_reasoning.rs"
-cap    = 22
-k_id   = "K16-M16,R1-UPSTREAM-ERRORS"
-reason = "HttpReasoningAdapter 读取 Turn 锁定的 RouteSlot，按 route 裁定的 endpoint/model 发请求（凭证仍只有 config 一套）；R1 (2027-01-01) 非流式 reason 先判 HTTP 状态、无效 JSON/缺/空 content 具名错误，实测 449 -> 471 NOCL（既有 K16-M16 13 + R1 +9）"
+cap    = 30
+k_id   = "K16-M16,R1-UPSTREAM-ERRORS,R3-FLOWMODUS-TUCK-BINDING"
+reason = "HttpReasoningAdapter 读取 Turn 锁定的 RouteSlot，按 route 裁定的 endpoint/model 发请求（凭证仍只有 config 一套）；R1 (2027-01-01) 非流式 reason 先判 HTTP 状态、无效 JSON/缺/空 content 具名错误，实测 449 -> 471 NOCL（既有 K16-M16 13 + R1 +9）；R3 (2027-01-02) tuck 模式下 X-Route-Tier 优先逐 Turn pinned supplier_id、静态 reasoning_route_tier 仅作回退 (measured 471 -> 479, +8; cap 22 -> 30)"
 
 # ─── FOUNDATION-KR-01 (2026-12-30) ──────────────────────────────────────────
 # Kernel+runtime foundation handoff: handoff says line budget is not a
@@ -899,9 +906,9 @@ reason = "kernel module surface (re-exports only)"
 
 [[seed]]
 target = "src/kernel/state.rs"
-ncloc  = 733
+ncloc  = 741
 counter = 2
-k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT"
+k_id   = "FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT,R3-FLOWMODUS-TUCK-BINDING"
 reason = "deterministic job/step state machine, kernel events, checkpoint digest and named errors (rework 2026-12-30: named canonicalization error); FOUNDATION-MAINPATH-02 adds observation events and RoundPlanned for the controlled main path (measured 482 -> 546); switchover 2026-12-30 adds continuation lineage parent_period_id, ContinuationRecorded/IdentityAssembled events and IdentityObservation (measured 546 -> 584); critical-approval-client (2026-12-31) adds ApprovalPending job status/pending state and ApprovalPendingRequested/ApprovalResumed events (measured 584 -> 733 with the current formatted source)"
 
 [[seed]]
@@ -990,9 +997,9 @@ reason = "shared L0 identity (gene lock) + L1 Tentacle tool directory assembly e
 
 [[seed]]
 target = "src/foundation_entry.rs"
-ncloc  = 865
+ncloc  = 871
 counter = 2
-k_id   = "FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT,CRITICAL-APPROVAL-UI"
+k_id   = "FOUNDATION-MAINPATH-02,CRITICAL-APPROVAL-CLIENT,CRITICAL-APPROVAL-UI,R3-FLOWMODUS-TUCK-BINDING"
 reason = "explicit legacy/foundation switch, /v1/chat foundation assembly, /v1/runtime/info and /v1/runtime/period handlers; continuation rework (2026-12-30) makes non-empty parent job_id resolve to explicit 409 errors (parent_not_found / parent_ambiguous / parent_resolution_failed / parent_unreadable) instead of silently starting a new period (measured 292 -> 318, +26); switchover 2026-12-30 wires kernel continuation, shared identity prompt and live-agent parity fields (measured 318 -> 337, +19); default-switch-1 (2026-12-30) reads Tentacle caller credential before gate/identity connections (measured 337 -> 339, +2); default-switch-2 (2026-12-30) runs the shared identity/Tentacle probe after side-effect-free parent validation and returns 503 named caller rejection before Tuck/Mind/LLM/audit/tool side effects (measured 339 -> 344); critical-approval-client (2026-12-31) adds the process approval registry, 428 pending presentation and explicit request_id-only /v1/approvals/resume (measured 602 with formatted source); critical-approval-client rework (2026-12-31) extracts approval resume response mapping so post-execution journal failure returns 500 while preserving executed/result/journal_error, plus response and operator-command tests (measured 602 -> 669); critical-approval-ui (2026-12-31) adds Foundation HTTP model-preference GET/POST endpoints, continuation conversation-root preference resolution and the request contract used by the live-agent action carrier (measured 669 -> 865, +196)"
 
 [[fix_window]]
@@ -1016,8 +1023,8 @@ reason = "single-source CAP HTTP bind/auth mode resolution (ADR-0059/SD-09): loo
 
 [[split_window]]
 target    = "src/"
-allowance = 3054
-reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; switchover 2026-12-30 adds shared src/identity_prompt.rs (+221) and grows foundation_entry (+19) while moving identity code out of main.rs (-189) and dropping one unused prompt wrapper (-3) = direct src/ total 6455; default-switch-2 (2026-12-30) adds +13 = 6479; default-switch-3c (2026-12-31) adds src/shutdown.rs (+134), governance rewrite (+84), main graceful shutdown (+27), lib shutdown module (+8) and config Tuck pointer (+4) = direct src/ total 6750 measured; default-switch-3c rework (2026-12-31) adds early ShutdownSignal install and active-cycle select in main, B17 real capability/audit-growth probe + env audit source in governance, health gate capability probe, up exit-code propagation + Cellrix group confirmation, and grows shutdown.rs seed to 181 = direct src/ total 7116 measured; critical-approval-client (2026-12-31) adds src/runtime/approval.rs (+520) and approval wiring across adapters/tentacle.rs (+250), foundation_entry (+257), runtime/kernel/ledger/pipeline files = direct src/ total 7532 measured; allowance raised 1465 -> 1504 -> 1530 -> 1582 -> 1853 -> 2219 -> 2459 -> 2518 -> 2635 -> 2781 (measured, no broad re-base); critical-approval-ui (2026-12-31) adds Foundation HTTP model preference and preference-root continuation resolution in foundation_entry plus the opt-in WebUI route in main (direct src/ total 7678 measured); pre-switch-cleanup (2026-12-31) adds ApprovalRegistry TTL/capacity pruning (+110 in approval.rs), HealthCache for /v1/health (+64 in health.rs) and main route wiring (+1), allowance raised 2781 -> 2846 (direct src/ total 7743 measured; plus health file split_window 57). Handoff leaves budget ownership with lead; revisit by due date; SD-09 (2027-01-01) adds src/http_auth.rs (+136 after rustfmt), config bind/auth fields (+8), bind fail-closed/start-pending (+25), main auth/bind wiring, and up main-process local-dev env (+33 over prior up measurement) = direct src/ total 7942 measured, allowance raised 2846 -> 3045. R2-C2 (2027-01-01): D2 single Tuck gate adds +51 net in src/ (security.rs +11, run_cycle/safety_gate.rs +47, foundation_entry.rs -2, runtime/control.rs -2, runtime/main_path.rs -3) = direct src/ total 7951 measured; allowance raised 3045 -> 3054."
+allowance = 3884
+reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; switchover 2026-12-30 adds shared src/identity_prompt.rs (+221) and grows foundation_entry (+19) while moving identity code out of main.rs (-189) and dropping one unused prompt wrapper (-3) = direct src/ total 6455; default-switch-2 (2026-12-30) adds +13 = 6479; default-switch-3c (2026-12-31) adds src/shutdown.rs (+134), governance rewrite (+84), main graceful shutdown (+27), lib shutdown module (+8) and config Tuck pointer (+4) = direct src/ total 6750 measured; default-switch-3c rework (2026-12-31) adds early ShutdownSignal install and active-cycle select in main, B17 real capability/audit-growth probe + env audit source in governance, health gate capability probe, up exit-code propagation + Cellrix group confirmation, and grows shutdown.rs seed to 181 = direct src/ total 7116 measured; critical-approval-client (2026-12-31) adds src/runtime/approval.rs (+520) and approval wiring across adapters/tentacle.rs (+250), foundation_entry (+257), runtime/kernel/ledger/pipeline files = direct src/ total 7532 measured; allowance raised 1465 -> 1504 -> 1530 -> 1582 -> 1853 -> 2219 -> 2459 -> 2518 -> 2635 -> 2781 (measured, no broad re-base); critical-approval-ui (2026-12-31) adds Foundation HTTP model preference and preference-root continuation resolution in foundation_entry plus the opt-in WebUI route in main (direct src/ total 7678 measured); pre-switch-cleanup (2026-12-31) adds ApprovalRegistry TTL/capacity pruning (+110 in approval.rs), HealthCache for /v1/health (+64 in health.rs) and main route wiring (+1), allowance raised 2781 -> 2846 (direct src/ total 7743 measured; plus health file split_window 57). Handoff leaves budget ownership with lead; revisit by due date; SD-09 (2027-01-01) adds src/http_auth.rs (+136 after rustfmt), config bind/auth fields (+8), bind fail-closed/start-pending (+25), main auth/bind wiring, and up main-process local-dev env (+33 over prior up measurement) = direct src/ total 7942 measured, allowance raised 2846 -> 3045. R2-C2 (2027-01-01): D2 single Tuck gate adds +51 net in src/ (security.rs +11, run_cycle/safety_gate.rs +47, foundation_entry.rs -2, runtime/control.rs -2, runtime/main_path.rs -3) = direct src/ total 7951 measured; allowance raised 3045 -> 3054. R3 (2027-01-02): explicit tuck binding adds src/route_binding.rs (+337, 375 after rustfmt) and growth in model_routing (+432), foundation_entry (+6), kernel/state (+8), run_cycle/model_route (+4), adapters/http_reasoning (+8), lib (+1), config (+8), main (+6) = direct src/ total 8781 measured; allowance raised 3054 -> 3884."
 due       = "2027-06-30"
 
 [[fix_window]]

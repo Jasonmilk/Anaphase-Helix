@@ -335,3 +335,8 @@ summary  = "R1 upstream-error audit (db-agent 2027-01-01): Tuck's governed gatew
 id       = "R2-C2"
 recorded = "2027-01-01"
 summary  = "R2-C2 local unified gate handoff (db-agent 2027-01-01): Tuck becomes the single Foundation policy/audit gate after local HITL. Foundation removes its local HttpSafetyAudit and admits a tool only on a Tuck Pass verdict with observe_only=false; Observed/HardOverride/hitl_required/no-gate/Transport failures fail closed, and Tuck reject reasons keep rule ids. Tuck's governed chat and security gate share one AuditChain (Tuck ADR-0009). This pit records measured line-budget registration for the added strict-permit helpers, HITL-only admission, Foundation runtime wiring and tests; default runtime remains legacy and 3b real free-API closure is pending."
+
+[[pit]]
+id       = "R3-FLOWMODUS-TUCK-BINDING"
+recorded = "2027-01-02"
+summary  = "R3 Foundation per-Turn FlowModus routing + Tuck strict endpoint binding (db-agent 2027-01-02): explicit reasoning_route_binding=tuck, one versioned allowlist, secretless Tuck-config preflight reconciling contract supplier_base_url with Tuck tier base_url, tuck-mode route validation (allowlist/contract/model/endpoint/manual), per-Turn pinned X-Route-Tier, optional audit fields, and Tuck route_tier_strict fail-closed resolution. This pit records measured line-budget registration for new src/route_binding.rs and growth in model_routing, foundation_entry, kernel/state, run_cycle/model_route, adapters/http_reasoning, lib.rs and src/ directory; Tuck's separate repository is out of this budget."

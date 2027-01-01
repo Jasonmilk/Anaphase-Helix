@@ -124,6 +124,15 @@ pub struct AnaphaseConfig {
     /// Tuck multi-upstream route tier (`X-Route-Tier` header). Empty = default
     /// upstream (paid/单上游兼容). e.g. "free" for the free API pool.
     pub reasoning_route_tier: Option<String>,
+    /// R3 (ADR-0061): `direct` (default, ADR-0056 unchanged) or `tuck`
+    /// (per-turn FlowModus routing + strict Tuck endpoint binding).
+    #[serde(default)]
+    pub reasoning_route_binding: Option<String>,
+    /// R3 (ADR-0061): declared allowlist of FlowModus supplier_ids for the
+    /// tuck binding. Omitted/empty = `[reasoning_route_tier]`. This is the
+    /// ONE allowlist — never synthesized or merged from another source.
+    #[serde(default)]
+    pub reasoning_allowed_supplier_ids: Option<Vec<String>>,
     pub reasoning_max_tokens: Option<u32>,
 
     /// 纪元会话笔记路径（P10c T1 强制苏醒/认知脱水）：默认 "session_notes.json"
@@ -421,6 +430,8 @@ impl Default for AnaphaseConfig {
             reasoning_supplier_id: None,
             reasoning_api_key: None,
             reasoning_route_tier: None,
+            reasoning_route_binding: None,
+            reasoning_allowed_supplier_ids: None,
             reasoning_max_tokens: None,
 
             session_notes_path: None,
@@ -549,6 +560,8 @@ mod tests {
                 reasoning_supplier_id: None,
                 reasoning_api_key: None,
                 reasoning_route_tier: None,
+                reasoning_route_binding: None,
+                reasoning_allowed_supplier_ids: None,
                 reasoning_max_tokens: None,
                 session_notes_path: None,
                 events_log_path: None,

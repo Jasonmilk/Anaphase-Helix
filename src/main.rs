@@ -60,6 +60,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if config.anaphase.cap_http_enabled && !stdio_mode {
         anaphase::http_auth::resolve(&config.anaphase)?;
     }
+    // R3 (ADR-0061 D7): Foundation tuck binding preflight runs after config
+    // load and before building the agent or binding any HTTP listener. Any
+    // strict/reconciliation failure refuses to start (upstream 0 requests).
+    if anaphase::foundation_entry::is_foundation_mode() {
+        if let Err(e) = anaphase::route_binding::startup_preflight(&config.anaphase).await {
+            eprintln!("⛔ {e}");
+            std::process::exit(2);
+        }
+    }
 
     let built = tokio::select! {
         signal = shutdown_signal.wait() => {

@@ -198,6 +198,10 @@ fn observation_from_audit(audit: RouteAudit) -> RouteObservation {
         ok: audit.ok,
         error: audit.error,
         reason: audit.reason,
+        upstream_endpoint_url: audit.upstream_endpoint_url,
+        route_binding: audit.route_binding,
+        allowlist_version: audit.allowlist_version,
+        route_call: Some(audit.route_call),
     }
 }
 
@@ -211,6 +215,10 @@ fn failure_observation(mode: &str, policy: &str, error: String) -> RouteObservat
         ok: false,
         error: Some(error),
         reason: None,
+        upstream_endpoint_url: None,
+        route_binding: None,
+        allowlist_version: None,
+        route_call: None,
     }
 }
 
