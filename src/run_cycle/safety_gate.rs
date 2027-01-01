@@ -117,3 +117,57 @@ pub async fn admit_detailed(
         }
     }
 }
+
+/// R2-C2 Foundation admission: HITL only.
+///
+/// The Tuck `/v1/security/gate` call is the single policy/audit gate after
+/// this step; no local `SafetyAdapter` is consulted. HITL keeps its four-value
+/// closed set and fail-closed direction. `audit` stays `None`: Foundation
+/// records the named `moved_to_tuck_gate` outcome instead of faking allow.
+pub async fn admit_hitl_only(
+    hitl: &HITLApprover,
+    tool: &str,
+    actions: &[String],
+) -> GateAdmission {
+    let args = actions.first().map(String::as_str).unwrap_or("");
+    let high_risk = HITLApprover::is_high_risk(tool) || HITLApprover::is_high_risk_call(tool, args);
+    match hitl.check_approval(tool, actions) {
+        crate::hitl::ApprovalOutcome::AllowedOnce => GateAdmission {
+            cleared: true,
+            high_risk,
+            hitl_outcome: crate::hitl::ApprovalOutcome::AllowedOnce,
+            audit: None,
+            refusal_reason: None,
+        },
+        crate::hitl::ApprovalOutcome::Rejected => {
+            warn!("[SafetyGate] HITL rejected {tool:?} (hitl-rejected: a human refused)");
+            GateAdmission {
+                cleared: false,
+                high_risk,
+                hitl_outcome: crate::hitl::ApprovalOutcome::Rejected,
+                audit: None,
+                refusal_reason: Some("hitl_rejected: a human refused".to_string()),
+            }
+        }
+        crate::hitl::ApprovalOutcome::Cancelled => {
+            warn!("[SafetyGate] HITL cancelled {tool:?} (hitl-cancelled: withdrawn mid-question)");
+            GateAdmission {
+                cleared: false,
+                high_risk,
+                hitl_outcome: crate::hitl::ApprovalOutcome::Cancelled,
+                audit: None,
+                refusal_reason: Some("hitl_cancelled: withdrawn mid-question".to_string()),
+            }
+        }
+        crate::hitl::ApprovalOutcome::Unavailable => {
+            warn!("[SafetyGate] HITL unavailable for {tool:?}, blocked (fail-closed) (hitl-unavailable: no channel could answer)");
+            GateAdmission {
+                cleared: false,
+                high_risk,
+                hitl_outcome: crate::hitl::ApprovalOutcome::Unavailable,
+                audit: None,
+                refusal_reason: Some("hitl_unavailable: no channel could answer".to_string()),
+            }
+        }
+    }
+}

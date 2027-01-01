@@ -5,7 +5,6 @@
 
 use crate::adapters::http_reasoning::HttpReasoningAdapter;
 use crate::adapters::mind::GrpcMindAdapter;
-use crate::adapters::safety_audit::HttpSafetyAudit;
 use crate::adapters::security_gate::{gate_url, HttpSecurityGate, DEFAULT_GATE_TIMEOUT, GATE_TOKEN_ENV};
 use crate::adapters::tentacle::{GrpcTentacleAdapter, TentacleCallerCredential};
 use crate::config::{AnaphaseConfig, Config};
@@ -317,7 +316,7 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
     }
     // Shared legacy identity/tool prompt assembly (single source of truth).
     // Probe failures degrade and are recorded explicitly; a caller-auth
-    // rejection is fatal here, before Tuck, Mind, LLM, safety audit or any
+    // rejection is fatal here, before Tuck, Mind, LLM or any
     // tool side effect (parent validation above stays side-effect free).
     let identity = crate::identity_prompt::build_identity_block(cfg).await;
     if let Some(err) = identity.tentacle_auth_failure.as_deref() {
@@ -350,7 +349,6 @@ async fn run_chat(cfg: &Config, input: &str, parent_job: Option<&str>, labels: B
             preference_root,
         })),
         hitl: crate::hitl::HITLApprover::default(),
-        safety: Arc::new(HttpSafetyAudit::from_env()),
         gate: Some(Arc::new(gate)),
         scope: env!("CARGO_PKG_NAME").to_string(),
         max_rounds: acfg.run_cycle.cycle_cap.max(1),

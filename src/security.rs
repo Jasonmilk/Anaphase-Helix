@@ -136,6 +136,26 @@ impl GateVerdict {
         matches!(self, Self::Pass | Self::HardOverride | Self::Observed(_))
     }
 
+    /// R2-C2 sole-gate permit (Foundation only): only an explicit `Pass`
+    /// (Tuck `decision=pass` with `observe_only=false`) may execute a tool.
+    /// Legacy `permits()` keeps its existing semantics for non-Foundation
+    /// callers. `Observed`, `HardOverride`, `HitlRequired`, `Reject`,
+    /// `AuthFailure` and `GateUnavailable` all refuse here.
+    pub fn permits_as_sole_gate(&self) -> bool {
+        matches!(self, Self::Pass)
+    }
+
+    /// Named refusal for the C2 sole-gate path (`None` only for `Pass`).
+    /// Tuck `Reject` keeps its full rule/reason text (never a bare boolean).
+    pub fn blocked_reason_as_sole_gate(&self) -> Option<String> {
+        match self {
+            Self::Pass => None,
+            Self::Observed(reason) => Some(format!("gate_observed_not_enforcement: {reason}")),
+            Self::HardOverride => Some("gate_hard_override_not_permitted".to_string()),
+            other => Some(other.blocked_reason()),
+        }
+    }
+
     /// Stable short label for journal evidence (no policy decision is lost).
     pub fn label(&self) -> String {
         match self {

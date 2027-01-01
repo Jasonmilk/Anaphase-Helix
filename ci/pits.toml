@@ -330,3 +330,8 @@ summary  = "SD-09 CAP HTTP exposure handoff (db-agent 2027-01-01): closes the de
 id       = "R1-UPSTREAM-ERRORS"
 recorded = "2027-01-01"
 summary  = "R1 upstream-error audit (db-agent 2027-01-01): Tuck's governed gateway left an upstream connect/send failure with only the request audit row, wrote raw read-error text and had no named classification for non-2xx/empty/invalid upstream bodies; Anaphase's non-stream reasoning decoded the body before checking HTTP status and collapsed every 2xx shape failure to 'No content in response'. This pit records measured line-budget registration for the added error-classification lines in src/adapters/http_reasoning.rs; the Tuck side lives in the separate Tuck repository and is not part of this line budget."
+
+[[pit]]
+id       = "R2-C2"
+recorded = "2027-01-01"
+summary  = "R2-C2 local unified gate handoff (db-agent 2027-01-01): Tuck becomes the single Foundation policy/audit gate after local HITL. Foundation removes its local HttpSafetyAudit and admits a tool only on a Tuck Pass verdict with observe_only=false; Observed/HardOverride/hitl_required/no-gate/Transport failures fail closed, and Tuck reject reasons keep rule ids. Tuck's governed chat and security gate share one AuditChain (Tuck ADR-0009). This pit records measured line-budget registration for the added strict-permit helpers, HITL-only admission, Foundation runtime wiring and tests; default runtime remains legacy and 3b real free-API closure is pending."

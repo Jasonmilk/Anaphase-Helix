@@ -1,5 +1,5 @@
-//! Controlled main-path loop: FlowModus route, Helix-Mind memory, Tuck gate,
-//! HITL + safety audit, then Tentacle action — all journaled through the same
+//! Controlled main-path loop: FlowModus route, Helix-Mind memory, HITL,
+//! single Tuck gate (policy + audit), then Tentacle action — all journaled through the same
 //! kernel journal. Bounded rounds preserve the legacy A→B→A no-progress stop.
 
 use super::control::ControlChain;
@@ -8,7 +8,6 @@ use super::{evidence_list, report, verdict_record, Continuation, FoundationRunti
 use crate::adapters::MemoryNode;
 use crate::contract::{derive_job_id, derive_seen_bloom, Call};
 use crate::evidence::EvidenceRecord;
-use crate::hitl::HITLApprover;
 use crate::kernel::{Kernel, RouteObservation, SessionJournal, StepState};
 use crate::ledger::LedgerRecord;
 use crate::run_cycle::safety_gate;
@@ -168,14 +167,14 @@ impl FoundationRuntime {
         for step in steps {
             let params = serde_json::to_string(&step.args).map_err(|e| RuntimeError::InvalidTask(format!("serialize args: {e}")))?;
             let admission =
-                safety_gate::admit_detailed(&control.hitl, control.safety.as_ref(), &step.tool, std::slice::from_ref(&params)).await;
+                safety_gate::admit_hitl_only(&control.hitl, &step.tool, std::slice::from_ref(&params)).await;
             kernel.record_safety_checked(
                 journal,
                 &step.tool,
                 step.index,
                 admission.high_risk,
                 admission.hitl_label(),
-                admission.audit_label(),
+                Some("moved_to_tuck_gate".to_string()),
                 admission.cleared,
                 admission.refusal_reason.clone(),
             )?;
@@ -195,9 +194,9 @@ impl FoundationRuntime {
                         identity_labels: self.identity_labels.clone(),
                     };
                     let verdict = gate.check(&check).await;
-                    let permits = verdict.permits();
+                    let permits = verdict.permits_as_sole_gate();
                     let label = verdict.label();
-                    let reason = if permits { None } else { Some(verdict.blocked_reason()) };
+                    let reason = verdict.blocked_reason_as_sole_gate();
                     kernel.record_security_gate_checked(journal, &step.tool, step.index, "installed", &label, permits, reason.clone())?;
                     if let Some(reason) = reason {
                         self.block_step(kernel, journal, job_id, &step, &reason, identity_label.as_deref())?;
@@ -205,20 +204,18 @@ impl FoundationRuntime {
                     }
                 }
                 None => {
-                    let reason = if admission.high_risk { Some(HITLApprover::capability_undeclared_reason().to_string()) } else { None };
+                    let reason = Some("no_security_gate: no Tuck security gate installed for Foundation C2".to_string());
                     kernel.record_security_gate_checked(
                         journal,
                         &step.tool,
                         step.index,
                         "gate=none",
                         "gate_none",
-                        reason.is_none(),
+                        false,
                         reason.clone(),
                     )?;
-                    if let Some(reason) = reason {
-                        self.block_step(kernel, journal, job_id, &step, &reason, identity_label.as_deref())?;
-                        return Ok(true);
-                    }
+                    self.block_step(kernel, journal, job_id, &step, &reason.unwrap(), identity_label.as_deref())?;
+                    return Ok(true);
                 }
             }
             kernel.start_step(journal, &step.id)?;

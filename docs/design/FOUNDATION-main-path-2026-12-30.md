@@ -1,5 +1,7 @@
 # Foundation 主入口设计与运维说明（2026-12-30，2.5 切换就绪）
 
+> **2027-01-01 更新（ADR-0060 / R2-C2）**：Foundation 已移除本地 `HttpSafetyAudit` 前置；Tuck `/v1/security/gate` 是唯一策略+审计门，HITL 保持本地且在门之前。本文下方关于 `ANAPHASE_SAFETY_AUDIT_URL` / 本地安全审计的段落仅描述 2026-12-30 旧状态；现行合同见 [ADR-0060](../decisions/ADR-0060-foundation-tuck-gate-single-authority.md) 与 Tuck:ADR-0009。
+
 ## 当前定位
 
 Anaphase 的真实 HTTP 入口 `POST /v1/chat` 支持显式切换到已验收的 Foundation Kernel/Runtime；**默认仍是 legacy**。旧 `run_cycle` / `pipeline` 尚未归档，仍作为默认可回退路径保留。当前新路径仍是显式 opt-in，**不宣称完整权限系统**；SD-03 / SD-05 仍 OPEN。

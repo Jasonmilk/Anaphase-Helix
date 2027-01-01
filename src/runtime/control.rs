@@ -1,10 +1,9 @@
 //! Optional control chain for the Foundation runtime main path. Nothing here
-//! replaces the adapters: routing is the existing FlowModus resolver, HITL and
-//! safety audit are the existing `safety_gate` control, and the Tuck gate is
-//! the existing `SecurityGate` contract. The chain only lets the runtime call
-//! them at the right points and journal what they answered.
-
-use crate::adapters::SafetyAdapter;
+//! replaces the adapters: routing is the existing FlowModus resolver, HITL is
+//! the existing `safety_gate` control, and the Tuck gate is the existing
+//! `SecurityGate` contract and the single policy/audit gate (R2-C2). The chain
+//! only lets the runtime call them at the right points and journal what they
+//! answered.
 use crate::hitl::HITLApprover;
 use crate::kernel::RouteObservation;
 use crate::security::SecurityGate;
@@ -22,7 +21,8 @@ pub trait RoutePort: Send + Sync {
 pub struct ControlChain {
     pub route: Option<Arc<dyn RoutePort>>,
     pub hitl: HITLApprover,
-    pub safety: Arc<dyn SafetyAdapter>,
+    /// Single Tuck policy/audit gate. `None` = no gate installed; C2
+    /// Foundation blocks every tool (no local safety-audit fallback).
     pub gate: Option<Arc<dyn SecurityGate>>,
     /// Admission scope sent to Tuck `/v1/security/gate` (same source as the
     /// pipeline's `PipelineConfig.caller_scope`: the package name).

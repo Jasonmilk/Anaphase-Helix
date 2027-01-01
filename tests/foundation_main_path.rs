@@ -8,7 +8,6 @@ mod common;
 
 use anaphase::adapters::http_reasoning::HttpReasoningAdapter;
 use anaphase::adapters::mind::GrpcMindAdapter;
-use anaphase::adapters::safety_audit::HttpSafetyAudit;
 use anaphase::adapters::security_gate::HttpSecurityGate;
 use anaphase::adapters::tentacle::GrpcTentacleAdapter;
 use anaphase::config::AnaphaseConfig;
@@ -26,6 +25,7 @@ use anaphase::model_preference::{save, ModelPreference};
 use anaphase::runtime::{
     inspect_period, ControlChain, FoundationRuntime, TaskRequest, TentacleAction,
 };
+use anaphase::security::GateVerdict;
 use anaphase::session_events::{try_allocate_period_id, SessionEventStream, EventType};
 use anaphase::trace::Redaction;
 use common::{spawn_mock_tentacle, MockTentacle};
@@ -341,6 +341,11 @@ fn gate_decision_count(requests: &Arc<Mutex<Vec<HttpReq>>>) -> usize {
 enum GateMode {
     Pass,
     Reject,
+    RejectRule,
+    Observed,
+    HardOverride,
+    HitlRequired,
+    Malformed,
     Status(u16),
 }
 
@@ -358,6 +363,11 @@ fn tuck_handler(state: GateState) -> impl Fn(&HttpReq) -> (u16, String) + Send +
         match mode {
             GateMode::Pass => (200, json!({"decision":"pass","reason":"mock gate pass"}).to_string()),
             GateMode::Reject => (200, json!({"decision":"reject","reason":"mock policy denied"}).to_string()),
+            GateMode::RejectRule => (200, json!({"decision":"reject","reason":"gate=installed; effect=Deny rule=deny-numbers observe_only=false"}).to_string()),
+            GateMode::Observed => (200, json!({"decision":"pass","reason":"mock observe-only pass","observe_only":true,"effect":"Allow"}).to_string()),
+            GateMode::HardOverride => (200, json!({"decision":"hard_override","reason":"mock emergency override"}).to_string()),
+            GateMode::HitlRequired => (200, json!({"decision":"hitl_required","reason":"mock hitl required"}).to_string()),
+            GateMode::Malformed => (200, "{not-json".to_string()),
             GateMode::Status(401) => (401, json!({"error":{"type":"unauthenticated","message":"missing or bad credential"}}).to_string()),
             GateMode::Status(403) => (403, json!({"error":{"type":"forbidden","message":"caller lacks scope"}}).to_string()),
             GateMode::Status(503) => (503, json!({"error":{"type":"unavailable","message":"gate backend down"}}).to_string()),
@@ -367,7 +377,7 @@ fn tuck_handler(state: GateState) -> impl Fn(&HttpReq) -> (u16, String) + Send +
 }
 
 #[derive(Clone, Debug)]
-enum AuditMode { Allow, Reject, Http500 }
+enum AuditMode { Allow }
 
 #[derive(Clone)]
 struct AuditState { mode: Arc<Mutex<AuditMode>> }
@@ -375,8 +385,6 @@ struct AuditState { mode: Arc<Mutex<AuditMode>> }
 fn audit_handler(state: AuditState) -> impl Fn(&HttpReq) -> (u16, String) + Send + Sync + 'static {
     move |_req| match state.mode.lock().unwrap().clone() {
         AuditMode::Allow => (200, json!({"allow":true}).to_string()),
-        AuditMode::Reject => (200, json!({"allow":false,"reason":"fixture audit reject"}).to_string()),
-        AuditMode::Http500 => (500, json!({"error":"audit backend down"}).to_string()),
     }
 }
 
@@ -686,7 +694,7 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
     assert_eq!(safety_row["data"]["kernel"]["event"]["high_risk"], false);
     assert_eq!(safety_row["data"]["kernel"]["event"]["cleared"], true);
     assert_eq!(safety_row["data"]["kernel"]["event"]["hitl_outcome"], "allowed_once");
-    assert_eq!(safety_row["data"]["kernel"]["event"]["audit_outcome"], "allow");
+    assert_eq!(safety_row["data"]["kernel"]["event"]["audit_outcome"], "moved_to_tuck_gate");
 
     // replay must agree with live state
     let replay_journal = SessionJournal::open_replay(events_dir.clone(), &period_id).unwrap();
@@ -724,9 +732,11 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
     assert_eq!(tentacle_labels.len(), 1);
     assert_eq!(tentacle_labels[0].get("identity").map(String::as_str), Some("synthetic-caller"));
     assert_eq!(tentacle_labels[0].get("tenant").map(String::as_str), Some("test"));
+    // R2-C2: the local safety-audit endpoint (still configured via env here)
+    // must never be called by the Foundation path; the Tuck gate is the single
+    // policy/audit gate.
     let audit_reqs = audit_requests.lock().unwrap().clone();
-    assert_eq!(audit_reqs.len(), 1);
-    assert_eq!(audit_reqs[0].json()["content"], "numbers");
+    assert!(audit_reqs.is_empty(), "Foundation C2 must not call the local safety audit: {audit_reqs:?}");
     let fm_reqs = flowmodus_requests.lock().unwrap().clone();
     assert!(fm_reqs.iter().any(|r| r.method == "GET" && r.path == "/api/contract"));
     assert!(fm_reqs.iter().any(|r| r.method == "POST" && r.path == "/api/route"));
@@ -760,22 +770,11 @@ async fn http_chat_foundation_main_entry_controls_fail_closed_and_legacy_read_on
         assert!(blocked_reason.starts_with(prefix.trim_start_matches("blocked: ")), "blocked_reason={blocked_reason:?}");
     }
 
-    // --- audit reject / audit unavailable: Block, never reach gate or Tentacle ---
+    // R2-C2: local audit modes no longer influence Foundation authorization.
+    // Restore the Tuck gate to pass for the HITL/no-progress cases below.
     *gate_state.mode.lock().unwrap() = GateMode::Pass;
-    for (mode, prefix) in [(AuditMode::Reject, "blocked: audit_rejected"), (AuditMode::Http500, "blocked: audit_unavailable: safety audit returned HTTP 500")] {
-        *audit_state.mode.lock().unwrap() = mode;
-        let gate_before = gate_decision_count(&gate_requests);
-        let tentacle_before = captured_traces.all().len();
-        let (status, body) = post_chat(&client, &base, json!({"message": "audit failure case"})).await;
-        assert_eq!(status, 200, "body={body}");
-        assert_eq!(body["done"], false);
-        assert!(body["reason"].as_str().unwrap().starts_with(prefix), "body={body}");
-        assert_eq!(gate_decision_count(&gate_requests), gate_before, "audit block must happen before Tuck check");
-        assert_eq!(captured_traces.all().len(), tentacle_before);
-    }
 
     // --- HITL unavailable (default approver): high-risk blocked, no gate/Tentacle ---
-    *audit_state.mode.lock().unwrap() = AuditMode::Allow;
     *llm_state.mode.lock().unwrap() = LlmMode::SuccessHighRisk;
     let gate_before = gate_decision_count(&gate_requests);
     let tentacle_before = captured_traces.all().len();
@@ -1345,9 +1344,6 @@ async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
     let (llm_url, _) = spawn_http(llm_handler(llm_state)).await;
     let gate_state = GateState { mode: Arc::new(Mutex::new(GateMode::Pass)) };
     let (tuck_url, gate_requests) = spawn_http(tuck_handler(gate_state)).await;
-    let audit_state = AuditState { mode: Arc::new(Mutex::new(AuditMode::Allow)) };
-    let (audit_url, _) = spawn_http(audit_handler(audit_state)).await;
-
     let outcomes = [
         (ApprovalOutcome::AllowedOnce, None, "allowed_once"),
         (ApprovalOutcome::Rejected, Some("blocked: hitl_rejected:"), "rejected"),
@@ -1366,7 +1362,6 @@ async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
         let control = ControlChain {
             route: None,
             hitl,
-            safety: Arc::new(HttpSafetyAudit::new(Some(format!("{audit_url}/audit")))),
             gate: Some(Arc::new(gate)),
             scope: "anaphase".into(),
             max_rounds: 3,
@@ -1387,6 +1382,7 @@ async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
         let safety = rows.iter().find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("safety_checked"))).expect("safety row");
         assert_eq!(safety["data"]["kernel"]["event"]["high_risk"], true);
         assert_eq!(safety["data"]["kernel"]["event"]["hitl_outcome"], label);
+        assert_eq!(safety["data"]["kernel"]["event"]["audit_outcome"], "moved_to_tuck_gate");
         match expected_block {
             None => {
                 assert_eq!(report.status, JobStatus::Completed, "report={report:?}");
@@ -1400,12 +1396,348 @@ async fn runtime_hitl_outcomes_keep_closed_set_and_only_allow_executes() {
                 assert_eq!(captured_traces.all().len(), before, "blocked high-risk never reaches Tentacle");
                 assert_eq!(gate_decision_count(&gate_requests), gate_before, "HITL block stops before Tuck check");
                 assert_eq!(safety["data"]["kernel"]["event"]["cleared"], false);
-                assert!(safety["data"]["kernel"]["event"]["audit_outcome"].is_null());
             }
         }
         let inspected = inspect_period(&events_dir, &report.period_id).unwrap();
         assert_eq!(inspected.status, "kernel");
     }
+}
+
+// ---------- R2-C2: Foundation single Tuck gate boundary ----------
+
+struct C2Run {
+    report: anaphase::runtime::TaskReport,
+    rows: Vec<Value>,
+    gate_before: usize,
+    gate_after: usize,
+    tentacle_before: usize,
+    tentacle_after: usize,
+}
+
+async fn run_c2_runtime(
+    tag: &str,
+    gate_mode: GateMode,
+    include_gate: bool,
+    hitl: HITLApprover,
+    llm_mode: LlmMode,
+) -> C2Run {
+    let dir = temp_dir(tag);
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let (mind_url, _) = spawn_mock_mind().await;
+    let high_risk = matches!(llm_mode, LlmMode::SuccessHighRisk);
+    let (tool, data) = if high_risk { ("rm", r#"{"removed":true}"#) } else { ("numbers", r#"{"series":[7,7]}"#) };
+    let tentacle_mock = MockTentacle::new().with_tool(tool, data);
+    let (tentacle_url, captured_traces, shutdown_tx, handle) = spawn_mock_tentacle(tentacle_mock).await;
+    common::keep_mock_alive(shutdown_tx);
+    std::mem::forget(handle);
+    let llm_state = LlmState { mode: Arc::new(Mutex::new(llm_mode)), aba_index: Arc::new(Mutex::new(0)) };
+    let (llm_url, _) = spawn_http(llm_handler(llm_state)).await;
+    let gate_state = GateState { mode: Arc::new(Mutex::new(gate_mode)) };
+    let (tuck_url, gate_requests) = spawn_http(tuck_handler(gate_state)).await;
+    let mut cfg = AnaphaseConfig::default();
+    cfg.reasoning_endpoint = Some(llm_url);
+    cfg.reasoning_model = Some("mock-model".into());
+    let mind = GrpcMindAdapter::new(&mind_url, Default::default()).await.unwrap();
+    let reason = HttpReasoningAdapter::new(&cfg, None);
+    let tentacle = GrpcTentacleAdapter::new(&tentacle_url, common::tentacle_credential()).await.unwrap();
+    let gate: Option<Arc<dyn anaphase::security::SecurityGate>> = if include_gate {
+        Some(Arc::new(HttpSecurityGate::new(&format!("{tuck_url}/v1/security/gate"), Duration::from_millis(800))))
+    } else {
+        None
+    };
+    let control = ControlChain { route: None, hitl, gate, scope: "anaphase".into(), max_rounds: 3 };
+    let runtime = FoundationRuntime::new(
+        Arc::new(mind),
+        Arc::new(reason),
+        Arc::new(TentacleAction::new(tentacle)),
+        events_dir,
+        Redaction::new(vec![]),
+        Arc::new(FixedClock(1_800_000_100)),
+        BTreeMap::from([("identity".to_string(), "synthetic-caller".to_string())]),
+    )
+    .with_control(control);
+    let gate_before = gate_decision_count(&gate_requests);
+    let tentacle_before = captured_traces.all().len();
+    let input = if high_risk { "please remove things" } else { "What is 7 + 7?" };
+    let report = runtime.run_task(TaskRequest { input: input.to_string() }).await.unwrap();
+    let rows = read_journal_rows(&report.journal_path);
+    let gate_after = gate_decision_count(&gate_requests);
+    let tentacle_after = captured_traces.all().len();
+    println!(
+        "C2[{tag}] gate_calls={gate_before}->{gate_after} tentacle_calls={tentacle_before}->{tentacle_after} status={:?} reason={:?}",
+        report.status, report.failure_reason
+    );
+    C2Run {
+        report,
+        rows,
+        gate_before,
+        gate_after,
+        tentacle_before,
+        tentacle_after,
+    }
+}
+
+fn event<'a>(rows: &'a [Value], kind: &str) -> &'a Value {
+    rows.iter()
+        .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!(kind)))
+        .unwrap_or_else(|| panic!("missing kernel event {kind}"))
+}
+
+fn assert_blocked_before_tentacle(run: &C2Run, prefix: &str) {
+    assert_eq!(run.report.status, JobStatus::Failed, "report={:?}", run.report);
+    let reason = run.report.failure_reason.as_deref().unwrap_or("");
+    assert!(reason.starts_with(prefix), "expected {prefix:?}, got {reason:?}");
+    assert_eq!(run.tentacle_after, run.tentacle_before, "blocked call must not execute Tentacle");
+    assert!(
+        run.rows.iter().any(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("step_blocked"))),
+        "blocked call must journal step_blocked"
+    );
+    for kind in ["step_started", "step_finished"] {
+        assert!(
+            !run.rows.iter().any(|r| r.pointer("/data/kernel/event/kind") == Some(&json!(kind))),
+            "blocked call must not emit {kind}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hitl_rejected_blocks_before_tuck_gate() {
+    let hitl = HITLApprover::new(Arc::new(|_cmd: &str, _args: &[String]| ApprovalOutcome::Rejected));
+    let run = run_c2_runtime("c2-hitl-rejected", GateMode::Pass, true, hitl, LlmMode::SuccessHighRisk).await;
+    assert_blocked_before_tentacle(&run, "blocked: hitl_rejected:");
+    assert_eq!(run.gate_after, run.gate_before, "HITL rejection must stop before Tuck gate");
+    let safety = event(&run.rows, "safety_checked");
+    assert_eq!(safety["data"]["kernel"]["event"]["hitl_outcome"], "rejected");
+    assert_eq!(safety["data"]["kernel"]["event"]["cleared"], false);
+    assert_eq!(safety["data"]["kernel"]["event"]["audit_outcome"], "moved_to_tuck_gate");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hitl_unavailable_blocks_before_tuck_gate() {
+    let run = run_c2_runtime("c2-hitl-unavailable", GateMode::Pass, true, HITLApprover::default(), LlmMode::SuccessHighRisk).await;
+    assert_blocked_before_tentacle(&run, "blocked: hitl_unavailable:");
+    assert_eq!(run.gate_after, run.gate_before, "unavailable HITL must stop before Tuck gate");
+    let safety = event(&run.rows, "safety_checked");
+    assert_eq!(safety["data"]["kernel"]["event"]["hitl_outcome"], "unavailable");
+    assert_eq!(safety["data"]["kernel"]["event"]["audit_outcome"], "moved_to_tuck_gate");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tuck_reject_reason_preserves_rule_id() {
+    let run = run_c2_runtime("c2-reject-rule", GateMode::RejectRule, true, HITLApprover::default(), LlmMode::SuccessNumbers).await;
+    assert_blocked_before_tentacle(&run, "blocked: gate_reject:");
+    let reason = run.report.failure_reason.as_deref().unwrap_or("");
+    assert!(reason.contains("rule=deny-numbers"), "Tuck rule id must survive: {reason:?}");
+    assert_eq!(run.gate_after, run.gate_before + 1);
+    let gate = event(&run.rows, "security_gate_checked");
+    assert_eq!(gate["data"]["kernel"]["event"]["verdict"], "reject");
+    assert_eq!(gate["data"]["kernel"]["event"]["permits"], false);
+    assert!(gate["data"]["kernel"]["event"]["reason"].as_str().unwrap_or("").contains("rule=deny-numbers"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tuck_gate_hitl_required_blocks() {
+    let run = run_c2_runtime("c2-gate-hitl-required", GateMode::HitlRequired, true, HITLApprover::default(), LlmMode::SuccessNumbers).await;
+    assert_blocked_before_tentacle(&run, "blocked: gate_hitl_required:");
+    assert_eq!(run.gate_after, run.gate_before + 1);
+    let gate = event(&run.rows, "security_gate_checked");
+    assert_eq!(gate["data"]["kernel"]["event"]["verdict"], "hitl_required");
+    assert_eq!(gate["data"]["kernel"]["event"]["permits"], false);
+}
+
+#[test]
+fn gate_observed_not_permission_blocks() {
+    let observed = GateVerdict::Observed("observe-only pass".into());
+    assert!(!observed.permits_as_sole_gate(), "Observed must not permit under C2");
+    assert_eq!(observed.permits(), true, "legacy permits() is unchanged");
+    assert!(observed
+        .blocked_reason_as_sole_gate()
+        .unwrap()
+        .starts_with("gate_observed_not_enforcement"));
+    assert!(GateVerdict::HardOverride.blocked_reason_as_sole_gate().is_some());
+    assert!(!GateVerdict::HardOverride.permits_as_sole_gate());
+    assert!(GateVerdict::Pass.permits_as_sole_gate());
+    assert!(GateVerdict::Pass.blocked_reason_as_sole_gate().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gate_observe_only_true_blocks() {
+    let run = run_c2_runtime("c2-observed", GateMode::Observed, true, HITLApprover::default(), LlmMode::SuccessNumbers).await;
+    assert_blocked_before_tentacle(&run, "blocked: gate_observed_not_enforcement");
+    assert_eq!(run.gate_after, run.gate_before + 1);
+    let gate = event(&run.rows, "security_gate_checked");
+    assert_eq!(gate["data"]["kernel"]["event"]["verdict"], "observed");
+    assert_eq!(gate["data"]["kernel"]["event"]["permits"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hard_override_not_accepted_in_c2() {
+    let run = run_c2_runtime("c2-hard-override", GateMode::HardOverride, true, HITLApprover::default(), LlmMode::SuccessNumbers).await;
+    assert_blocked_before_tentacle(&run, "blocked: gate_hard_override_not_permitted");
+    assert_eq!(run.gate_after, run.gate_before + 1);
+    let gate = event(&run.rows, "security_gate_checked");
+    assert_eq!(gate["data"]["kernel"]["event"]["verdict"], "hard_override");
+    assert_eq!(gate["data"]["kernel"]["event"]["permits"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_gate_blocks_even_low_risk() {
+    let run = run_c2_runtime("c2-no-gate", GateMode::Pass, false, HITLApprover::default(), LlmMode::SuccessNumbers).await;
+    assert_blocked_before_tentacle(&run, "blocked: no_security_gate");
+    assert_eq!(run.gate_after, run.gate_before, "no gate configured means no gate call");
+    let gate = event(&run.rows, "security_gate_checked");
+    assert_eq!(gate["data"]["kernel"]["event"]["presence"], "gate=none");
+    assert_eq!(gate["data"]["kernel"]["event"]["verdict"], "gate_none");
+    assert_eq!(gate["data"]["kernel"]["event"]["permits"], false);
+    let safety = event(&run.rows, "safety_checked");
+    assert_eq!(safety["data"]["kernel"]["event"]["audit_outcome"], "moved_to_tuck_gate");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tuck_gate_401_403_blocks() {
+    for (mode, prefix, label) in [
+        (GateMode::Status(401), "blocked: gate_auth_failed:", "auth_failed:unauthenticated"),
+        (GateMode::Status(403), "blocked: gate_insufficient_scope:", "auth_failed:insufficient_scope"),
+    ] {
+        let run = run_c2_runtime("c2-auth", mode, true, HITLApprover::default(), LlmMode::SuccessNumbers).await;
+        assert_blocked_before_tentacle(&run, prefix);
+        assert_eq!(run.gate_after, run.gate_before + 1);
+        let gate = event(&run.rows, "security_gate_checked");
+        assert_eq!(gate["data"]["kernel"]["event"]["verdict"], label);
+        assert_eq!(gate["data"]["kernel"]["event"]["permits"], false);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tuck_gate_unavailable_blocks() {
+    let run = run_c2_runtime("c2-gate-503", GateMode::Status(503), true, HITLApprover::default(), LlmMode::SuccessNumbers).await;
+    assert_blocked_before_tentacle(&run, "blocked: gate_unavailable");
+    assert_eq!(run.gate_after, run.gate_before + 1);
+    let gate = event(&run.rows, "security_gate_checked");
+    assert_eq!(gate["data"]["kernel"]["event"]["verdict"], "gate_unavailable");
+    assert_eq!(gate["data"]["kernel"]["event"]["permits"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tuck_gate_malformed_response_blocks() {
+    let run = run_c2_runtime("c2-gate-malformed", GateMode::Malformed, true, HITLApprover::default(), LlmMode::SuccessNumbers).await;
+    assert_blocked_before_tentacle(&run, "blocked: gate_unavailable");
+    assert_eq!(run.gate_after, run.gate_before + 1);
+    let gate = event(&run.rows, "security_gate_checked");
+    assert_eq!(gate["data"]["kernel"]["event"]["verdict"], "gate_unavailable");
+    assert_eq!(gate["data"]["kernel"]["event"]["permits"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn safety_audit_url_unset_or_set_cannot_permit_foundation_tool() {
+    struct EnvGuard;
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            std::env::remove_var("ANAPHASE_SAFETY_AUDIT_URL");
+        }
+    }
+    let _guard = EnvGuard;
+    let dir = temp_dir("c2-safety-env");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let (mind_url, _) = spawn_mock_mind().await;
+    let tentacle_mock = MockTentacle::new().with_tool("numbers", r#"{"series":[7,7]}"#);
+    let (tentacle_url, captured_traces, shutdown_tx, handle) = spawn_mock_tentacle(tentacle_mock).await;
+    common::keep_mock_alive(shutdown_tx);
+    std::mem::forget(handle);
+    let llm_state = LlmState { mode: Arc::new(Mutex::new(LlmMode::SuccessNumbers)), aba_index: Arc::new(Mutex::new(0)) };
+    let (llm_url, _) = spawn_http(llm_handler(llm_state)).await;
+    let gate_state = GateState { mode: Arc::new(Mutex::new(GateMode::RejectRule)) };
+    let (tuck_url, _) = spawn_http(tuck_handler(gate_state.clone())).await;
+    let audit_state = AuditState { mode: Arc::new(Mutex::new(AuditMode::Allow)) };
+    let (audit_url, audit_requests) = spawn_http(audit_handler(audit_state)).await;
+    std::env::set_var("ANAPHASE_SAFETY_AUDIT_URL", format!("{audit_url}/audit"));
+
+    let make_runtime = |tag: &str| {
+        let events = events_dir.join(tag);
+        std::fs::create_dir_all(&events).unwrap();
+        let cfg = {
+            let mut cfg = AnaphaseConfig::default();
+            cfg.reasoning_endpoint = Some(llm_url.clone());
+            cfg.reasoning_model = Some("mock-model".into());
+            cfg
+        };
+        let reason = HttpReasoningAdapter::new(&cfg, None);
+        let control = ControlChain {
+            route: None,
+            hitl: HITLApprover::default(),
+            gate: Some(Arc::new(HttpSecurityGate::new(&format!("{tuck_url}/v1/security/gate"), Duration::from_millis(800)))),
+            scope: "anaphase".into(),
+            max_rounds: 3,
+        };
+        (events, cfg, reason, control)
+    };
+
+    // Set to an allow-returning local audit endpoint: a Tuck reject must block.
+    let (events, cfg, reason, control) = make_runtime("set-reject");
+    let mind = GrpcMindAdapter::new(&mind_url, Default::default()).await.unwrap();
+    let tentacle = GrpcTentacleAdapter::new(&tentacle_url, common::tentacle_credential()).await.unwrap();
+    let runtime = FoundationRuntime::new(
+        Arc::new(mind),
+        Arc::new(reason),
+        Arc::new(TentacleAction::new(tentacle)),
+        events,
+        Redaction::new(vec![]),
+        Arc::new(FixedClock(1_800_000_200)),
+        BTreeMap::new(),
+    )
+    .with_control(control);
+    let before = captured_traces.all().len();
+    let report = runtime.run_task(TaskRequest { input: "What is 7 + 7?".into() }).await.unwrap();
+    assert_eq!(report.status, JobStatus::Failed);
+    assert!(report.failure_reason.as_deref().unwrap_or("").starts_with("blocked: gate_reject:"));
+    assert_eq!(captured_traces.all().len(), before);
+    assert_eq!(audit_requests.lock().unwrap().len(), 0, "env target must not be called");
+    let _ = cfg;
+
+    // Tuck pass with the same env still executes (the permit comes from Tuck).
+    *gate_state.mode.lock().unwrap() = GateMode::Pass;
+    let (events, cfg, reason, control) = make_runtime("set-pass");
+    let mind = GrpcMindAdapter::new(&mind_url, Default::default()).await.unwrap();
+    let tentacle = GrpcTentacleAdapter::new(&tentacle_url, common::tentacle_credential()).await.unwrap();
+    let runtime = FoundationRuntime::new(
+        Arc::new(mind),
+        Arc::new(reason),
+        Arc::new(TentacleAction::new(tentacle)),
+        events,
+        Redaction::new(vec![]),
+        Arc::new(FixedClock(1_800_000_201)),
+        BTreeMap::new(),
+    )
+    .with_control(control);
+    let report = runtime.run_task(TaskRequest { input: "What is 7 + 7?".into() }).await.unwrap();
+    assert_eq!(report.status, JobStatus::Completed, "report={report:?}");
+    assert_eq!(captured_traces.all().len(), before + 1);
+    assert_eq!(audit_requests.lock().unwrap().len(), 0);
+    let _ = cfg;
+
+    // Unset + Tuck reject still blocks.
+    std::env::remove_var("ANAPHASE_SAFETY_AUDIT_URL");
+    *gate_state.mode.lock().unwrap() = GateMode::RejectRule;
+    let (events, cfg, reason, control) = make_runtime("unset-reject");
+    let mind = GrpcMindAdapter::new(&mind_url, Default::default()).await.unwrap();
+    let tentacle = GrpcTentacleAdapter::new(&tentacle_url, common::tentacle_credential()).await.unwrap();
+    let runtime = FoundationRuntime::new(
+        Arc::new(mind),
+        Arc::new(reason),
+        Arc::new(TentacleAction::new(tentacle)),
+        events,
+        Redaction::new(vec![]),
+        Arc::new(FixedClock(1_800_000_202)),
+        BTreeMap::new(),
+    )
+    .with_control(control);
+    let report = runtime.run_task(TaskRequest { input: "What is 7 + 7?".into() }).await.unwrap();
+    assert_eq!(report.status, JobStatus::Failed);
+    assert!(report.failure_reason.as_deref().unwrap_or("").starts_with("blocked: gate_reject:"));
+    assert_eq!(captured_traces.all().len(), before + 1);
+    let _ = cfg;
 }
 
 // ---------- Real binaries E2E: real Anaphase + real Tentacle + real Tuck gate ----------
@@ -1446,6 +1778,10 @@ async fn wait_tcp_port(port: u16, what: &str) {
 }
 
 fn write_real_tuck_config(dir: &Path, port: u16, gate_secret: &str) -> PathBuf {
+    write_real_tuck_config_with_anchor(dir, port, gate_secret, None)
+}
+
+fn write_real_tuck_config_with_anchor(dir: &Path, port: u16, gate_secret: &str, anchor_key: Option<&Path>) -> PathBuf {
     use sha2::{Digest, Sha256};
     let hash: String = Sha256::digest(gate_secret.as_bytes())
         .iter()
@@ -1457,6 +1793,10 @@ fn write_real_tuck_config(dir: &Path, port: u16, gate_secret: &str) -> PathBuf {
         r#"[{"id":"allow-numbers-anaphase","scope":"anaphase","capability":"numbers","effect":"allow"}]"#,
     )
     .unwrap();
+    let anchor = match anchor_key {
+        Some(key) => format!("audit_anchor_every = 1\naudit_anchor_key = \"{}\"\n", key.display()),
+        None => String::new(),
+    };
     let config = format!(
         r#"[server]
 host = "127.0.0.1"
@@ -1477,6 +1817,7 @@ api_key = "{}"
 audit_path = "{}"
 access_rules_path = "{}"
 access_observe_only = false
+{anchor}
 
 [[gateway.gate_auth_keys]]
 key_id = "anaphase-e2e"
@@ -1685,5 +2026,277 @@ async fn foundation_http_chat_real_tentacle_caller_key_and_real_tuck_gate() {
     assert!(!all_logs.contains("Bearer "), "Authorization header leaked into real E2E logs");
     println!("--- REAL ANAPHASE + TENTACLE + TUCK E2E LOGS (secret-scan clean) ---");
     println!("{all_logs}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: requires built helix-tentacle and Tuck binaries; local loopback only"]
+async fn foundation_local_tuck_tentacle_toolchain_requires_hitl_and_gate_pass() {
+    let dir = temp_dir("c2-real-toolchain");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let caller_key = common::tentacle_caller_key_value().to_string();
+    let caller_secret = caller_key.split_once('.').unwrap().1.to_string();
+    let keys_path = common::write_test_caller_keys_file();
+
+    let tentacle_port = free_port();
+    let (mut tentacle_child, tentacle_out, tentacle_err) = spawn_logged(
+        &real_binary("TENTACLE_BIN", "../helix-tentacle/target/debug/tentacle"),
+        &[
+            "--transport".into(),
+            "grpc".into(),
+            "--plugins-dir".into(),
+            format!("{}/../helix-tentacle/fixtures", env!("CARGO_MANIFEST_DIR")),
+            "--grpc-port".into(),
+            tentacle_port.to_string(),
+            "--caller-keys".into(),
+            keys_path.display().to_string(),
+        ],
+        &dir,
+        "tentacle",
+    );
+    wait_tcp_port(tentacle_port, "real tentacle").await;
+    let tentacle_url = format!("http://127.0.0.1:{tentacle_port}");
+
+    let tuck_port = free_port();
+    let gate_secret = format!("synthetic-{}", uuid::Uuid::new_v4());
+    let gate_token = format!("anaphase-e2e.{gate_secret}");
+    let tuck_config = write_real_tuck_config(&dir, tuck_port, &gate_secret);
+    let tuck_bin = real_binary("TUCK_BIN", "../Tuck/target/debug/tuck");
+    let (mut tuck_child, tuck_out, tuck_err) = spawn_logged(
+        &tuck_bin,
+        &["-c".into(), tuck_config.display().to_string()],
+        &dir,
+        "tuck",
+    );
+    wait_tcp_port(tuck_port, "real tuck").await;
+    let tuck_url = format!("http://127.0.0.1:{tuck_port}");
+
+    let (mind_url, _) = spawn_mock_mind().await;
+    let llm_state = LlmState { mode: Arc::new(Mutex::new(LlmMode::SuccessNumbers)), aba_index: Arc::new(Mutex::new(0)) };
+    let (llm_url, _) = spawn_http(llm_handler(llm_state)).await;
+    let (flowmodus_url, _) = spawn_http(flowmodus_handler(llm_url.clone())).await;
+    // A local allow-returning safety-audit fixture is deliberately configured:
+    // Foundation C2 must not call it and it must not gate the tool.
+    let audit_state = AuditState { mode: Arc::new(Mutex::new(AuditMode::Allow)) };
+    let (audit_url, audit_requests) = spawn_http(audit_handler(audit_state)).await;
+
+    let port = free_port();
+    let config_path = write_config(&dir, port, &events_dir, &mind_url, &tentacle_url, &llm_url, &flowmodus_url, &tuck_url);
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_anaphase"))
+        .arg("--config").arg(&config_path)
+        .arg("--runtime").arg("foundation")
+        .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("ANAPHASE_SECURITY_GATE_URL")
+        .env_remove("ANAPHASE_TUCK_CONFIG")
+        .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
+        .env(anaphase::http_auth::ENV_CAP_HTTP_ALLOW_UNAUTHENTICATED, "1")
+        .env("ANAPHASE_SAFETY_AUDIT_URL", &audit_url)
+        .env("ANAPHASE_SECURITY_GATE_TOKEN", &gate_token)
+        .env("ANAPHASE_TENTACLE_CALLER_KEY", &caller_key)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut child = wait_ready_or_panic(&client, &base, child).await;
+
+    // Side-effect readings BEFORE the governed tool call: no local audit
+    // request, no Tentacle execution, and the Tuck chain row count is the
+    // baseline for the post-call delta.
+    let audit_before = audit_requests.lock().unwrap().len();
+    let tentacle_execs_before = read_log_pair(&tentacle_out, &tentacle_err).matches("execute tool=numbers").count();
+    assert_eq!(audit_before, 0, "no local safety-audit request before the turn");
+    assert_eq!(tentacle_execs_before, 0, "no Tentacle execution before the turn");
+    let chain = dir.join("tuck-gateway-audit.chain");
+    let chain_rows_before = std::fs::read_to_string(&chain).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).count();
+
+    let (status, body) = post_chat(&client, &base, json!({"message": "What is 7 + 7?"})).await;
+    assert_eq!(status, 200, "body={body}");
+    assert_eq!(body["success"], true, "body={body}");
+    assert_eq!(body["reply"], "The answer is 14.");
+    let period_id = body["period_id"].as_str().unwrap().to_string();
+    let rows = read_journal_rows(body["journal_path"].as_str().unwrap());
+    let safety = event(&rows, "safety_checked");
+    assert_eq!(safety["data"]["kernel"]["event"]["high_risk"], false);
+    assert_eq!(safety["data"]["kernel"]["event"]["hitl_outcome"], "allowed_once");
+    assert_eq!(safety["data"]["kernel"]["event"]["cleared"], true);
+    assert_eq!(safety["data"]["kernel"]["event"]["audit_outcome"], "moved_to_tuck_gate");
+    let gate = event(&rows, "security_gate_checked");
+    assert_eq!(gate["data"]["kernel"]["event"]["verdict"], "pass");
+    assert_eq!(gate["data"]["kernel"]["event"]["permits"], true);
+    assert!(rows.iter().any(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("step_finished"))));
+    assert!(rows.iter().any(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("job_completed"))));
+    let audit_after = audit_requests.lock().unwrap().len();
+    assert_eq!(audit_after, 0, "Foundation C2 must not call local safety audit");
+
+    let chain_rows_after = std::fs::read_to_string(&chain).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()).count();
+    assert_eq!(chain_rows_after, chain_rows_before + 1, "exactly one new Tuck chain row for the governed call");
+    let chain_rows: Vec<Value> = std::fs::read_to_string(&chain)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .collect();
+    let gate_rows: Vec<&Value> = chain_rows
+        .iter()
+        .filter(|r| r["payload"]["source"] == "security_gate")
+        .collect();
+    let for_period: Vec<&&Value> = gate_rows
+        .iter()
+        .filter(|r| r["payload"]["job_id"] == period_id.as_str())
+        .collect();
+    assert_eq!(for_period.len(), 1, "exactly one Tuck gate audit row for the period: {gate_rows:?}");
+    assert_eq!(for_period[0]["payload"]["decision"], "pass");
+    assert_eq!(for_period[0]["payload"]["tool"], "numbers");
+    let verify = std::process::Command::new(&tuck_bin)
+        .args(["--verify-chain", chain.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        verify.status.success(),
+        "Tuck chain verify failed: {} {}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    let tentacle_logs = read_log_pair(&tentacle_out, &tentacle_err);
+    let tentacle_execs_after = tentacle_logs.matches("execute tool=numbers").count();
+    assert_eq!(tentacle_execs_after, tentacle_execs_before + 1, "real Tentacle must execute numbers exactly once");
+    println!(
+        "REAL C2 toolchain: local_audit_requests={audit_before}->{audit_after} tentacle_execs={tentacle_execs_before}->{tentacle_execs_after} tuck_chain_rows={chain_rows_before}->{chain_rows_after} gate_rows_for_period={} verify_ok=true",
+        for_period.len()
+    );
+    let _ = child.kill().await;
+    let out = child.wait_with_output().await.unwrap();
+    let _ = tentacle_child.kill();
+    let _ = tentacle_child.wait();
+    let _ = tuck_child.kill();
+    let _ = tuck_child.wait();
+    let tuck_logs = read_log_pair(&tuck_out, &tuck_err);
+    let all_logs = format!(
+        "{tentacle_logs}\n{tuck_logs}\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    for secret in [caller_secret.as_str(), gate_secret.as_str()] {
+        assert!(!all_logs.contains(secret), "secret leaked in C2 real toolchain logs");
+    }
+    assert!(!all_logs.contains("Bearer "), "Authorization header leaked in C2 real toolchain logs");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: requires built Tuck binary with anchor; local loopback only"]
+async fn b17_probe_remains_governed_with_shared_chain() {
+    let dir = temp_dir("c2-b17-shared");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+    let tuck_bin = real_binary("TUCK_BIN", "../Tuck/target/debug/tuck");
+
+    let anchor_home = dir.join("anchor-home");
+    std::fs::create_dir_all(&anchor_home).unwrap();
+    let init = std::process::Command::new(&tuck_bin)
+        .arg("--init")
+        .env("TUCK_HOME", &anchor_home)
+        .output()
+        .expect("tuck --init");
+    assert!(init.status.success(), "tuck --init failed: {}", String::from_utf8_lossy(&init.stderr));
+    let anchor_key = anchor_home.join("keys").join("private_key.hex");
+    let anchor_pub = anchor_home.join("keys").join("public_key.hex");
+    assert!(anchor_key.exists() && anchor_pub.exists(), "anchor key files missing");
+
+    let tuck_port = free_port();
+    let gate_secret = format!("synthetic-{}", uuid::Uuid::new_v4());
+    let gate_token = format!("anaphase-e2e.{gate_secret}");
+    let tuck_config = write_real_tuck_config_with_anchor(&dir, tuck_port, &gate_secret, Some(&anchor_key));
+    let (mut tuck_child, tuck_out, tuck_err) = spawn_logged(
+        &tuck_bin,
+        &["-c".into(), tuck_config.display().to_string()],
+        &dir,
+        "tuck",
+    );
+    wait_tcp_port(tuck_port, "real tuck with anchor").await;
+    let tuck_url = format!("http://127.0.0.1:{tuck_port}");
+
+    let services = spawn_services(MockTentacle::new()).await;
+    let port = free_port();
+    let config_path = write_config(
+        &dir, port, &events_dir, &services.mind_url, &services.tentacle_url,
+        &services.llm_url, &services.flowmodus_url, &tuck_url,
+    );
+    let mut cfg_text = std::fs::read_to_string(&config_path).unwrap();
+    cfg_text.push_str(&format!("tuck_config_path = \"{}\"\n", tuck_config.display()));
+    std::fs::write(&config_path, cfg_text).unwrap();
+
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_anaphase"))
+        .arg("--config").arg(&config_path)
+        .arg("--runtime").arg("foundation")
+        .env_remove("ANAPHASE_RUNTIME")
+        .env_remove("ANAPHASE_SECURITY_GATE_URL")
+        .env_remove("ANAPHASE_TUCK_CONFIG")
+        .env_remove("ANAPHASE_SAFETY_AUDIT_URL")
+        .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
+        .env(anaphase::http_auth::ENV_CAP_HTTP_ALLOW_UNAUTHENTICATED, "1")
+        .env("ANAPHASE_SECURITY_GATE_TOKEN", &gate_token)
+        .env("ANAPHASE_TENTACLE_CALLER_KEY", common::tentacle_caller_key_value())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut child = wait_ready_or_panic(&client, &base, child).await;
+    let health: Value = client.get(format!("{base}/v1/health")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(health["governance"]["state"], "governed", "health={health}");
+
+    let chain = dir.join("tuck-gateway-audit.chain");
+    let chain_rows: Vec<Value> = std::fs::read_to_string(&chain)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .collect();
+    assert!(
+        chain_rows.iter().any(|r| r["payload"]["job_id"] == "b17-governance-capability-probe"
+            && r["payload"]["source"] == "security_gate"),
+        "B17 probe must append a gate row to the shared chain"
+    );
+    let verify = std::process::Command::new(&tuck_bin)
+        .args(["--verify-chain", chain.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "verify-chain failed: {}", String::from_utf8_lossy(&verify.stdout));
+    let verify_anchors = std::process::Command::new(&tuck_bin)
+        .args([
+            "--verify-anchors",
+            chain.to_str().unwrap(),
+            "--anchor-pubkey",
+            anchor_pub.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        verify_anchors.status.success(),
+        "verify-anchors failed: {} {}",
+        String::from_utf8_lossy(&verify_anchors.stdout),
+        String::from_utf8_lossy(&verify_anchors.stderr)
+    );
+    let anchor_report: Value = serde_json::from_slice(&verify_anchors.stdout).unwrap();
+    assert_eq!(anchor_report["ok"], true);
+    assert!(anchor_report["anchors"].as_u64().unwrap() > 0, "anchor report={anchor_report}");
+    println!(
+        "B17 shared-chain anchor: governance_state={} chain_rows={} anchors_verified={} verify_ok=true",
+        health["governance"]["state"], chain_rows.len(), anchor_report["anchors"]
+    );
+
+    let _ = child.kill().await;
+    let out = child.wait_with_output().await.unwrap();
+    let _ = tuck_child.kill();
+    let _ = tuck_child.wait();
+    let tuck_logs = read_log_pair(&tuck_out, &tuck_err);
+    let all_logs = format!("{tuck_logs}\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(!all_logs.contains(&gate_secret), "gate secret leaked in B17 test logs");
     let _ = std::fs::remove_dir_all(&dir);
 }
