@@ -325,3 +325,8 @@ summary  = "Pre-switch cleanup handoff (db-agent 2026-12-31): drafts ADR-0058 fo
 id       = "SD-09"
 recorded = "2027-01-01"
 summary  = "SD-09 CAP HTTP exposure handoff (db-agent 2027-01-01): closes the default 0.0.0.0 bind and unbound-open CAP HTTP surface with a loopback default, fail-closed unbound 401 auth, a loopback-only explicit local-dev unauthenticated mode used by up only for the main Anaphase process, and minimal /v1/bind/ rebind constraints; ADR-0059 is Active after lead acceptance. This pit records measured line-budget registration for the new http_auth module and modified main/bind/config/up/lib files; SD-09 closure status is recorded in the helix-mind security ledger."
+
+[[pit]]
+id       = "R1-UPSTREAM-ERRORS"
+recorded = "2027-01-01"
+summary  = "R1 upstream-error audit (db-agent 2027-01-01): Tuck's governed gateway left an upstream connect/send failure with only the request audit row, wrote raw read-error text and had no named classification for non-2xx/empty/invalid upstream bodies; Anaphase's non-stream reasoning decoded the body before checking HTTP status and collapsed every 2xx shape failure to 'No content in response'. This pit records measured line-budget registration for the added error-classification lines in src/adapters/http_reasoning.rs; the Tuck side lives in the separate Tuck repository and is not part of this line budget."

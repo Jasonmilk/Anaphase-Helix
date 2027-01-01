@@ -158,12 +158,21 @@ impl ReasoningAdapter for HttpReasoningAdapter {
     async fn reason(&self, prompt: &str, _mode_label: &str, trace_id: &str) -> Result<String, String> {
         self.begin_round_trip();
         let resp = self.post_chat(prompt, trace_id, false).await?;
-        let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if !status.is_success() {
+            let reason = status.canonical_reason().unwrap_or("non-success status");
+            return Err(format!("upstream_http_{}: {reason}", status.as_u16()));
+        }
+        let bytes = resp.bytes().await.map_err(|_| "upstream_read_failed: body read failed".to_string())?;
+        let json: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "upstream_invalid_json: invalid JSON body".to_string())?;
         self.capture_meta(&json);
-        json["choices"][0]["message"]["content"]
-            .as_str()
-            .map(|s| s.to_string())
-            .ok_or_else(|| "No content in response".to_string())
+        match json.pointer("/choices/0/message/content") {
+            Some(serde_json::Value::String(s)) if !s.is_empty() => Ok(s.clone()),
+            Some(serde_json::Value::String(_)) => Err("upstream_empty_content: content empty".to_string()),
+            Some(_) => Err("upstream_invalid_content: content not a string".to_string()),
+            None => Err("upstream_missing_content: content missing".to_string()),
+        }
     }
 
     async fn reason_stream(

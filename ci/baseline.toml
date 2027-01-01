@@ -882,9 +882,9 @@ reason = "按 ecosystem/chain.json 的 flowmodus-serve 声明拉起/探活 FlowM
 
 [[fix_window]]
 target = "src/adapters/http_reasoning.rs"
-cap    = 13
-k_id   = "K16-M16"
-reason = "HttpReasoningAdapter 读取 Turn 锁定的 RouteSlot，按 route 裁定的 endpoint/model 发请求（凭证仍只有 config 一套）"
+cap    = 22
+k_id   = "K16-M16,R1-UPSTREAM-ERRORS"
+reason = "HttpReasoningAdapter 读取 Turn 锁定的 RouteSlot，按 route 裁定的 endpoint/model 发请求（凭证仍只有 config 一套）；R1 (2027-01-01) 非流式 reason 先判 HTTP 状态、无效 JSON/缺/空 content 具名错误，实测 449 -> 471 NOCL（既有 K16-M16 13 + R1 +9）"
 
 # ─── FOUNDATION-KR-01 (2026-12-30) ──────────────────────────────────────────
 # Kernel+runtime foundation handoff: handoff says line budget is not a
