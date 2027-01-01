@@ -11,9 +11,9 @@
 //!   2. one-time nonce — a bounded seen-set (linear cap; a real Bloom
 //!      filter is the v2 upgrade, same bounded-memory philosophy as D'-1).
 //!
-//! Unbound = open: until a human binds, every endpoint behaves exactly as
-//! before and `/v1/bind/status` honestly reports `bound: false` (按需驱动,
-//! 未配置不评判). Binding is always an explicit human action.
+//! Unbound is NOT open (ADR-0059/SD-09): `/v1/bind/status` honestly reports
+//! `bound: false`, and CAP protected routes reject unauthenticated requests
+//! with 401. Binding is always an explicit human action.
 
 use std::fs;
 use std::path::PathBuf;
@@ -153,23 +153,53 @@ pub fn save(cfg: &AnaphaseConfig, state: &Mutex<BindState>) -> Result<(), String
     Ok(())
 }
 
-/// Load a previously persisted identity (startup; best effort — a missing
-/// file simply means unbound).
-pub fn load(cfg: &AnaphaseConfig, state: &Mutex<BindState>) {
-    let Ok(path) = identity_path(cfg) else { return };
-    let Ok(body) = fs::read_to_string(&path) else { return };
-    if let Ok(dev) = serde_json::from_str::<DeviceIdentity>(&body) {
-        state.lock().unwrap().device = Some(dev);
+/// Result of loading the persisted identity. Missing/unreadable/corrupt files
+/// all leave the state unbound (which protected routes fail closed with 401);
+/// no load failure ever falls back to open or auto-binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindLoadOutcome {
+    Loaded { device_id: String },
+    Missing,
+    Invalid(String),
+}
+
+/// Load a previously persisted identity. The returned outcome is for honest
+/// startup logging; it contains no secret material.
+pub fn load(cfg: &AnaphaseConfig, state: &Mutex<BindState>) -> BindLoadOutcome {
+    let path = match identity_path(cfg) {
+        Ok(path) => path,
+        Err(e) => return BindLoadOutcome::Invalid(format!("identity path unresolved: {e}")),
+    };
+    let body = match fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return BindLoadOutcome::Missing,
+        Err(e) => return BindLoadOutcome::Invalid(format!("read failed: {e}")),
+    };
+    match serde_json::from_str::<DeviceIdentity>(&body) {
+        Ok(dev) if !dev.device_id.trim().is_empty() && !dev.secret.is_empty() => {
+            let device_id = dev.device_id.clone();
+            state.lock().unwrap().device = Some(dev);
+            BindLoadOutcome::Loaded { device_id }
+        }
+        Ok(_) => BindLoadOutcome::Invalid("identity has empty device_id or secret".into()),
+        Err(e) => BindLoadOutcome::Invalid(format!("parse failed: {e}")),
     }
 }
 
 /// Start a pairing: generates a fresh one-time code (re-pairing replaces an
-/// existing binding only after the human confirms — HITL).
+/// existing binding only after the human confirms — HITL). An active pending
+/// pairing is never silently overwritten; it must expire or be confirmed first.
 pub fn start(cfg: &AnaphaseConfig, state: &Mutex<BindState>) -> Result<serde_json::Value, String> {
     let _ = cfg; // pairing is in-memory; cfg kept for a uniform signature
-    let code = pairing_code()?;
-    let expires_at = now_secs() + PAIR_TTL_SECS;
+    let now = now_secs();
     let mut guard = state.lock().unwrap();
+    if let Some(pair) = guard.pair.as_ref() {
+        if now <= pair.expires_at {
+            return Err("pairing_already_pending".into());
+        }
+    }
+    let code = pairing_code()?;
+    let expires_at = now + PAIR_TTL_SECS;
     guard.pair = Some(Pairing { code: code.clone(), expires_at });
     let bound = guard.device.as_ref().map(|d| d.device_id.clone());
     Ok(json!({
@@ -222,12 +252,12 @@ pub fn status(state: &Mutex<BindState>) -> serde_json::Value {
 }
 
 /// Verify an `Authorization: Bearer v1.<id>.<ts>.<nonce>.<hmac>` header.
-/// Unbound → pass (the endpoint set is open until a human binds). All four
-/// checks must pass: known device, ±60s window, one-time nonce, real HMAC.
+/// Unbound → Err (fail-closed: protected routes return 401). When bound, all
+/// four checks must pass: known device, ±60s window, one-time nonce, real HMAC.
 pub fn verify_bearer(state: &Mutex<BindState>, header: Option<&str>) -> Result<(), String> {
     let mut guard = state.lock().unwrap();
     let Some(dev) = guard.device.clone() else {
-        return Ok(()); // unbound: open, honest "not bound" state
+        return Err("bind state unbound — authentication required".into());
     };
     let Some(h) = header else {
         return Err("missing Authorization header".into());

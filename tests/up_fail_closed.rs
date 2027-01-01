@@ -62,6 +62,8 @@ fn run_up_until_exit(
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
         .env_remove("ANAPHASE_SECURITY_GATE_TOKEN")
         .env_remove("ANAPHASE_SECURITY_GATE_URL")
+        .env_remove(anaphase::http_auth::ENV_CAP_HTTP_BIND)
+        .env_remove(anaphase::http_auth::ENV_CAP_HTTP_ALLOW_UNAUTHENTICATED)
         .env_remove("HELIX_TENTACLE_OPERATOR");
     for name in removes {
         cmd.env_remove(name);

@@ -1,6 +1,6 @@
 # ADR-0058：Critical 审批与模型偏好的 Foundation HTTP 合同
 
-- **状态**: Active（2027-01-01，lead 验收通过；3b 真实端点未提供，按切默认前收尾 A 验收；描述已实现合同，安全边界见 §5/§6）
+- **状态**: Active · 部分取代（2027-01-01；§5 的监听/认证边界由 ADR-0059 取代，其余 HTTP 合同仍有效）
 - **日期**: 2026-12-31
 - **仓**: anaphase-helix
 - **关联**: anaphase:ADR-0056（会话级模型偏好与 FlowModus 纯路由消费）、anaphase:ADR-0057（Foundation `/v1/chat` 契约）、Cellrix:ADR-0051（model selection consumption）、ADR-0041（period 身份）
@@ -199,6 +199,8 @@ Critical 审批续接与模型偏好 HTTP 端点已经由 `up` opt-in WebUI 真�
 - 审批只认 `request_id`，不接收/回显 handle；`operator_hint` 仅供人复制到真实 TTY，WebUI 不得执行/eval；无 approve/deny/freeze HTTP API。
 - 所有进入 Cellrix WebUI 的 428/resume 展示字段（`tool`、`critical_reason`、`action_fingerprint`、`operator_hint`、`tool_result` 等）必须按展示层规则做 HTML/文本转义；本 ADR 约束服务端字段不含 handle，不替代前端转义。
 
+> ⚠️ **部分取代（2027-01-01，ADR-0059）**：本节关于“监听 `0.0.0.0:<cap_http_port>`”“未绑定态 `verify_bearer` 直接放行”“`/v1/health` 始终免鉴权”的现状描述已失效（原句按 ADR 规则保留作历史记录）。现行默认是 `127.0.0.1`，未绑定态除 `/v1/health` 与 loopback 最小 `/v1/bind/*` 外一律 401，只有显式 loopback 本地开发模式才未鉴权；完整现行边界见 [ADR-0059](ADR-0059-cap-http-bind-and-unbound-auth.md)。§5 其余不缓存/不泄漏/转义约束与 §2–§4 HTTP 合同不变。
+
 ## 6. 后果与未决项
 
 - **正**：审批 pending/resume 与模型偏好有可测试、可核对的状态/字段/错误码单一文字事实源；真实消费端（Cellrix live-agent）与测试可据此对齐；不改变现有行为，降低“证据卡与实现口径漂移”风险。
@@ -207,3 +209,5 @@ Critical 审批续接与模型偏好 HTTP 端点已经由 `up` opt-in WebUI 真�
   - 审批注册表 TTL/容量参数已随本卡实现固定为 §3.5 所列常量；如需配置化或变更，须另开卡并同步 §3.5，不改变安全语义。
   - CAP HTTP 认证/监听边界（§5）是既存安全债务，已登记至 helix-mind 安全总账 SD-09（OPEN）；不在本 ADR 解决。在非可信网络/远程部署前必须修复，或由 Accountable 明确接受本机/可信网络边界。
   - health 探针缓存仅影响 `/v1/health` 展示，不是本 ADR 的 HTTP 契约变更；其边界由验收记录与代码测试约束，`gate_ok` 仍逐次真实探测。
+
+> ⚠️ **后续（2027-01-01）**：上述“SD-09 OPEN / §5 旧监听认证边界”条目已由 [ADR-0059](ADR-0059-cap-http-bind-and-unbound-auth.md) 部分取代，默认网络暴露关闭已在 SD-09 小修中完成；SD-09 当前状态以 helix-mind 安全总账的签收记录为准。

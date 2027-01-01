@@ -320,3 +320,8 @@ summary  = "Critical approval user face through up opt-in (db-agent 2026-12-31):
 id       = "PRE-SWITCH-CLEANUP"
 recorded = "2026-12-31"
 summary  = "Pre-switch cleanup handoff (db-agent 2026-12-31): drafts ADR-0058 for the Foundation Critical approval/model-preference HTTP contract; bounds ApprovalRegistry pending/consumed memory with TTL and capacity; adds a short-TTL single-flight cache only for /v1/health probes while keeping gate_ok uncached; adds live-agent action failure/anchor tests and serve/live-agent process-group teardown. This pit records measured line-budget registration for growth in src/runtime/approval.rs, src/health.rs and src/main.rs, not an unrelated defect."
+
+[[pit]]
+id       = "SD-09"
+recorded = "2027-01-01"
+summary  = "SD-09 CAP HTTP exposure handoff (db-agent 2027-01-01): closes the default 0.0.0.0 bind and unbound-open CAP HTTP surface with a loopback default, fail-closed unbound 401 auth, a loopback-only explicit local-dev unauthenticated mode used by up only for the main Anaphase process, and minimal /v1/bind/ rebind constraints; ADR-0059 is Active after lead acceptance. This pit records measured line-budget registration for the new http_auth module and modified main/bind/config/up/lib files; SD-09 closure status is recorded in the helix-mind security ledger."

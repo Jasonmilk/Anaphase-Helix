@@ -105,6 +105,12 @@ pub struct AnaphaseConfig {
     pub cap_http_enabled: bool,
     /// Listening port for HTTP CAP server
     pub cap_http_port: u16,
+    /// Explicit CAP HTTP bind IP literal; `None` = loopback default (ADR-0059).
+    #[serde(default)]
+    pub cap_http_bind: Option<String>,
+    /// Explicit loopback-only local-dev unauthenticated mode; default off (ADR-0059).
+    #[serde(default)]
+    pub cap_http_allow_unauthenticated: bool,
 
     // New: LLM HTTP reasoning fields
     pub reasoning_endpoint: Option<String>, pub flowmodus_contract_endpoint: Option<String>,
@@ -407,6 +413,8 @@ impl Default for AnaphaseConfig {
             cellrix_endpoint: None,
             cap_http_enabled: false,
             cap_http_port: 50061,
+            cap_http_bind: None,
+            cap_http_allow_unauthenticated: false,
 
             reasoning_endpoint: None, flowmodus_contract_endpoint: None,
             reasoning_model: None,
@@ -534,6 +542,8 @@ mod tests {
                 cellrix_endpoint: None,
                 cap_http_enabled: true,
                 cap_http_port: 50061,
+                cap_http_bind: None,
+                cap_http_allow_unauthenticated: false,
                 reasoning_endpoint: None, flowmodus_contract_endpoint: None,
                 reasoning_model: None,
                 reasoning_supplier_id: None,

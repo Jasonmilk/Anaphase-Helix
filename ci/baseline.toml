@@ -239,11 +239,11 @@ reason = "sees the impasse as it happens and reports it at the source, because t
 [[fix_window]]
 target = "src/main.rs"
 cap    = 175
-k_id   = "B22,B17,K16-M2,K16-M16,K17-L2-CLAIM,SD-01,FOUNDATION-MAINPATH-02"
+k_id   = "B22,B17,K16-M2,K16-M16,K17-L2-CLAIM,SD-01,FOUNDATION-MAINPATH-02,SD-09"
 reason = "K16 M2 (2026-10-09): the door on `do` is now INSTALLED on the production path — `resolve_pipeline` used to be the end of the line, and `security.rs` had recorded since 2026-09-20 that no gate was installed anywhere (`with_security_gate` was called only from tests). The wiring is observation-only: Tuck answers `pass` and NAMES `gate=none` when no admission table is loaded, so behaviour is unchanged (that naming is the point: an absent door must not look like a door that passed). The 17 lines are the wiring plus the comment explaining why the endpoint is DERIVED from `tuck_endpoint` rather than given a new config field (`AnaphaseConfig` has no `Default` and 6+ bare literals in tests/ — adding a field breaks them all at once)."
 reason = "the HTTP channel carries the whole verdict instead of only `done`, so an impasse is distinguishable from a normal end; and the startup line that reports an ungoverned engine"
 reason = "K14 (2026-12-16, owner-approved budget adjustment): give the session-events limit default a single named source (`DEFAULT_SESSION_EVENTS_LIMIT`) instead of two bare 50 literals; +3 lines"
-reason = "FOUNDATION-MAINPATH-02 (2026-12-30): explicit --runtime switch, /v1/runtime/info and /v1/runtime/period routes, and the foundation-mode /v1/chat branch; measured 1201 -> 1209 NOCL (+8, cap 167 -> 175). Also makes the existing identity-head startup log char-boundary-safe (previously panicked on Chinese identity text)."
+reason = "FOUNDATION-MAINPATH-02 (2026-12-30): explicit --runtime switch, /v1/runtime/info and /v1/runtime/period routes, and the foundation-mode /v1/chat branch; measured 1201 -> 1209 NOCL (+8, cap 167 -> 175). Also makes the existing identity-head startup log char-boundary-safe (previously panicked on Chinese identity text); SD-09 (2027-01-01) adds loopback-default CAP HTTP bind, unbound 401/bind-loopback auth middleware, health cap_http_access status, and bind load/start/confirm error handling; measured 1177 NOCL (within existing 1034 + 175 window, no cap increase)."
 
 # B17 is a FEATURE, not a fix, and the ratio rule said so before I did: appending
 # governance to a 198-line health.rs is a 60% increase, far past the tenth that a
@@ -279,9 +279,9 @@ reason = "src/governance.rs (56 NOCL) plus the payload key and startup line, mea
 
 [[fix_window]]
 target = "src/lib.rs"
-cap    = 8
-k_id   = "B17,FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,B22"
-reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines); FOUNDATION-MAINPATH-02 declares foundation_entry (measured 43 -> 44, +1 line); switchover 2026-12-30 declares identity_prompt (measured 44 -> 45, +1; cap 6 -> 7); default-switch-3c declares shutdown (measured 45 -> 46, +1; cap 7 -> 8)"
+cap    = 9
+k_id   = "B17,FOUNDATION-KR-01,FOUNDATION-MAINPATH-02,B22,SD-09"
+reason = "declares the new governance module and its test module (B17, 3 lines); FOUNDATION-KR-01 adds the kernel and runtime module declarations (measured 41 -> 43 NOCL, +2 lines); FOUNDATION-MAINPATH-02 declares foundation_entry (measured 43 -> 44, +1 line); switchover 2026-12-30 declares identity_prompt (measured 44 -> 45, +1; cap 6 -> 7); default-switch-3c declares shutdown (measured 45 -> 46, +1; cap 7 -> 8); SD-09 (2027-01-01) declares http_auth (measured 46 -> 47, +1; cap 8 -> 9)"
 
 # This file was SEEDED MID-DEVELOPMENT: D6 seeds a new file at birth, and the first
 # run happened while it was 56 lines, before the contract assertions added the two
@@ -836,9 +836,9 @@ reason = "过程带规模策略独立成模块：削在生产端，展示层只�
 
 [[fix_window]]
 target = "src/config.rs"
-cap    = 31
-k_id   = "K16-M13,K16-M15,K16-M16,K17-L2-CLAIM,B17"
-reason = "codex 契约默认位置从「CWD 相对一条路」改为「CWD → 可执行文件附近」：换个目录启动不再让每个工具计划被 REFUSED（先记坑后修复）；default-switch-3c (2026-12-31) adds tuck_config_path non-secret pointer config field plus ANAPHASE_TUCK_CONFIG env override (measured 433 -> 437 NOCL, +4; cap 27 -> 31)"
+cap    = 39
+k_id   = "K16-M13,K16-M15,K16-M16,K17-L2-CLAIM,B17,SD-09"
+reason = "codex 契约默认位置从「CWD 相对一条路」改为「CWD → 可执行文件附近」：换个目录启动不再让每个工具计划被 REFUSED（先记坑后修复）；default-switch-3c (2026-12-31) adds tuck_config_path non-secret pointer config field plus ANAPHASE_TUCK_CONFIG env override (measured 433 -> 437 NOCL, +4; cap 27 -> 31); SD-09 (2027-01-01) adds cap_http_bind Option and cap_http_allow_unauthenticated bool config fields with safe defaults (measured 437 -> 445 NOCL, +8; cap 31 -> 39)"
 
 [[seed]]
 target = "src/context_budget.rs"
@@ -869,10 +869,16 @@ adr = "anaphase:ADR-0056"
 reason = "Turn 级路由锁定与 assistant/model_route 审计事件；2026-12-21 模型选择端到端接线"
 
 [[fix_window]]
+target = "src/bind.rs"
+cap    = 25
+k_id   = "SD-09"
+reason = "SD-09 (2027-01-01) makes verify_bearer fail closed when unbound, returns BindLoadOutcome from load without ever falling back to open, and refuses start while an active pending pairing exists (no silent overwrite); measured 302 -> 327 NOCL (+25)."
+
+[[fix_window]]
 target = "src/bin/up.rs"
 cap    = 218
-k_id   = "K16-M16,SD-01"
-reason = "按 ecosystem/chain.json 的 flowmodus-serve 声明拉起/探活 FlowModus 并注入 contract 端点（不新增第四份端口事实）；default-switch-2 (2026-12-30) 加入 fail-closed 调用方凭据供给（仅 SHA-256 表落 0600 受保护状态目录）、Tentacle --caller-keys + 真实 ListManifests 预检、Tuck gate 认证预检与就绪门；实测 585 -> 890 NOCL（+305，fix 达到基线 40% 上限 218，余量另记 bounded split_window 127）"
+k_id   = "K16-M16,SD-01,SD-09"
+reason = "按 ecosystem/chain.json 的 flowmodus-serve 声明拉起/探活 FlowModus 并注入 contract 端点（不新增第四份端口事实）；default-switch-2 (2026-12-30) 加入 fail-closed 调用方凭据供给（仅 SHA-256 表落 0600 受保护状态目录）、Tentacle --caller-keys + 真实 ListManifests 预检、Tuck gate 认证预检与就绪门；实测 585 -> 890 NOCL（+305，fix 达到基线 40% 上限 218，余量另记 bounded split_window 127）；SD-09 (2027-01-01) resolves up's main-Anaphase loopback local-dev env (only on the main Command; non-loopback refused) and startup warning; measured 1507 NOCL, extra growth covered by the bounded split_window allowance."
 
 [[fix_window]]
 target = "src/adapters/http_reasoning.rs"
@@ -995,10 +1001,17 @@ cap    = 26
 k_id   = "FOUNDATION-MAINPATH-02"
 reason = "FOUNDATION-MAINPATH-02 adds admit_detailed (named HITL four-value outcome, audit outcome, named refusal reason) while keeping admit as a delegate; measured 57 -> 83 NOCL (+26, cap at measured growth under the 47-line ceiling)."
 
+[[seed]]
+target = "src/http_auth.rs"
+ncloc  = 136
+counter = 2
+k_id   = "SD-09"
+reason = "single-source CAP HTTP bind/auth mode resolution (ADR-0059/SD-09): loopback default, explicit IP-literal/env overrides, strict boolean opt-out, non-loopback-unauthenticated fail-closed refusal, startup warning and independent health access JSON; seeded at birth (measured 136 NOCL after rustfmt)"
+
 [[split_window]]
 target    = "src/"
-allowance = 2846
-reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; switchover 2026-12-30 adds shared src/identity_prompt.rs (+221) and grows foundation_entry (+19) while moving identity code out of main.rs (-189) and dropping one unused prompt wrapper (-3) = direct src/ total 6455; default-switch-2 (2026-12-30) adds +13 = 6479; default-switch-3c (2026-12-31) adds src/shutdown.rs (+134), governance rewrite (+84), main graceful shutdown (+27), lib shutdown module (+8) and config Tuck pointer (+4) = direct src/ total 6750 measured; default-switch-3c rework (2026-12-31) adds early ShutdownSignal install and active-cycle select in main, B17 real capability/audit-growth probe + env audit source in governance, health gate capability probe, up exit-code propagation + Cellrix group confirmation, and grows shutdown.rs seed to 181 = direct src/ total 7116 measured; critical-approval-client (2026-12-31) adds src/runtime/approval.rs (+520) and approval wiring across adapters/tentacle.rs (+250), foundation_entry (+257), runtime/kernel/ledger/pipeline files = direct src/ total 7532 measured; allowance raised 1465 -> 1504 -> 1530 -> 1582 -> 1853 -> 2219 -> 2459 -> 2518 -> 2635 -> 2781 (measured, no broad re-base); critical-approval-ui (2026-12-31) adds Foundation HTTP model preference and preference-root continuation resolution in foundation_entry plus the opt-in WebUI route in main (direct src/ total 7678 measured); pre-switch-cleanup (2026-12-31) adds ApprovalRegistry TTL/capacity pruning (+110 in approval.rs), HealthCache for /v1/health (+64 in health.rs) and main route wiring (+1), allowance raised 2781 -> 2846 (direct src/ total 7743 measured; plus health file split_window 57). Handoff leaves budget ownership with lead; revisit by due date."
+allowance = 3045
+reason    = "FOUNDATION-KR-01 kernel+runtime foundation adds 8 new files (1452 NOCL) + 2 NOCL in src/lib.rs = 1454; replay/redaction rework (2026-12-30) adds +11 net NOCL = 1465 measured. FOUNDATION-MAINPATH-02 adds top-level src/foundation_entry.rs (+292) and edits main/lib/security (+40) = direct src/ total 6377; continuation rework (2026-12-30) adds +26 to src/foundation_entry.rs for explicit parent job_id resolution errors = direct src/ total 6403; switchover 2026-12-30 adds shared src/identity_prompt.rs (+221) and grows foundation_entry (+19) while moving identity code out of main.rs (-189) and dropping one unused prompt wrapper (-3) = direct src/ total 6455; default-switch-2 (2026-12-30) adds +13 = 6479; default-switch-3c (2026-12-31) adds src/shutdown.rs (+134), governance rewrite (+84), main graceful shutdown (+27), lib shutdown module (+8) and config Tuck pointer (+4) = direct src/ total 6750 measured; default-switch-3c rework (2026-12-31) adds early ShutdownSignal install and active-cycle select in main, B17 real capability/audit-growth probe + env audit source in governance, health gate capability probe, up exit-code propagation + Cellrix group confirmation, and grows shutdown.rs seed to 181 = direct src/ total 7116 measured; critical-approval-client (2026-12-31) adds src/runtime/approval.rs (+520) and approval wiring across adapters/tentacle.rs (+250), foundation_entry (+257), runtime/kernel/ledger/pipeline files = direct src/ total 7532 measured; allowance raised 1465 -> 1504 -> 1530 -> 1582 -> 1853 -> 2219 -> 2459 -> 2518 -> 2635 -> 2781 (measured, no broad re-base); critical-approval-ui (2026-12-31) adds Foundation HTTP model preference and preference-root continuation resolution in foundation_entry plus the opt-in WebUI route in main (direct src/ total 7678 measured); pre-switch-cleanup (2026-12-31) adds ApprovalRegistry TTL/capacity pruning (+110 in approval.rs), HealthCache for /v1/health (+64 in health.rs) and main route wiring (+1), allowance raised 2781 -> 2846 (direct src/ total 7743 measured; plus health file split_window 57). Handoff leaves budget ownership with lead; revisit by due date; SD-09 (2027-01-01) adds src/http_auth.rs (+136 after rustfmt), config bind/auth fields (+8), bind fail-closed/start-pending (+25), main auth/bind wiring, and up main-process local-dev env (+33 over prior up measurement) = direct src/ total 7942 measured, allowance raised 2846 -> 3045."
 due       = "2027-06-30"
 
 [[fix_window]]
@@ -1013,6 +1026,6 @@ reason = "canonicalization rework (2026-12-30): Redaction::apply_value is shared
 # here until the file can be split into focused modules; revisit by due date.
 [[split_window]]
 target    = "src/bin/up.rs"
-allowance = 711
-reason = "default-switch-2 (2026-12-30) fail-closed caller-key provisioning, Tentacle --caller-keys + real ListManifests probe, Tuck gate auth preflight and readiness gate; default-switch-3a (2026-12-30) protected credential/launcher; default-switch-3c (2026-12-31) signal capture, interruptible TTY menu/cockpit, ordered graceful shutdown and Tuck config governance pointer; 2026-12-31 rework propagates Anaphase nonzero exit codes and confirms the Cellrix group is gone before cleanup; critical-approval-client (2026-12-31) passes a persistent 0700 --security-state-dir with socket-length fail-closed check, displays/injects the copyable tentacle-operator command, and passes through HELIX_CRITICAL_POLICY; critical-approval-client rework (2026-12-31) resolves and validates the absolute tentacle-operator binary, shell-quotes the copyable command, and adds fail-closed/argument tests; measured 1474 NOCL with the current source, allowance = 1474 - 545 - 218 = 711 (was 593); critical-approval-ui (2026-12-31) adds explicit ANAPHASE_RUNTIME=foundation WebUI opt-in with live-agent resolution/validation/exec switching plus whole-group SIGTERM shutdown and its unit test."
+allowance = 744
+reason = "default-switch-2 (2026-12-30) fail-closed caller-key provisioning, Tentacle --caller-keys + real ListManifests probe, Tuck gate auth preflight and readiness gate; default-switch-3a (2026-12-30) protected credential/launcher; default-switch-3c (2026-12-31) signal capture, interruptible TTY menu/cockpit, ordered graceful shutdown and Tuck config governance pointer; 2026-12-31 rework propagates Anaphase nonzero exit codes and confirms the Cellrix group is gone before cleanup; critical-approval-client (2026-12-31) passes a persistent 0700 --security-state-dir with socket-length fail-closed check, displays/injects the copyable tentacle-operator command, and passes through HELIX_CRITICAL_POLICY; critical-approval-client rework (2026-12-31) resolves and validates the absolute tentacle-operator binary, shell-quotes the copyable command, and adds fail-closed/argument tests; measured 1474 NOCL with the current source, allowance = 1474 - 545 - 218 = 711 (was 593); critical-approval-ui (2026-12-31) adds explicit ANAPHASE_RUNTIME=foundation WebUI opt-in with live-agent resolution/validation/exec switching plus whole-group SIGTERM shutdown and its unit test; SD-09 (2027-01-01) adds up-only loopback local-dev CAP HTTP env injection/non-loopback refusal/startup warning and unit test (measured 1507 NOCL, allowance = 1507 - 545 - 218 = 744)."
 due       = "2027-06-30"

@@ -78,7 +78,8 @@
 | 0055 | 能力授权注册表立项（只立项，不实现） | Proposed（待批准立项） | 2026-10-28 |
 | 0056 | 会话级模型偏好与 FlowModus 纯路由消费（下一 Turn 锁定、单凭据硬约束、窗口扣输出预留） | Accepted | 2026-12-21 |
 | 0057 | Foundation 模式 `/v1/chat` 接口契约与双路径恢复口径 | Active | 2026-12-30 |
-| 0058 | Critical 审批与模型偏好的 Foundation HTTP 合同 | Active | 2027-01-01 |
+| 0058 | Critical 审批与模型偏好的 Foundation HTTP 合同 | Active · 部分取代（2027-01-01；§5 由 ADR-0059 取代） | 2026-12-31 |
+| 0059 | CAP HTTP 默认 loopback 绑定与未绑定 fail-closed 认证边界 | Active | 2027-01-01 |
 
 > **索引缺口（2026-10-09 实测，未处置）**：`ADR-0045`（端点字符串单一解释）与
 > `ADR-0046`（接线声明单一来源）**有文件、无索引行**，状态均为 `Proposed`。

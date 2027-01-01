@@ -736,6 +736,15 @@ fn live_agent_exec_command(live_agent: &Path, endpoint: &str) -> String {
     )
 }
 
+/// ADR-0059/SD-09: `up` explicitly starts only the main Anaphase process in
+/// loopback local-dev unauthenticated mode. The env vars are attached only to
+/// the main Anaphase command (never exported process-globally), so unrelated
+/// children (Tentacle/Tuck/Mind/FlowModus/Cellrix/stdio) never inherit them.
+fn apply_cap_http_local_dev_env(cmd: &mut Command, resolved: &anaphase::http_auth::ResolvedCapHttp) {
+    cmd.env(anaphase::http_auth::ENV_CAP_HTTP_BIND, resolved.bind.ip().to_string());
+    cmd.env(anaphase::http_auth::ENV_CAP_HTTP_ALLOW_UNAUTHENTICATED, "1");
+}
+
 fn write_anaphase_launcher(state_dir: &Path, raw_credential: &str, anaphase_bin: &Path) -> Result<PathBuf, String> {
     ensure_protected_dir(state_dir)?;
     let credential_path = state_dir.join(ANAPHASE_CREDENTIAL_FILE);
@@ -827,6 +836,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Config base state (config.toml in cwd; Noop defaults if absent).
     let config = anaphase::config::load_config()?;
     let anaphase_cfg = &config.anaphase;
+    // ADR-0059/SD-09: resolve the CAP HTTP bind before any child starts and
+    // fail closed if it is non-loopback (up's main Anaphase runs in the
+    // explicit loopback-only local-dev unauthenticated mode). Scrub the env
+    // from up's own process now; only the main Anaphase Command below gets it.
+    let cap_http_local_dev = anaphase::http_auth::resolve_up_local_dev(anaphase_cfg)
+        .unwrap_or_else(|e| fail_closed(&e));
+    std::env::remove_var(anaphase::http_auth::ENV_CAP_HTTP_BIND);
+    std::env::remove_var(anaphase::http_auth::ENV_CAP_HTTP_ALLOW_UNAUTHENTICATED);
 
     // 2. Derive binaries + fixtures (explicit env > workspace layout).
     let cwd = std::env::current_dir()?;
@@ -949,6 +966,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         println!("  [i] WebUI 传输: legacy 默认（Anaphase stdio；未启用 Foundation WebUI）");
     }
+    println!(
+        "  [warn] CAP HTTP 绑定: http://{}（loopback 本地未鉴权开发模式，仅本机开发；非安全配对，不代表已绑定或已受 Tuck 治理）",
+        cap_http_local_dev.bind
+    );
 
     // 4b. Caller credential: validate an operator source (or generate a
     // per-run key); write only SHA-256 to the server table plus a 0600
@@ -1181,6 +1202,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut anaphase_cmd = Command::new(&anaphase_launcher);
     anaphase_cmd.stdout(Stdio::null()).stderr(Stdio::null());
     without_caller_key_env(&mut anaphase_cmd);
+    apply_cap_http_local_dev_env(&mut anaphase_cmd, &cap_http_local_dev);
     let mut anaphase = anaphase_cmd.spawn().unwrap_or_else(|e| {
         kill_child(&mut tuck);
         kill_child(&mut tentacle);
@@ -1710,6 +1732,27 @@ mod tests {
         let missing = check_prereqs(&dir.join("t"), &dir.join("m"), &dir.join("a"), &dir.join("c"), &dir.join("m"));
         assert_eq!(missing.len(), 5);
         assert!(missing.iter().all(|m| m.hint.contains("cargo build")));
+    }
+
+    #[test]
+    fn cap_http_local_dev_env_only_on_main_command_and_non_loopback_refused() {
+        let mut cfg = anaphase::config::AnaphaseConfig::default();
+        cfg.cap_http_enabled = true;
+        cfg.cap_http_port = 58123;
+        let resolved = anaphase::http_auth::resolve_up_with_overrides(&cfg, None, None).unwrap();
+        assert_eq!(resolved.bind.to_string(), "127.0.0.1:58123");
+        let mut main_cmd = Command::new("anaphase");
+        let mut other_cmd = Command::new("tentacle");
+        apply_cap_http_local_dev_env(&mut main_cmd, &resolved);
+        let env_of = |cmd: &Command, key: &str| {
+            cmd.get_envs().find(|(k, _)| k.to_str() == Some(key)).and_then(|(_, v)| v.map(|v| v.to_os_string()))
+        };
+        assert_eq!(env_of(&main_cmd, anaphase::http_auth::ENV_CAP_HTTP_ALLOW_UNAUTHENTICATED), Some("1".into()));
+        assert_eq!(env_of(&main_cmd, anaphase::http_auth::ENV_CAP_HTTP_BIND), Some("127.0.0.1".into()));
+        assert_eq!(env_of(&other_cmd, anaphase::http_auth::ENV_CAP_HTTP_ALLOW_UNAUTHENTICATED), None);
+        assert_eq!(env_of(&other_cmd, anaphase::http_auth::ENV_CAP_HTTP_BIND), None);
+        let err = anaphase::http_auth::resolve_up_with_overrides(&cfg, Some("0.0.0.0"), None).unwrap_err();
+        assert!(err.contains("up_cap_http_local_dev_requires_loopback"), "{err}");
     }
 }
 

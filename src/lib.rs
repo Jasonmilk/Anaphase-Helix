@@ -27,6 +27,7 @@ pub mod shutdown;
 #[cfg(test)]
 mod governance_tests;
 pub mod bind;
+pub mod http_auth;
 pub mod contract;
 pub mod evidence;
 pub mod kernel;

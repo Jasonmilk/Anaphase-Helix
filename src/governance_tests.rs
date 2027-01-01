@@ -642,6 +642,9 @@ fn every_option_config_field_is_classified() {
         "judge_endpoint",
         "judge_model",
         "bind_state_path",
+        // CAP HTTP listen address (ADR-0059), a network-boundary setting, not
+        // a Tuck governance prerequisite.
+        "cap_http_bind",
         "events_log_path",
         "gene_lock_path",
         "reasoning_trace_path",

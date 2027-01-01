@@ -54,6 +54,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     tracing_subscriber::fmt::init();
     let config = config::load_config()?;
+    // ADR-0059/SD-09: resolve/validate the CAP HTTP bind+auth mode before
+    // building the agent or touching any downstream dependency. Invalid or
+    // non-loopback-unauthenticated configurations fail closed before listen.
+    if config.anaphase.cap_http_enabled && !stdio_mode {
+        anaphase::http_auth::resolve(&config.anaphase)?;
+    }
 
     let built = tokio::select! {
         signal = shutdown_signal.wait() => {
@@ -82,8 +88,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // HTTP graceful-shutdown trigger + server task (SIGTERM/SIGINT drain).
     let mut http_shutdown: Option<tokio::sync::oneshot::Sender<()>> = None;
     let mut http_server: Option<tokio::task::JoinHandle<Result<(), String>>> = None;
+    let mut cap_http_endpoint: Option<std::net::SocketAddr> = None;
 
     if config.anaphase.cap_http_enabled && !stdio_mode {
+        let cap_http = anaphase::http_auth::resolve(&config.anaphase)?;
+        if let Some(warning) = cap_http.warning() {
+            eprintln!("{warning}");
+        }
         /// **事实单源**（K14 · 2026-12-16）：会话事件 limit 的缺省值只写一处（原两处各写 50，无主）。
         const DEFAULT_SESSION_EVENTS_LIMIT: usize = 50;
 
@@ -103,14 +114,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // state lives here for the server's lifetime; the identity persists
         // to ~/.cellrix/anaphase-identity.json (0600) on confirm.
         let bind_state: Arc<Mutex<anaphase::bind::BindState>> = Arc::new(Mutex::new(anaphase::bind::BindState::default()));
-        anaphase::bind::load(&config.anaphase, &bind_state);
-        if bind_state.lock().unwrap().device.is_some() {
-            println!(
-                "  bound: device {} (one-to-one, HMAC challenge-response)",
-                bind_state.lock().unwrap().device.as_ref().unwrap().device_id
-            );
-        } else {
-            println!("  bound: no — /v1/bind/start to bind your human (HITL)");
+        match anaphase::bind::load(&config.anaphase, &bind_state) {
+            anaphase::bind::BindLoadOutcome::Loaded { device_id } => {
+                println!("  bound: device {} (one-to-one, HMAC challenge-response)", device_id);
+            }
+            anaphase::bind::BindLoadOutcome::Missing => {
+                println!("  bound: no — unbound; protected CAP routes require bearer (401)");
+            }
+            anaphase::bind::BindLoadOutcome::Invalid(reason) => {
+                println!("  WARN bind_state_invalid: {reason}; treating as unbound; protected CAP routes require bearer (401)");
+            }
         }
 
         use axum::extract::Query;
@@ -536,16 +549,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // real probe; expired/failed results cannot stay stale-green.
                 let acfg = config.anaphase.clone();
                 let cache = health_cache.clone();
+                let access = cap_http.clone();
+                let bind_for_health = bind_state.clone();
                 move || {
                     let acfg = acfg.clone();
                     let cache = cache.clone();
+                    let access = access.clone();
+                    let bind_for_health = bind_for_health.clone();
                     async move {
-                        let out = tokio::task::spawn_blocking(move || cache.checks(&acfg))
+                        let mut out = tokio::task::spawn_blocking(move || cache.checks(&acfg))
                             .await
                             .unwrap_or_else(|e| serde_json::json!({
                                 "ok": false,
                                 "error": format!("health probe task failed: {e}")
                             }));
+                        let bound = bind_for_health.lock().unwrap().device.is_some();
+                        if let Some(obj) = out.as_object_mut() {
+                            obj.insert("cap_http_access".into(), access.health_access_json(bound));
+                        }
                         Json(out)
                     }
                 }
@@ -567,8 +588,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let st = bind_state.clone();
                 move || async move {
                     match anaphase::bind::start(&acfg, &st) {
-                        Ok(v) => Json(v),
-                        Err(e) => Json(serde_json::json!({ "error": e })),
+                        Ok(v) => (axum::http::StatusCode::OK, Json(v)),
+                        Err(e) if e == "pairing_already_pending" => {
+                            (axum::http::StatusCode::CONFLICT, Json(serde_json::json!({ "error": e })))
+                        }
+                        Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))),
                     }
                 }
             }))
@@ -578,8 +602,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 move |Json(body): Json<serde_json::Value>| async move {
                     let code = body.get("pairing_code").and_then(|v| v.as_str()).unwrap_or("");
                     match anaphase::bind::confirm(&acfg, &st, code) {
-                        Ok(v) => Json(v),
-                        Err(e) => Json(serde_json::json!({ "error": e })),
+                        Ok(v) => (axum::http::StatusCode::OK, Json(v)),
+                        Err(e) if e == "no pairing in progress" || e.starts_with("pairing") => {
+                            (axum::http::StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e })))
+                        }
+                        Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))),
                     }
                 }
             }))
@@ -846,32 +873,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }))
             .layer(middleware::from_fn_with_state(
-                bind_state.clone(),
+                (bind_state.clone(), cap_http.clone()),
                 auth_mw,
             ));
-        // Bind gate: once a human is bound, every endpoint except the bind
-        // flow itself and /v1/health requires a signed Bearer (v1.<id>.<ts>.
-        // <nonce>.<hmac>). Unbound = open — honest, never silently locked.
+        // ADR-0059/SD-09 auth gate: `/v1/health` is always open; `/v1/bind/*`
+        // is loopback-only while unbound and requires the current bearer once
+        // bound; every other route requires a bearer unless the process was
+        // explicitly started in loopback-only local-dev unauthenticated mode.
         use axum::response::IntoResponse;
+        type CapAuthState = (Arc<Mutex<anaphase::bind::BindState>>, anaphase::http_auth::ResolvedCapHttp);
         async fn auth_mw(
-            State(st): State<Arc<Mutex<anaphase::bind::BindState>>>,
+            State((st, resolved)): State<CapAuthState>,
             req: axum::http::Request<axum::body::Body>,
             next: middleware::Next,
         ) -> axum::response::Response {
+            use axum::http::StatusCode;
             let path = req.uri().path().to_string();
-            let open = path.starts_with("/v1/bind/") || path == "/v1/health";
-            if !open {
-                let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-                if let Err(e) = anaphase::bind::verify_bearer(&st, header) {
-                    return (axum::http::StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": e, "bound": true }))).into_response();
+            if path == "/v1/health" {
+                return next.run(req).await;
+            }
+            let bound = st.lock().unwrap().device.is_some();
+            if path.starts_with("/v1/bind/") {
+                if !bound {
+                    if !resolved.loopback {
+                        return (StatusCode::FORBIDDEN, Json(serde_json::json!({
+                            "error": "bind_requires_loopback", "bound": false
+                        }))).into_response();
+                    }
+                    return next.run(req).await;
                 }
+            } else if resolved.mode.allows_unauthenticated() {
+                return next.run(req).await;
+            }
+            let header = req.headers().get(axum::http::header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+            if let Err(e) = anaphase::bind::verify_bearer(&st, header) {
+                let now_bound = st.lock().unwrap().device.is_some();
+                return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": e, "bound": now_bound }))).into_response();
             }
             next.run(req).await
         }
 
-        let addr = format!("0.0.0.0:{}", config.anaphase.cap_http_port);
-        let listener = tokio::net::TcpListener::bind(&addr).await?;
+        let addr = cap_http.bind.to_string();
+        let listener = tokio::net::TcpListener::bind(cap_http.bind).await?;
         println!("CAP HTTP server started: http://{}", addr);
+        cap_http_endpoint = Some(cap_http.bind);
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         http_shutdown = Some(tx);
         let server_signal = shutdown_signal.clone();
@@ -896,7 +941,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(warning) = anaphase::governance::warning(&config.anaphase) {
         eprintln!("⚠️  {warning}");
     }
-    println!("CAP HTTP endpoint: http://0.0.0.0:{}", config.anaphase.cap_http_port);
+    if let Some(addr) = cap_http_endpoint {
+        println!("CAP HTTP endpoint: http://{}", addr);
+    }
 
     // P10c T1：纪元开始 → 强制苏醒（跨纪元认知重载，读取上一纪元认知脱水简报）
     let session_path = config.anaphase.session_notes_path.clone().unwrap_or_else(|| "session_notes.json".to_string());
