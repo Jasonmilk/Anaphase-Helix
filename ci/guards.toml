@@ -116,8 +116,12 @@ id     = "config-fields-classified"
 test   = "every_option_config_field_is_classified"
 kind   = "lib"
 file   = "src/governance_tests.rs"
-from   = "        \"bind_state_path\",\n        \"events_log_path\","
-to     = "        \"events_log_path\","
+# R4-B (2027-01-02): SD-09 inserted cap_http_bind between bind_state_path and
+# events_log_path, so the old anchor matched 0 times at the R4-A baseline.
+# Anchor moved to the adjacent judge_model/bind_state_path pair; the mutation
+# still removes bind_state_path and tests the same classification invariant.
+from   = "        \"judge_model\",\n        \"bind_state_path\","
+to     = "        \"judge_model\","
 k_id   = "B17"
 
 # H5's ruling, in the form CI-7 can verify: revert the branch and the guard must go red.
