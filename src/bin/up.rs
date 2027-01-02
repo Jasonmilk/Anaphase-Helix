@@ -162,6 +162,76 @@ fn chain_component(cwd: &Path, name: &str) -> Option<serde_json::Value> {
     v.get("components")?.as_array()?.iter().find(|c| c.get("name").and_then(|n| n.as_str()) == Some(name)).cloned()
 }
 
+#[derive(Clone)]
+struct FlowModusSpec {
+    port: u16,
+    health_path: String,
+    base: String,
+    dir: PathBuf,
+    bin: PathBuf,
+}
+
+/// Resolve the optional `flowmodus-serve` read surface from
+/// ecosystem/chain.json (single source for port/health; env overrides binary
+/// location only). Returns None when the chain does not declare it.
+fn flowmodus_spec(cwd: &Path, workspace_root: &Path) -> Option<FlowModusSpec> {
+    let fm = chain_component(cwd, "flowmodus-serve")?;
+    let port = fm.get("port")?.as_u64().and_then(|p| u16::try_from(p).ok())?;
+    let health_path = fm
+        .get("health_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("/api/status")
+        .to_string();
+    let dir = std::env::var("FLOWMODUS_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root.join("FlowModus/flowmodus-rs"));
+    let bin = std::env::var("FLOWMODUS_BIN")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir.join("target/debug/flowmodus"));
+    Some(FlowModusSpec {
+        port,
+        health_path,
+        base: format!("http://127.0.0.1:{port}"),
+        dir,
+        bin,
+    })
+}
+
+/// Start a temporary FlowModus read surface only to satisfy tuck-binding
+/// contract preflight when it is not already reachable. Returns the child to
+/// keep (None if it was already up); callers must kill/cleanup on later
+/// failure. No upstream/model call happens here.
+fn start_flowmodus_for_preflight(spec: &FlowModusSpec) -> Result<Option<Child>, String> {
+    if http_probe_ok(spec.port, &spec.health_path) {
+        return Ok(None);
+    }
+    if !spec.bin.exists() || !spec.dir.exists() {
+        return Err(format!(
+            "flowmodus_unavailable: 无法启动 FlowModus 读面（{}）以完成 tuck 绑定对账",
+            spec.bin.display()
+        ));
+    }
+    let mut cmd = Command::new(&spec.bin);
+    cmd.args(["serve", "--port", &spec.port.to_string()])
+        .current_dir(&spec.dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    without_caller_key_env(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("flowmodus_unreachable: spawn flowmodus serve: {e}"))?;
+    if let Err(e) = wait_for_port(spec.port, "flowmodus serve") {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("flowmodus_unreachable: {e}"));
+    }
+    Ok(Some(child))
+}
+
 /// Physical readiness probe for an HTTP endpoint on loopback (small GET, no
 /// new dependency): true only when the port answers with a 2xx status line.
 fn http_probe_ok(port: u16, path: &str) -> bool {
@@ -679,12 +749,12 @@ fn shell_quote_single(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// Optional live-agent binary for the Foundation WebUI opt-in; default is the
-/// sibling workspace build output. Only consulted when `ANAPHASE_RUNTIME`
-/// selects Foundation, so the legacy default never requires it.
+/// Live-agent binary for the default Foundation WebUI; default is the sibling
+/// workspace build output. Required by default since R4-A (ADR-0062); only an
+/// explicit `ANAPHASE_RUNTIME=legacy` opt-in skips it.
 const LIVE_AGENT_ENV: &str = "HELIX_LIVE_AGENT";
 
-fn foundation_web_opt_in() -> Result<bool, String> {
+fn foundation_web_enabled() -> Result<bool, String> {
     match anaphase::foundation_entry::validate_runtime_mode() {
         Ok(anaphase::foundation_entry::RuntimeKind::Foundation) => Ok(true),
         Ok(anaphase::foundation_entry::RuntimeKind::Legacy) => Ok(false),
@@ -706,7 +776,7 @@ fn validate_live_agent_bin(path: &Path) -> Result<(), String> {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!(
-                "live_agent_missing: {} 不存在；ANAPHASE_RUNTIME=foundation 的 WebUI 需要真实 live-agent，请先运行 `{hint}`（或设 {LIVE_AGENT_ENV}）",
+                "live_agent_missing: {} 不存在；默认 Foundation WebUI 需要真实 live-agent，请先运行 `{hint}`（或设 {LIVE_AGENT_ENV}；仅显式 ANAPHASE_RUNTIME=legacy 才可跳过）",
                 path.display()
             ));
         }
@@ -848,7 +918,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 2. Derive binaries + fixtures (explicit env > workspace layout).
     let cwd = std::env::current_dir()?;
     let workspace_root = cwd.parent().unwrap_or(&cwd).to_path_buf();
-    let foundation_web = foundation_web_opt_in().unwrap_or_else(|e| fail_closed(&e));
+    let foundation_web = foundation_web_enabled().unwrap_or_else(|e| fail_closed(&e));
     let mut live_agent_bin = resolve_live_agent_bin(&workspace_root);
     if foundation_web {
         if let Err(e) = validate_live_agent_bin(&live_agent_bin) {
@@ -891,6 +961,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root.join("Tuck/config.toml"));
+    let flowmodus_spec = flowmodus_spec(&cwd, &workspace_root);
 
     // 3. Derive Tentacle gRPC port: from the configured endpoint URL, else
     //    the documented protocol default. Endpoint is the source of truth
@@ -954,17 +1025,81 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("      cargo build");
         return Ok(());
     }
+    let probe_rt =
+        tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("up_probe_runtime_failed: {e}"))?;
+    let mut flowmodus: Option<Child> = None;
+
+    // 4a. Deployment binding preflight (ADR-0062): same `route_binding` helper
+    //     as Anaphase startup, before any child process or credential/state
+    //     write. Local binding/Tuck checks run first; only a valid tuck binding
+    //     whose FlowModus contract endpoint is merely not yet started may spawn
+    //     the read-only FlowModus surface to finish contract reconciliation.
+    if foundation_web {
+        let mut preflight_cfg = anaphase_cfg.clone();
+        if let Some(spec) = &flowmodus_spec {
+            preflight_cfg.flowmodus_contract_endpoint = Some(spec.base.clone());
+        }
+        if std::env::var("ANAPHASE_TUCK_CONFIG").map_or(true, |v| v.trim().is_empty())
+            && tuck_ep.is_some()
+            && tuck_cfg.exists()
+        {
+            let abs = std::fs::canonicalize(&tuck_cfg).unwrap_or_else(|_| tuck_cfg.clone());
+            preflight_cfg.tuck_config_path = Some(abs.to_string_lossy().to_string());
+        }
+        let decision = anaphase::route_binding::local_preflight(&preflight_cfg)
+            .unwrap_or_else(|e| fail_closed(&e));
+        match decision {
+            anaphase::route_binding::LocalBindingDecision::DirectCompat => {
+                eprintln!(
+                    "[warn] reasoning_route_binding=direct is for development/compatibility only; production requires explicit reasoning_route_binding = \"tuck\" (ADR-0062)"
+                );
+            }
+            anaphase::route_binding::LocalBindingDecision::Tuck(_) => {
+                let mut attempt = probe_rt
+                    .block_on(anaphase::route_binding::preflight_tuck_binding(&preflight_cfg));
+                if attempt
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.contains("flowmodus_unreachable"))
+                {
+                    if let Some(spec) = &flowmodus_spec {
+                        match start_flowmodus_for_preflight(spec) {
+                            Ok(started) => {
+                                flowmodus = started;
+                                attempt = probe_rt.block_on(
+                                    anaphase::route_binding::preflight_tuck_binding(&preflight_cfg),
+                                );
+                            }
+                            Err(start_err) => {
+                                let first = attempt.err().unwrap_or_default();
+                                fail_closed(&format!("{first}; {start_err}"));
+                            }
+                        }
+                    }
+                }
+                if let Err(e) = attempt {
+                    kill_child(&mut flowmodus);
+                    fail_closed(&e);
+                }
+                println!("  [ok] Foundation 部署 preflight 通过（tuck 绑定）");
+            }
+        }
+    }
+
     if anaphase_cfg.reasoning_endpoint.as_deref().map_or(true, |s| s.is_empty()) {
         println!("  [i] reasoning 未配置 → Anaphase 运行在 Noop 模式（无 LLM 认知，ledger 为空）");
         println!("      菜单 [3] 配置说明 可查看如何开启");
     }
     if foundation_web {
         println!(
-            "  [i] WebUI 传输（opt-in ANAPHASE_RUNTIME=foundation）: live-agent {} → Anaphase HTTP :{snapshot_port}",
+            "  [i] WebUI 传输（默认 Foundation）: live-agent {} → Anaphase HTTP :{snapshot_port}",
             live_agent_bin.display()
         );
     } else {
-        println!("  [i] WebUI 传输: legacy 默认（Anaphase stdio；未启用 Foundation WebUI）");
+        eprintln!(
+            "[deprecated] ANAPHASE_RUNTIME=legacy selects the legacy WebUI transport (Anaphase stdio); Foundation is the default and legacy is planned for archive in R4-B"
+        );
+        println!("  [i] WebUI 传输: 显式 legacy（已弃用；Anaphase stdio）");
     }
     println!(
         "  [warn] CAP HTTP 绑定: http://{}（loopback 本地未鉴权开发模式，仅本机开发；非安全配对，不代表已绑定或已受 Tuck 治理）",
@@ -976,9 +1111,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // credential file read by the Anaphase-only launcher; remove caller-key
     // env from `up` itself before any child starts.
     println!("\n[凭据]");
-    let state_dir = resolve_up_state_dir().unwrap_or_else(|e| fail_closed(&e));
-    let caller = provision_tentacle_caller_auth(&state_dir).unwrap_or_else(|e| fail_closed(&e));
-    let (security_state_dir, operator_cmd) = prepare_tentacle_security_state_dir(&state_dir, &tentacle_bin).unwrap_or_else(|e| fail_closed(&e));
+    let state_dir = resolve_up_state_dir().unwrap_or_else(|e| {
+        kill_child(&mut flowmodus);
+        fail_closed(&e)
+    });
+    let caller = provision_tentacle_caller_auth(&state_dir).unwrap_or_else(|e| {
+        kill_child(&mut flowmodus);
+        fail_closed(&e)
+    });
+    let (security_state_dir, operator_cmd) = prepare_tentacle_security_state_dir(&state_dir, &tentacle_bin).unwrap_or_else(|e| {
+        kill_child(&mut flowmodus);
+        fail_closed(&e)
+    });
     let critical_policy = critical_policy_from_env();
     println!("  [i] Tentacle caller key 来源: {}", caller.origin.label());
     println!("  [i] 服务端密钥表（仅哈希）: {}", caller.table_path.display());
@@ -991,14 +1135,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // (cockpit/stdin agent) inherit the same hint through the process env.
     std::env::set_var(SECURITY_STATE_DIR_ENV, &security_state_dir);
     std::env::set_var(OPERATOR_COMMAND_ENV, &operator_cmd);
-    let probe_rt =
-        tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("up_probe_runtime_failed: {e}"))?;
     let endpoint = format!("http://127.0.0.1:{grpc_port}");
 
     // 5. Start Tentacle with the server-side hash table, then prove the real
     // caller credential authenticates and ListManifests returns a real catalog.
     println!("\n[启动]");
     if !tentacle_bin.exists() {
+        kill_child(&mut flowmodus);
         fail_closed(&format!("Tentacle 未找到（{}）→ 无法建立真实工具目录；请先 cd helix-tentacle && cargo build", tentacle_bin.display()));
     }
     let mut tentacle_cmd = Command::new(&tentacle_bin);
@@ -1012,19 +1155,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     append_critical_policy_arg(&mut tentacle_cmd, critical_policy.as_deref());
     tentacle_cmd.stdout(Stdio::null()).stderr(Stdio::null());
     without_caller_key_env(&mut tentacle_cmd);
-    let mut tentacle: Option<Child> = Some(tentacle_cmd.spawn().unwrap_or_else(|e| fail_closed(&format!("tentacle_spawn_failed: {e}"))));
+    let mut tentacle: Option<Child> = Some(tentacle_cmd.spawn().unwrap_or_else(|e| {
+        kill_child(&mut flowmodus);
+        fail_closed(&format!("tentacle_spawn_failed: {e}"))
+    }));
     if let Err(e) = wait_for_port(grpc_port, "tentacle grpc") {
         kill_child(&mut tentacle);
+        kill_child(&mut flowmodus);
         fail_closed(&format!("tentacle_unavailable: {e}（工具链未就绪）"));
     }
     let tool_names = match probe_tool_catalog(&probe_rt, &endpoint, &caller.raw) {
         Ok(names) if !names.is_empty() => names,
         Ok(_) => {
             kill_child(&mut tentacle);
+            kill_child(&mut flowmodus);
             fail_closed("tool_catalog_empty: 真实 ListManifests 返回 0 个工具（工具链未就绪）");
         }
         Err(e) => {
             kill_child(&mut tentacle);
+            kill_child(&mut flowmodus);
             fail_closed(&format!("{e}（工具链未就绪）"));
         }
     };
@@ -1045,16 +1194,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             without_caller_key_env(&mut tuck_cmd);
             let child = tuck_cmd.spawn().unwrap_or_else(|e| {
                 kill_child(&mut tentacle);
+                kill_child(&mut flowmodus);
                 fail_closed(&format!("tuck_spawn_failed: {e}（工具链未就绪）"))
             });
             tuck = Some(child);
             if let Err(e) = wait_for_port(tuck_port, "tuck gate") {
                 kill_child(&mut tuck);
                 kill_child(&mut tentacle);
+                kill_child(&mut flowmodus);
                 fail_closed(&format!("tuck_gate_unavailable: {e}（工具链未就绪）"));
             }
         } else {
             kill_child(&mut tentacle);
+            kill_child(&mut flowmodus);
             fail_closed(&format!(
                 "tuck_gate_unavailable: 配置了 tuck_endpoint :{tuck_port}，但 Tuck 不可用（{}）或配置缺失（{}）；构建 Tuck，或从 config 删除 tuck_endpoint（= 明确 ungoverned）后再运行",
                 tuck_bin.display(), tuck_cfg.display()
@@ -1067,6 +1219,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(e) => {
                 kill_child(&mut tuck);
                 kill_child(&mut tentacle);
+                kill_child(&mut flowmodus);
                 fail_closed(&format!("{e}（Tuck gate fail-closed，未启动 Anaphase）"));
             }
         }
@@ -1082,6 +1235,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => {
             kill_child(&mut tuck);
             kill_child(&mut tentacle);
+            kill_child(&mut flowmodus);
             fail_closed(&e);
         }
     };
@@ -1093,8 +1247,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // cleanup on Ctrl+C); liveness is probed, the handle itself is not read.
     let mut mind: Option<Child> = if mind_bin.exists() {
         if !mind_cfg.exists() {
-            std::fs::create_dir_all(&mind_cfg_dir)?;
-            write_minimal_mind_config(&mind_cfg, &mind_cfg_dir, mind_port, &workspace_root)?;
+            if let Err(e) = std::fs::create_dir_all(&mind_cfg_dir) {
+                kill_child(&mut tuck);
+                kill_child(&mut tentacle);
+                kill_child(&mut flowmodus);
+                fail_closed(&format!("mind_config_dir_failed: {e}"));
+            }
+            if let Err(e) = write_minimal_mind_config(&mind_cfg, &mind_cfg_dir, mind_port, &workspace_root) {
+                kill_child(&mut tuck);
+                kill_child(&mut tentacle);
+                kill_child(&mut flowmodus);
+                fail_closed(&format!("mind_config_write_failed: {e}"));
+            }
             println!("  [i] Mind 默认配置已生成: {}（自定义可用 Helix-Mind/config.toml）", mind_cfg.display());
         }
         let mut mind_cmd = Command::new(&mind_bin);
@@ -1106,8 +1270,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         without_caller_key_env(&mut mind_cmd);
-        let child = mind_cmd.spawn()?;
-        wait_for_port(mind_port, "mind grpc")?;
+        let child = mind_cmd.spawn().unwrap_or_else(|e| {
+            kill_child(&mut tuck);
+            kill_child(&mut tentacle);
+            kill_child(&mut flowmodus);
+            fail_closed(&format!("mind_spawn_failed: {e}"))
+        });
+        if let Err(e) = wait_for_port(mind_port, "mind grpc") {
+            let mut child = Some(child);
+            kill_child(&mut child);
+            kill_child(&mut tuck);
+            kill_child(&mut tentacle);
+            kill_child(&mut flowmodus);
+            fail_closed(&format!("mind_unavailable: {e}"));
+        }
+        let child = child;
         println!("  [ok] Mind 就绪: gRPC :{mind_port}（潜意识层已接入）");
         Some(child)
     } else {
@@ -1125,45 +1302,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //     ecosystem/chain.json — never a fourth hardcoded port. Fail-open but
     //     explicit: if it cannot be reached, Anaphase/Cellrix still start and
     //     report "窗口未知/无路由" instead of pretending a window exists.
-    let mut flowmodus: Option<Child> = None;
-    if let Some(fm) = chain_component(&cwd, "flowmodus-serve") {
-        if let Some(port) = fm.get("port").and_then(|v| v.as_u64()).and_then(|p| u16::try_from(p).ok()) {
-            let health_path = fm.get("health_path").and_then(|v| v.as_str()).unwrap_or("/api/status");
-            let base = format!("http://127.0.0.1:{port}");
-            let fm_dir = std::env::var("FLOWMODUS_DIR")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| workspace_root.join("FlowModus/flowmodus-rs"));
-            let fm_bin = std::env::var("FLOWMODUS_BIN")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| fm_dir.join("target/debug/flowmodus"));
-            if http_probe_ok(port, health_path) {
-                println!("  [ok] FlowModus 读面已在运行: {base}");
-            } else if fm_bin.exists() && fm_dir.exists() {
-                let mut fm_cmd = Command::new(&fm_bin);
-                fm_cmd.args(["serve", "--port", &port.to_string()]).current_dir(&fm_dir).stdout(Stdio::null()).stderr(Stdio::null());
-                without_caller_key_env(&mut fm_cmd);
-                match fm_cmd.spawn() {
-                    Ok(child) => {
-                        flowmodus = Some(child);
-                        match wait_for_port(port, "flowmodus serve") {
-                            Ok(()) => println!("  [ok] FlowModus 读面就绪: {base}"),
-                            Err(e) => println!("  [warn] FlowModus 读面未就绪（{e}）→ 模型窗口未知/无路由（不假装有模型窗口）"),
-                        }
+    //     A preflight-started read surface is already in `flowmodus`; keep it.
+    if let Some(spec) = &flowmodus_spec {
+        if http_probe_ok(spec.port, &spec.health_path) {
+            println!("  [ok] FlowModus 读面已在运行: {}", spec.base);
+        } else if spec.bin.exists() && spec.dir.exists() {
+            let mut fm_cmd = Command::new(&spec.bin);
+            fm_cmd.args(["serve", "--port", &spec.port.to_string()]).current_dir(&spec.dir).stdout(Stdio::null()).stderr(Stdio::null());
+            without_caller_key_env(&mut fm_cmd);
+            match fm_cmd.spawn() {
+                Ok(child) => {
+                    flowmodus = Some(child);
+                    match wait_for_port(spec.port, "flowmodus serve") {
+                        Ok(()) => println!("  [ok] FlowModus 读面就绪: {}", spec.base),
+                        Err(e) => println!("  [warn] FlowModus 读面未就绪（{e}）→ 模型窗口未知/无路由（不假装有模型窗口）"),
                     }
-                    Err(e) => println!("  [warn] FlowModus 启动失败: {e} → 模型窗口未知/无路由（不假装有模型窗口）"),
                 }
-            } else {
-                println!("  [warn] FlowModus 未找到（{}）→ 模型窗口未知/无路由（不假装有模型窗口）", fm_bin.display());
+                Err(e) => println!("  [warn] FlowModus 启动失败: {e} → 模型窗口未知/无路由（不假装有模型窗口）"),
             }
-            std::env::set_var("ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT", &base);
-            std::env::set_var("FLOWMODUS_CONTRACT_ENDPOINT", &base);
         } else {
-            println!("  [warn] ecosystem/chain.json 的 flowmodus-serve 未声明有效 port → 模型窗口未知/无路由");
+            println!("  [warn] FlowModus 未找到（{}）→ 模型窗口未知/无路由（不假装有模型窗口）", spec.bin.display());
         }
+        std::env::set_var("ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT", &spec.base);
+        std::env::set_var("FLOWMODUS_CONTRACT_ENDPOINT", &spec.base);
     } else {
         println!("  [warn] ecosystem/chain.json 未声明 flowmodus-serve → 模型窗口未知/无路由");
         std::env::remove_var("ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT");
@@ -1206,6 +1367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut anaphase = anaphase_cmd.spawn().unwrap_or_else(|e| {
         kill_child(&mut tuck);
         kill_child(&mut tentacle);
+        kill_child(&mut flowmodus);
         fail_closed(&format!("anaphase_spawn_failed: {e}"))
     });
 
@@ -1215,6 +1377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = anaphase.wait();
         kill_child(&mut tuck);
         kill_child(&mut tentacle);
+        kill_child(&mut flowmodus);
         fail_closed(&format!("anaphase_unavailable: {e}"));
     }
     println!(
@@ -1236,9 +1399,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             shell_quote_single(&anaphase_launcher.to_string_lossy())
         };
         let transport_note = if foundation_web {
-            format!("opt-in: live-agent → {endpoint}")
+            format!("默认 Foundation: live-agent → {endpoint}")
         } else {
-            "默认 legacy: Anaphase stdio".to_string()
+            "显式 legacy（已弃用）: Anaphase stdio".to_string()
         };
         let mut web_cmd = Command::new(&cellrix_cli);
         web_cmd

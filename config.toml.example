@@ -24,6 +24,19 @@ cap_http_port = 50061
 # reasoning_supplier_id = "your-supplier-id"   # optional; disambiguates supplier in FlowModus contract
 # reasoning_max_tokens = 2048
 
+# R4-A (ADR-0062): Foundation is the default runtime and requires an EXPLICIT
+# routing binding at startup/deploy. Missing/blank fails closed. `direct` is
+# for local development/compatibility only (prints a warning); production uses
+# `tuck` with a strict Tuck deployment — see docs/deploy/FOUNDATION-deployment.md.
+reasoning_route_binding = "direct"
+# Production tuck binding example (operator-provided Tuck deployment):
+# reasoning_route_binding = "tuck"
+# reasoning_endpoint = "http://127.0.0.1:60052/v1"       # Tuck gateway, not upstream
+# reasoning_api_key = "<Tuck caller credential>"          # never the upstream key
+# reasoning_route_tier = "<FlowModus supplier_id>"
+# reasoning_allowed_supplier_ids = ["<FlowModus supplier_id>"]
+# tuck_config_path = "/etc/tuck/tuck.toml"                # or ANAPHASE_TUCK_CONFIG
+
 # FlowModus read-only contract endpoint (decision + capabilities; NOT a gateway).
 # Optional: unset = legacy fixed-model behavior without routing groups/window readout.
 # flowmodus_contract_endpoint = "http://127.0.0.1:60053"

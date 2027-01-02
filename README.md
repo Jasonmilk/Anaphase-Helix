@@ -28,6 +28,15 @@ cargo run --bin up -- --cockpit
 cargo run
 ```
 
+**默认 runtime（2027-01-02，ADR-0062 Active）**：`anaphase` 不设 `ANAPHASE_RUNTIME` 即为 Foundation；
+`up` 默认走 Foundation WebUI（`live-agent` HTTP → Anaphase），默认要求 `live-agent` 可执行。
+Foundation 启动/部署必须显式写 `reasoning_route_binding`：缺省/空白具名失败；`direct` 仅开发/兼容并打印
+告警；`tuck` 为生产路径，走完整 Tuck 严格路由/access/gate-auth preflight。本地开发模板已写
+`reasoning_route_binding = "direct"`；生产部署见 `docs/deploy/FOUNDATION-deployment.md` 与
+`docs/deploy/tuck-production.toml.example`。显式 legacy 用 `ANAPHASE_RUNTIME=legacy` 或
+`--runtime legacy`（`old` 兼容），`--stdio`/`--mode stdio` 仍为显式 legacy 兼容入口并打印弃用提示；
+旧内核在 R4-B 归档前保留，不做默认路径。
+
 `up` 从 `ecosystem/chain.json` 读取 `flowmodus-serve` 声明（端口/健康路径，不新增硬编码端口），
 拉起/探活 FlowModus 并将 contract 端点注入 Anaphase（`ANAPHASE_FLOWMODUS_CONTRACT_ENDPOINT`）与
 Cellrix（`FLOWMODUS_CONTRACT_ENDPOINT`）；FlowModus 不可达时明确打印不可用，模型窗口保持「窗口未知/无路由」，

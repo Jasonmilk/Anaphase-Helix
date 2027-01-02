@@ -2,15 +2,25 @@
 
 > **2027-01-01 更新（ADR-0060 / R2-C2）**：Foundation 已移除本地 `HttpSafetyAudit` 前置；Tuck `/v1/security/gate` 是唯一策略+审计门，HITL 保持本地且在门之前。本文下方关于 `ANAPHASE_SAFETY_AUDIT_URL` / 本地安全审计的段落仅描述 2026-12-30 旧状态；现行合同见 [ADR-0060](../decisions/ADR-0060-foundation-tuck-gate-single-authority.md) 与 Tuck:ADR-0009。
 
-## 当前定位
+## 当前定位（2027-01-02，R4-A 更新；ADR-0062 Active）
 
-Anaphase 的真实 HTTP 入口 `POST /v1/chat` 支持显式切换到已验收的 Foundation Kernel/Runtime；**默认仍是 legacy**。旧 `run_cycle` / `pipeline` 尚未归档，仍作为默认可回退路径保留。当前新路径仍是显式 opt-in，**不宣称完整权限系统**；SD-03 / SD-05 仍 OPEN。
+Anaphase 的真实 HTTP 入口 `POST /v1/chat` 默认进入已验收的 **Foundation** Kernel/Runtime；
+`up` 默认 WebUI 走 Foundation `live-agent` HTTP → Anaphase。旧 `run_cycle` / `pipeline` 在 R4-A
+不删除、不归档（计划 R4-B 归档），仅当显式选择 legacy 时才使用；legacy 不做安全加固。
+Foundation 启动/部署必须显式声明 `reasoning_route_binding`（缺省/空白具名失败；`direct` 仅开发/兼容
+并告警；`tuck` 为生产路径并跑完整 Tuck strict/access/gate-auth preflight），详见
+[ADR-0062](../decisions/ADR-0062-default-runtime-and-deployment-binding.md) 与
+[Foundation 默认部署说明](../deploy/FOUNDATION-deployment.md)。**不宣称完整权限系统**；SD-03 / SD-05 仍 OPEN。
 
 ## 开关
 
-- 显式启用：启动 `anaphase` 时传 `--runtime foundation`，或设置环境变量 `ANAPHASE_RUNTIME=foundation`（`--runtime` 写入同一 env）。
-- 默认：不设置或设为 `legacy`（空值等同）时走原 legacy 路径。
+- 默认：不设 `ANAPHASE_RUNTIME`、不传 `--runtime`，或值/参数为 `foundation`/`kernel` → Foundation。
+- 显式 legacy：`ANAPHASE_RUNTIME=legacy`/`old` 或 `--runtime legacy`；`--stdio`/`--mode stdio`
+  保留为显式 legacy 兼容入口；均打印弃用提示，不静默落入。`up` 默认 Foundation WebUI，仅显式
+  `ANAPHASE_RUNTIME=legacy` 走 legacy stdio。
 - 未知值：启动校验失败，进程以 `exit 2` 退出，**不会静默当 legacy**。
+- Foundation binding：`reasoning_route_binding` 必须在配置中显式写 `direct`（开发/兼容告警）或
+  `tuck`（生产 preflight）；缺省/空白/未知值启动/部署 preflight 具名失败。
 - foundation 模式下，`/v1/chat` 在所有旧路径装配前进入 `foundation_entry::http_chat` 并直接返回；任何错误都在 foundation 路径具名返回，不落回旧 `run_cycle` / `pipeline`。
 - 只读辅助端点：`GET /v1/runtime/info`、`GET /v1/runtime/period?id=<period_id>`。
 
@@ -111,7 +121,7 @@ Anaphase 的真实 HTTP 入口 `POST /v1/chat` 支持显式切换到已验收的
 
 - **本单不实现跨进程/崩溃续跑或并发续聊抢占**；续聊是新 period 的持久 lineage 链，重放与历史读取均基于已落盘 journal。
 - 旧 period 只读保留，不自动补写 `data.kernel`；所有不存在/歧义/失败/旧 period 拒绝均不改写旧文件。
-- foundation 路径仍是显式 opt-in；默认 legacy 与旧 `run_cycle` / `pipeline` 未删除、未归档。
+- 2027-01-02 更新：默认已是 Foundation；显式 legacy 与旧 `run_cycle` / `pipeline` 在 R4-A 保留、未归档（计划 R4-B 归档）。
 - **真实消费端未做进程级联调**：未在本机启动 `Cellrix/live-agent` 进程做两轮联调；直接 chat 路径通过其源码解析器语义对真实二进制 `/v1/chat` 响应逐字段断言（含三轮续聊与重复输入回归），但 `/v1/sessions` 列表恢复路径（`fetch_session_jobs` + `resume_session` 用摘要 `job_id`）未验证且存在重复输入 `parent_ambiguous` 缺口，见上一节。若后续需要进程级联调/消费端改用 `period_id`，应作为单独验证或跨仓变更由 lead 决定。
 - 安全审计 / HITL / Tuck 门当前不构成完整权限系统，SD-03 / SD-05 仍 OPEN。
 - 端到端测试使用本机契约兼容服务与合成凭据，不依赖付费外部 API key，也不代表已连接 live 生产服务。

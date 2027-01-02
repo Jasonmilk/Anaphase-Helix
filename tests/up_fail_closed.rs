@@ -8,17 +8,38 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn temp_dir(name: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(name: &str) -> TempDir {
     let dir =
         std::env::temp_dir().join(format!("anaphase-up-fail-{name}-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 fn write_min_config(dir: &Path) -> PathBuf {
     let path = dir.join("config.toml");
     let cfg = format!(
-        "[anaphase]\ncap_http_enabled = true\ncap_http_port = {}\nsession_events_path = \"{}\"\n",
+        "[anaphase]\ncap_http_enabled = true\ncap_http_port = {}\nreasoning_route_binding = \"direct\"\nsession_events_path = \"{}\"\n",
         1,
         dir.join("events").display()
     );
@@ -57,7 +78,7 @@ fn run_up_until_exit(
         .env("HELIX_MIND_BIN", "/nonexistent/helix-mind-up-test")
         .env("HELIX_CHAIN_FILE", "/nonexistent/chain.json")
         .env_remove("ANAPHASE_RUNTIME")
-        .env_remove("HELIX_LIVE_AGENT")
+        .env("HELIX_LIVE_AGENT", "/bin/sh")
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY")
         .env_remove("ANAPHASE_TENTACLE_CALLER_KEY_FILE")
         .env_remove("ANAPHASE_SECURITY_GATE_TOKEN")
@@ -265,8 +286,11 @@ fn up_missing_operator_binary_fails_closed_before_stack_start() {
     // Keep the socket path under macOS's 104-byte limit so this test reaches
     // operator resolution instead of failing on path length first.
     let base = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
-    let dir = base.join(format!("au-op-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir(base.join(format!(
+        "au-op-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..10]
+    )));
+    std::fs::create_dir_all(&*dir).unwrap();
     let state = dir.join("state");
     let cfg = write_min_config(&dir);
     let missing = dir.join("no-such-tentacle-operator");
@@ -294,7 +318,7 @@ fn up_missing_operator_binary_fails_closed_before_stack_start() {
 
 
 #[test]
-fn up_foundation_opt_in_missing_live_agent_fails_closed_before_stack_start() {
+fn up_default_missing_live_agent_fails_closed_before_stack_start() {
     let dir = temp_dir("missing-live-agent");
     let state = dir.join("state");
     let cfg = write_min_config(&dir);
@@ -304,10 +328,7 @@ fn up_foundation_opt_in_missing_live_agent_fails_closed_before_stack_start() {
         &dir,
         &state,
         &cfg,
-        &[
-            ("ANAPHASE_RUNTIME", "foundation"),
-            ("HELIX_LIVE_AGENT", &missing_str),
-        ],
+        &[("HELIX_LIVE_AGENT", &missing_str)],
         &[],
         &[
             "live_agent_missing",
@@ -320,7 +341,7 @@ fn up_foundation_opt_in_missing_live_agent_fails_closed_before_stack_start() {
 }
 
 #[test]
-fn up_foundation_opt_in_non_executable_live_agent_fails_closed_before_stack_start() {
+fn up_default_non_executable_live_agent_fails_closed_before_stack_start() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -335,10 +356,7 @@ fn up_foundation_opt_in_non_executable_live_agent_fails_closed_before_stack_star
             &dir,
             &state,
             &cfg,
-            &[
-                ("ANAPHASE_RUNTIME", "foundation"),
-                ("HELIX_LIVE_AGENT", &bin_str),
-            ],
+            &[("HELIX_LIVE_AGENT", &bin_str)],
             &[],
             &["live_agent_not_executable", "cargo build -p live-agent"],
         );
@@ -362,4 +380,95 @@ fn up_invalid_runtime_fails_closed_before_stack_start() {
     );
     assert!(!logs.contains("stack up"), "logs:\n{logs}");
     assert!(!state.exists());
+}
+
+
+#[test]
+fn up_default_missing_binding_fails_closed_before_state_writes() {
+    let dir = temp_dir("missing-binding");
+    let state = dir.join("state");
+    let cfg = dir.join("config.toml");
+    let body = format!(
+        "[anaphase]\ncap_http_enabled = true\ncap_http_port = 1\nsession_events_path = \"{}\"\n",
+        dir.join("events").display()
+    );
+    std::fs::write(&cfg, body).unwrap();
+    let logs = assert_named_failure(
+        &dir,
+        &state,
+        &cfg,
+        &[],
+        &[],
+        &["reasoning_route_binding_required", "fail-closed"],
+    );
+    assert!(!logs.contains("stack up"), "logs:\n{logs}");
+    assert!(!state.exists(), "missing binding must fail before state writes; logs:\n{logs}");
+}
+
+#[test]
+fn up_default_explicit_direct_warns_and_reaches_later_checks() {
+    let dir = temp_dir("explicit-direct");
+    let state = dir.join("state");
+    let cfg = write_min_config(&dir);
+    let no_tentacle = dir.join("no-such-tentacle");
+    let no_tentacle_str = no_tentacle.display().to_string();
+    let logs = assert_named_failure(
+        &dir,
+        &state,
+        &cfg,
+        &[
+            ("ANAPHASE_TENTACLE_CALLER_KEY", "anaphase-up.synthetic-secret"),
+            ("HELIX_TENTACLE", &no_tentacle_str),
+            ("HELIX_TENTACLE_OPERATOR", "/bin/sh"),
+        ],
+        &[],
+        &[
+            "reasoning_route_binding=direct",
+            "development/compatibility only",
+            "Tentacle 未找到",
+            "fail-closed",
+        ],
+    );
+    assert!(!logs.contains("stack up"), "logs:\n{logs}");
+}
+
+#[test]
+fn up_explicit_legacy_warns_and_skips_foundation_binding_preflight() {
+    // Short base keeps the Tentacle socket path under macOS's 104-byte limit
+    // so this test reaches credential provisioning (still before stack start).
+    let dir = TempDir(
+        PathBuf::from("/tmp")
+            .join(format!("au-leg-{}", &uuid::Uuid::new_v4().simple().to_string()[..10])),
+    );
+    std::fs::create_dir_all(&*dir).unwrap();
+    let state = dir.join("state");
+    let cfg = dir.join("config.toml");
+    // No reasoning binding: legacy must not require the Foundation binding,
+    // and must warn that the runtime is deprecated.
+    let body = format!(
+        "[anaphase]\ncap_http_enabled = true\ncap_http_port = 1\nsession_events_path = \"{}\"\n",
+        dir.join("events").display()
+    );
+    std::fs::write(&cfg, body).unwrap();
+    let logs = assert_named_failure(
+        &dir,
+        &state,
+        &cfg,
+        &[
+            ("ANAPHASE_RUNTIME", "legacy"),
+            ("ANAPHASE_TENTACLE_CALLER_KEY", "anaphase-up.synthetic-secret"),
+            ("HELIX_TENTACLE", "/nonexistent/tentacle-legacy-must-fail"),
+            ("HELIX_TENTACLE_OPERATOR", "/bin/sh"),
+            ("HELIX_LIVE_AGENT", "/nonexistent/live-agent-must-not-be-needed"),
+        ],
+        &[],
+        &[
+            "[deprecated] ANAPHASE_RUNTIME=legacy",
+            "Tentacle 未找到",
+            "fail-closed",
+        ],
+    );
+    assert!(!logs.contains("reasoning_route_binding_required"), "logs:\n{logs}");
+    assert!(!logs.contains("stack up"), "logs:\n{logs}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

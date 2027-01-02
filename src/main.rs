@@ -18,10 +18,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(mode) = args.windows(2).find(|w| w[0] == "--runtime").map(|w| w[1].clone()) {
         std::env::set_var(anaphase::foundation_entry::RUNTIME_ENV, mode);
     }
-    if let Err(e) = anaphase::foundation_entry::validate_runtime_mode() {
-        eprintln!("runtime mode error: {e}");
-        std::process::exit(2);
-    }
+    let runtime_kind = match anaphase::foundation_entry::validate_runtime_mode() {
+        Ok(kind) => kind,
+        Err(e) => {
+            eprintln!("runtime mode error: {e}");
+            std::process::exit(2);
+        }
+    };
     // Resource base: repo-relative paths (fixture-codex, …) must resolve
     // from the config's own directory, not the launcher cwd (TUI child).
     // Safe for the daemon too — its cwd is already the repo root.
@@ -36,8 +39,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let stdio_mode = args.iter().any(|a| a == "--stdio") || args.windows(2).any(|w| w[0] == "--mode" && w[1] == "stdio");
 
     if stdio_mode {
+        eprintln!(
+            "[deprecated] --stdio / --mode stdio selects the legacy runtime (explicit compatibility entry; planned archive in R4-B)"
+        );
         run_stdio_mode().await?;
         return Ok(());
+    }
+    if runtime_kind == anaphase::foundation_entry::RuntimeKind::Legacy {
+        eprintln!(
+            "[deprecated] legacy runtime selected explicitly via --runtime/ANAPHASE_RUNTIME; Foundation is the default (ADR-0062)"
+        );
     }
 
     // SIGTERM/SIGINT capture is installed before building the agent or binding

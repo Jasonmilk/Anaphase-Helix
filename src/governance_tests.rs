@@ -638,6 +638,11 @@ fn every_option_config_field_is_classified() {
         "reasoning_supplier_id",
         "reasoning_redact_patterns",
         "reasoning_route_tier",
+        // R3/R4-A routing selection (ADR-0061/ADR-0062): Foundation startup
+        // preflight enforces explicit binding; these fields do not change
+        // whether Tuck governance is configured.
+        "reasoning_route_binding",
+        "reasoning_allowed_supplier_ids",
         "reasoning_trace_max_chars",
         "judge_endpoint",
         "judge_model",

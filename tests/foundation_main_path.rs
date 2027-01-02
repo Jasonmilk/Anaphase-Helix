@@ -40,10 +40,31 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::{Request, Response, Status};
 
-fn temp_dir(name: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(name: &str) -> TempDir {
     let dir = std::env::temp_dir().join(format!("anaphase-mainpath-{name}-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 fn free_port() -> u16 {
@@ -409,6 +430,7 @@ reasoning_endpoint = "{llm_url}"
 reasoning_model = "mock-model"
 reasoning_supplier_id = "local"
 reasoning_api_key = "synthetic-test-key"
+reasoning_route_binding = "direct"
 flowmodus_contract_endpoint = "{flowmodus_url}"
 session_events_path = "{}"
 bind_state_path = "{}"

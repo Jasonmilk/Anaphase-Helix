@@ -36,7 +36,32 @@ fn free_port() -> u16 {
         .expect("free port")
 }
 
-fn spawn_real_tentacle(port: u16) -> Child {
+struct PluginTentacleChild {
+    child: Child,
+    _keys: common::TestCallerKeysFile,
+}
+
+impl std::ops::Deref for PluginTentacleChild {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for PluginTentacleChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
+impl Drop for PluginTentacleChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn spawn_real_tentacle(port: u16) -> PluginTentacleChild {
     let bin = std::env::var("TENTACLE_BIN").unwrap_or_else(|_| {
         concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -47,7 +72,7 @@ fn spawn_real_tentacle(port: u16) -> Child {
     let plugins = std::env::var("TENTACLE_PLUGINS_DIR")
         .unwrap_or_else(|_| "/tmp/d4-learn/stable".to_string());
     let key_path = common::write_test_caller_keys_file();
-    Command::new(&bin)
+    let child = Command::new(&bin)
         .args([
             "--transport",
             "grpc",
@@ -66,7 +91,11 @@ fn spawn_real_tentacle(port: u16) -> Child {
                 "spawn real tentacle failed ({e}) — build it first with \
                  `cargo build -p tentacle` in ../helix-tentacle, or set TENTACLE_BIN"
             )
-        })
+        });
+    PluginTentacleChild {
+        child,
+        _keys: key_path,
+    }
 }
 
 /// Poll until the gRPC endpoint accepts a client, then return the adapter.

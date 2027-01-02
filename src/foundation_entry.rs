@@ -1,7 +1,8 @@
-//! Explicit Foundation runtime switch and the real HTTP `/v1/chat` main-path
-//! assembly. Legacy `run_cycle`/`pipeline` stay untouched and remain the
-//! default; `--runtime foundation` or `ANAPHASE_RUNTIME=foundation` opts in.
-//! When opted in, every failure returns on the foundation path (no fallback).
+//! Foundation runtime switch and the real HTTP `/v1/chat` main-path assembly.
+//! Foundation is the default (ADR-0062, R4-A). Legacy `run_cycle`/`pipeline`
+//! stay untouched and require an explicit opt-in (`--runtime legacy` /
+//! `ANAPHASE_RUNTIME=legacy|old`) with a deprecation warning; unknown values
+//! still fail closed. Foundation failures never fall back to legacy.
 
 use crate::adapters::http_reasoning::HttpReasoningAdapter;
 use crate::adapters::mind::GrpcMindAdapter;
@@ -46,9 +47,9 @@ pub enum RuntimeKind {
 
 pub fn parse_runtime_mode(raw: Option<&str>) -> Result<RuntimeKind, String> {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("") | Some("legacy") | Some("old") => Ok(RuntimeKind::Legacy),
-        Some("foundation") | Some("kernel") => Ok(RuntimeKind::Foundation),
-        Some(other) => Err(format!("unknown runtime mode {other:?}; expected legacy or foundation")),
+        None | Some("") | Some("foundation") | Some("kernel") => Ok(RuntimeKind::Foundation),
+        Some("legacy") | Some("old") => Ok(RuntimeKind::Legacy),
+        Some(other) => Err(format!("unknown runtime mode {other:?}; expected foundation (default) or legacy")),
     }
 }
 
@@ -57,7 +58,10 @@ pub fn validate_runtime_mode() -> Result<RuntimeKind, String> {
 }
 
 pub fn runtime_kind() -> RuntimeKind {
-    validate_runtime_mode().unwrap_or(RuntimeKind::Legacy)
+    // Unknown values are rejected before use in main; on direct callers an
+    // invalid selection never silently falls back into the deprecated legacy
+    // runtime.
+    validate_runtime_mode().unwrap_or(RuntimeKind::Foundation)
 }
 
 pub fn is_foundation_mode() -> bool {
@@ -68,8 +72,10 @@ pub fn runtime_info() -> Value {
     let kind = runtime_kind();
     json!({
         "runtime": if kind == RuntimeKind::Foundation { FOUNDATION } else { LEGACY },
-        "modes": [LEGACY, FOUNDATION],
-        "switch": "--runtime foundation | ANAPHASE_RUNTIME=foundation",
+        "modes": [FOUNDATION, LEGACY],
+        "default": FOUNDATION,
+        "legacy_deprecated": true,
+        "switch": "default foundation | ANAPHASE_RUNTIME=legacy (deprecated, explicit opt-in)",
     })
 }
 
@@ -934,10 +940,12 @@ mod selector_tests {
     use super::{parse_runtime_mode, RuntimeKind};
 
     #[test]
-    fn runtime_switch_defaults_to_legacy_and_rejects_unknown_values() {
-        assert_eq!(parse_runtime_mode(None), Ok(RuntimeKind::Legacy));
-        assert_eq!(parse_runtime_mode(Some("")), Ok(RuntimeKind::Legacy));
+    fn runtime_switch_defaults_to_foundation_and_rejects_unknown_values() {
+        assert_eq!(parse_runtime_mode(None), Ok(RuntimeKind::Foundation));
+        assert_eq!(parse_runtime_mode(Some("")), Ok(RuntimeKind::Foundation));
+        assert_eq!(parse_runtime_mode(Some("  ")), Ok(RuntimeKind::Foundation));
         assert_eq!(parse_runtime_mode(Some("legacy")), Ok(RuntimeKind::Legacy));
+        assert_eq!(parse_runtime_mode(Some("old")), Ok(RuntimeKind::Legacy));
         assert_eq!(parse_runtime_mode(Some("foundation")), Ok(RuntimeKind::Foundation));
         assert_eq!(parse_runtime_mode(Some("kernel")), Ok(RuntimeKind::Foundation));
         assert!(parse_runtime_mode(Some("auto")).is_err());

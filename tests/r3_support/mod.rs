@@ -313,7 +313,7 @@ pub fn free_loopback_port() -> u16 {
     l.local_addr().unwrap().port()
 }
 
-pub fn temp_dir(tag: &str) -> std::path::PathBuf {
+fn make_temp_dir(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -323,4 +323,39 @@ pub fn temp_dir(tag: &str) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Plain path helper kept for long-lived evidence roots; work directories in
+/// tests should use `temp_dir_guard` so cleanup also runs on assertion panics.
+pub fn temp_dir(tag: &str) -> std::path::PathBuf {
+    make_temp_dir(tag)
+}
+
+pub struct TempDir {
+    path: std::path::PathBuf,
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::path::Path> for TempDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+pub fn temp_dir_guard(tag: &str) -> TempDir {
+    TempDir {
+        path: make_temp_dir(tag),
+    }
 }

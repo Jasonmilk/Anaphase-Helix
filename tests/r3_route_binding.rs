@@ -15,7 +15,7 @@ use anaphase::model_routing::{resolve_turn_route, ActiveModel, RouteSlot};
 use anaphase::route_binding::{
     allowlist_version, binding_plan, preflight_tuck_binding, startup_preflight,
 };
-use r3_support::{free_loopback_port, temp_dir, FlowMock, ModelSpec, RouteReply, UpstreamMock};
+use r3_support::{free_loopback_port, temp_dir_guard, FlowMock, ModelSpec, RouteReply, UpstreamMock};
 use serde_json::json;
 
 const SECRET_A: &str = "synthetic-r3-upstream-key-a";
@@ -56,19 +56,47 @@ fn group_pref(group: &str) -> PreferenceRecord {
     }
 }
 
-/// Write a Tuck config containing `upstream_key` secret lines; preflight must
-/// never read/return/log those values.
-fn write_tuck_config(path: &std::path::Path, strict: Option<bool>, entries: &[(&str, &str, &str)]) {
+const GATE_KEY_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Write a Tuck config containing `upstream_key` secret lines plus the R4-A
+/// non-secret access-table and gate-auth deployment fields; preflight must
+/// never read/return/log key or hash values.
+fn write_tuck_config_impl(
+    path: &std::path::Path,
+    strict: Option<bool>,
+    entries: &[(&str, &str, &str)],
+    include_keys: bool,
+) {
+    let rules = path.with_file_name("tuck-access-rules.json");
+    std::fs::write(
+        &rules,
+        r#"[{"id":"r3-test-allow","scope":"anaphase","capability":"numbers","effect":"allow"}]"#,
+    )
+    .unwrap();
     let mut s = String::from("[gateway]\nenabled = true\n");
     if let Some(strict) = strict {
         s.push_str(&format!("route_tier_strict = {strict}\n"));
     }
+    s.push_str(&format!(
+        "access_rules_path = \"{}\"\naccess_observe_only = false\n",
+        rules.display()
+    ));
     for (tier, base_url, key) in entries {
         s.push_str(&format!(
-            "[[gateway.upstreams]]\ntier = \"{tier}\"\nbase_url = \"{base_url}\"\nupstream_key = \"{key}\"\n"
+            "[[gateway.upstreams]]\ntier = \"{tier}\"\nbase_url = \"{base_url}\"\n"
         ));
+        if include_keys {
+            s.push_str(&format!("upstream_key = \"{key}\"\n"));
+        }
     }
+    s.push_str(&format!(
+        "[[gateway.gate_auth_keys]]\nkey_id = \"r3-test-gate\"\nprincipal = \"r3-test\"\nkey_sha256 = \"{GATE_KEY_HASH}\"\nallowed_scopes = [\"anaphase\"]\nrevoked = false\n"
+    ));
     std::fs::write(path, s).unwrap();
+}
+
+fn write_tuck_config(path: &std::path::Path, strict: Option<bool>, entries: &[(&str, &str, &str)]) {
+    write_tuck_config_impl(path, strict, entries, true);
 }
 
 fn tuck_cfg(
@@ -109,8 +137,8 @@ fn valid_tuck_file(
     tag: &str,
     up_a: &UpstreamMock,
     up_b: &UpstreamMock,
-) -> (std::path::PathBuf, std::path::PathBuf) {
-    let dir = temp_dir(tag);
+) -> (r3_support::TempDir, std::path::PathBuf) {
+    let dir = temp_dir_guard(tag);
     let tuck = dir.join("tuck.toml");
     write_tuck_config(
         &tuck,
@@ -298,7 +326,7 @@ async fn preflight_passes_with_normalized_base_url_and_never_exposes_upstream_ke
 #[tokio::test]
 async fn preflight_rejects_route_tier_strict_false_and_missing() {
     let (flow, up_a, up_b) = two_supplier_mock().await;
-    let dir = temp_dir("preflight-strict-false");
+    let dir = temp_dir_guard("preflight-strict-false");
     let tuck = dir.join("tuck.toml");
     for strict in [Some(false), None] {
         write_tuck_config(
@@ -337,7 +365,7 @@ async fn preflight_rejects_route_tier_strict_false_and_missing() {
 #[tokio::test]
 async fn preflight_rejects_base_url_mismatch() {
     let (flow, up_a, up_b) = two_supplier_mock().await;
-    let dir = temp_dir("preflight-base-mismatch");
+    let dir = temp_dir_guard("preflight-base-mismatch");
     let tuck = dir.join("tuck.toml");
     write_tuck_config(
         &tuck,
@@ -365,7 +393,7 @@ async fn preflight_rejects_base_url_mismatch() {
 #[tokio::test]
 async fn preflight_rejects_missing_tier_and_duplicate_tier() {
     let (flow, up_a, up_b) = two_supplier_mock().await;
-    let dir = temp_dir("preflight-tier-errors");
+    let dir = temp_dir_guard("preflight-tier-errors");
     let tuck = dir.join("tuck.toml");
     // missing supplier-b tier
     write_tuck_config(&tuck, Some(true), &[("supplier-a", &up_a.base, SECRET_A)]);
@@ -402,7 +430,7 @@ async fn preflight_rejects_missing_tier_and_duplicate_tier() {
 #[tokio::test]
 async fn preflight_rejects_flowmodus_unreachable_contract_supplier_missing_and_bad_base() {
     let (_flow, up_a, up_b) = two_supplier_mock().await;
-    let dir = temp_dir("preflight-contract-errors");
+    let dir = temp_dir_guard("preflight-contract-errors");
     let tuck = dir.join("tuck.toml");
     write_tuck_config(
         &tuck,
@@ -473,7 +501,12 @@ async fn preflight_rejects_missing_or_unreadable_tuck_config_path() {
     let err = preflight_tuck_binding(&missing_file).await.unwrap_err();
     assert!(err.contains("tuck_config_unreadable"), "{err}");
     // missing upstream_key lines entirely are still structurally readable (preflight never needs keys)
-    std::fs::write(&tuck, "[gateway]\nroute_tier_strict = true\n[[gateway.upstreams]]\ntier = \"supplier-a\"\nbase_url = \"http://127.0.0.1:1/v1\"\n").unwrap();
+    write_tuck_config_impl(
+        &tuck,
+        Some(true),
+        &[("supplier-a", "http://127.0.0.1:1/v1", "")],
+        false,
+    );
     let err = preflight_tuck_binding(&cfg).await.unwrap_err();
     assert!(
         err.contains("base_url_mismatch"),
@@ -482,17 +515,112 @@ async fn preflight_rejects_missing_or_unreadable_tuck_config_path() {
 }
 
 #[tokio::test]
-async fn startup_preflight_direct_is_noop_and_unknown_binding_fails_closed() {
-    let direct = AnaphaseConfig::default();
+async fn startup_preflight_requires_explicit_binding_and_direct_warns() {
+    let missing = AnaphaseConfig::default();
+    let err = startup_preflight(&missing).await.unwrap_err();
+    assert!(err.contains("reasoning_route_binding_required"), "{err}");
+    let mut empty = AnaphaseConfig::default();
+    empty.reasoning_route_binding = Some("  ".into());
+    let err = startup_preflight(&empty).await.unwrap_err();
+    assert!(err.contains("reasoning_route_binding_required"), "{err}");
+    let mut direct = AnaphaseConfig::default();
+    direct.reasoning_route_binding = Some("direct".into());
     assert!(startup_preflight(&direct).await.is_ok());
     let mut unknown = AnaphaseConfig::default();
     unknown.reasoning_route_binding = Some("bogus".into());
     let err = startup_preflight(&unknown).await.unwrap_err();
-    assert!(
-        err.starts_with("tuck_binding_preflight_failed: ")
-            && err.contains("route_binding_config_invalid"),
-        "{err}"
-    );
+    assert!(err.contains("route_binding_config_invalid"), "{err}");
+}
+
+#[tokio::test]
+async fn preflight_local_access_and_gate_auth_matrix_is_named_and_secret_safe() {
+    let (flow, up_a, up_b) = two_supplier_mock().await;
+    let dir = temp_dir_guard("preflight-access-gate");
+    let tuck = dir.join("tuck.toml");
+    let rules = dir.join("tuck-access-rules.json");
+    let cfg_base = || {
+        let mut cfg = AnaphaseConfig::default();
+        cfg.reasoning_route_binding = Some("tuck".into());
+        cfg.reasoning_endpoint = Some("http://127.0.0.1:9/v1".into());
+        cfg.reasoning_api_key = Some(TUCK_CALLER_KEY.into());
+        cfg.flowmodus_contract_endpoint = Some(flow.base.clone());
+        cfg.tuck_config_path = Some(tuck.to_string_lossy().to_string());
+        cfg.reasoning_route_tier = Some("supplier-a".into());
+        cfg.reasoning_allowed_supplier_ids = Some(vec!["supplier-a".into()]);
+        cfg.reasoning_model = Some("model-a".into());
+        cfg
+    };
+    let seed = || {
+        write_tuck_config(&tuck, Some(true), &[("supplier-a", &up_a.base, SECRET_A)]);
+    };
+    let assert_err = |err: String, needle: &str| {
+        assert!(err.contains(needle), "missing {needle:?} in {err}");
+        assert!(
+            !err.contains(SECRET_A) && !err.contains(GATE_KEY_HASH),
+            "error leaked key/hash: {err}"
+        );
+    };
+
+    seed();
+    std::fs::remove_file(&rules).unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "tuck_access_rules_unreadable");
+
+    seed();
+    std::fs::write(&rules, "[]").unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "tuck_access_table_empty");
+
+    seed();
+    std::fs::write(&rules, "not-json").unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "tuck_access_table_invalid");
+
+    seed();
+    std::fs::write(
+        &rules,
+        r#"{"default_action":"allow","rules":[{"id":"x","scope":"anaphase","capability":"numbers","effect":"allow"}]}"#,
+    )
+    .unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "tuck_access_default_action_not_deny");
+
+    seed();
+    let body = std::fs::read_to_string(&tuck).unwrap();
+    std::fs::write(&tuck, body.replace("access_observe_only = false", "access_observe_only = true")).unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "tuck_access_observe_only_must_be_false");
+
+    seed();
+    let body = std::fs::read_to_string(&tuck).unwrap();
+    let without_gate = body.split("[[gateway.gate_auth_keys]]").next().unwrap().to_string();
+    std::fs::write(&tuck, without_gate).unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "tuck_gate_auth_keys_missing");
+
+    seed();
+    let body = std::fs::read_to_string(&tuck).unwrap();
+    let bad_hash = format!("key_sha256 = \"{}\"", "A".repeat(64));
+    let replaced = body.replace(&format!("key_sha256 = \"{GATE_KEY_HASH}\""), &bad_hash);
+    std::fs::write(&tuck, replaced).unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "key_sha256");
+
+    seed();
+    let body = std::fs::read_to_string(&tuck).unwrap();
+    std::fs::write(&tuck, body.replace("allowed_scopes = [\"anaphase\"]", "allowed_scopes = []")).unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "allowed_scopes must not be empty");
+
+    seed();
+    let body = std::fs::read_to_string(&tuck).unwrap();
+    let dup_gate = "[[gateway.gate_auth_keys]]\nkey_id = \"r3-test-gate\"\nprincipal = \"r3-test\"\nkey_sha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\nallowed_scopes = [\"anaphase\"]\nrevoked = false\n";
+    std::fs::write(&tuck, body + dup_gate).unwrap();
+    let err = preflight_tuck_binding(&cfg_base()).await.unwrap_err();
+    assert_err(err, "tuck_gate_auth_key_duplicate");
+
+    assert_eq!(up_a.hit_count() + up_b.hit_count(), 0, "no upstream calls on local rejection");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ── Criterion 3 (named unit tests, must be able to go red) ─────────────────

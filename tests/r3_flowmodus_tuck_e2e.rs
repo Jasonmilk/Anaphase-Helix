@@ -19,7 +19,7 @@ use anaphase::helix_mind_api::{
     QueryResponse, RememberRequest, RememberResponse,
 };
 use common::{spawn_mock_tentacle, MockTentacle};
-use r3_support::{free_loopback_port, temp_dir, FlowMock, ModelSpec, RouteReply, UpstreamMock};
+use r3_support::{free_loopback_port, temp_dir, temp_dir_guard, FlowMock, ModelSpec, RouteReply, UpstreamMock};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -110,9 +110,16 @@ fn write_tuck_config(
     strict: bool,
     upstreams: &[(&str, &str, &str)],
 ) {
+    let access_path = path.with_file_name("tuck-access-rules.json");
+    std::fs::write(
+        &access_path,
+        r#"[{"id":"allow-numbers-anaphase","scope":"anaphase","capability":"numbers","effect":"allow"}]"#,
+    )
+    .unwrap();
     let mut cfg = format!(
-        "[server]\nhost = \"127.0.0.1\"\nport = {port}\n\n[gateway]\nenabled = true\napi_key = \"{CALLER_KEY}\"\naudit_path = \"{}\"\nroute_tier_strict = {strict}\nupstream = \"http://127.0.0.1:9/v1\"\n\n",
-        audit_path.display()
+        "[server]\nhost = \"127.0.0.1\"\nport = {port}\n\n[gateway]\nenabled = true\napi_key = \"{CALLER_KEY}\"\naudit_path = \"{}\"\nroute_tier_strict = {strict}\nupstream = \"http://127.0.0.1:9/v1\"\naccess_rules_path = \"{}\"\naccess_observe_only = false\n\n",
+        audit_path.display(),
+        access_path.display()
     );
     for (tier, base_url, key) in upstreams {
         cfg.push_str(&format!(
@@ -556,7 +563,7 @@ async fn r3_real_tuck_anaphase_per_turn_binding_green() {
     );
     let ev = evidence_root().join("green");
     std::fs::create_dir_all(&ev).unwrap();
-    let work = temp_dir("r3-e2e-green");
+    let work = temp_dir_guard("r3-e2e-green");
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(60))
@@ -952,6 +959,8 @@ async fn r3_real_tuck_anaphase_per_turn_binding_green() {
 
     // ---------- Anaphase journal model_routed evidence ----------
     let events_copy = ev.join("anaphase-events");
+    // Re-runs against a persistent R3_EVIDENCE_DIR must not merge prior rows.
+    let _ = std::fs::remove_dir_all(&events_copy);
     copy_dir_recursive(&work.join("events"), &events_copy);
     let routed = collect_model_routed_rows(&events_copy);
     assert_eq!(
@@ -1251,7 +1260,7 @@ async fn r3_real_dual_process_preflight_red_cases() {
     {
         let ev = ev_root.join("strict-false");
         std::fs::create_dir_all(&ev).unwrap();
-        let work = temp_dir("r3-red-strict-false");
+        let work = temp_dir_guard("r3-red-strict-false");
         let port = free_loopback_port();
         let tuck_url = format!("http://127.0.0.1:{port}");
         let audit = ev.join("tuck-audit.jsonl");
@@ -1334,7 +1343,7 @@ async fn r3_real_dual_process_preflight_red_cases() {
     {
         let ev = ev_root.join("base-url-mismatch");
         std::fs::create_dir_all(&ev).unwrap();
-        let work = temp_dir("r3-red-base-url");
+        let work = temp_dir_guard("r3-red-base-url");
         let port = free_loopback_port();
         let tuck_url = format!("http://127.0.0.1:{port}");
         let audit = ev.join("tuck-audit.jsonl");
@@ -1410,7 +1419,7 @@ async fn r3_real_dual_process_preflight_red_cases() {
     {
         let ev = ev_root.join("missing-tier");
         std::fs::create_dir_all(&ev).unwrap();
-        let work = temp_dir("r3-red-missing-tier");
+        let work = temp_dir_guard("r3-red-missing-tier");
         let port = free_loopback_port();
         let tuck_url = format!("http://127.0.0.1:{port}");
         let audit = ev.join("tuck-audit.jsonl");
@@ -1480,7 +1489,7 @@ async fn r3_real_dual_process_preflight_red_cases() {
     {
         let ev = ev_root.join("flowmodus-unreachable");
         std::fs::create_dir_all(&ev).unwrap();
-        let work = temp_dir("r3-red-flowmodus");
+        let work = temp_dir_guard("r3-red-flowmodus");
         let port = free_loopback_port();
         let tuck_url = format!("http://127.0.0.1:{port}");
         let audit = ev.join("tuck-audit.jsonl");
@@ -1601,7 +1610,7 @@ async fn r3_real_tuck_startup_refuses_invalid_strict_configs() {
     for (name, strict, upstreams, expected) in cases {
         let ev = ev_root.join(name);
         std::fs::create_dir_all(&ev).unwrap();
-        let work = temp_dir(&format!("r3-red-startup-{name}"));
+        let work = temp_dir_guard(&format!("r3-red-startup-{name}"));
         let port = free_loopback_port();
         let audit = ev.join("tuck-audit.jsonl");
         let cfg = work.join("tuck-config.toml");

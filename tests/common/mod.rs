@@ -327,9 +327,33 @@ pub fn free_port() -> u16 {
         .expect("free port")
 }
 
+/// RAII-owned temporary Tentacle caller-keys file for tests.
+pub struct TestCallerKeysFile {
+    path: std::path::PathBuf,
+}
+
+impl std::ops::Deref for TestCallerKeysFile {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::path::Path> for TestCallerKeysFile {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TestCallerKeysFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// Write a temporary Tentacle `--caller-keys` file matching the synthetic test
 /// credential. The file contains only the SHA-256 (never the secret).
-pub fn write_test_caller_keys_file() -> std::path::PathBuf {
+pub fn write_test_caller_keys_file() -> TestCallerKeysFile {
     let secret = tentacle_caller_key_value()
         .split_once('.')
         .expect("synthetic credential format")
@@ -347,13 +371,40 @@ pub fn write_test_caller_keys_file() -> std::path::PathBuf {
         sha256_hex(secret.as_bytes())
     );
     std::fs::write(&key_path, key_body).expect("write test caller keys file");
-    key_path
+    TestCallerKeysFile { path: key_path }
+}
+
+/// Real tentacle child plus the caller-keys file it owns; Drop kills/reaps and
+/// removes the temporary key file even when a test panics.
+pub struct TentacleChild {
+    child: std::process::Child,
+    _keys: TestCallerKeysFile,
+}
+
+impl std::ops::Deref for TentacleChild {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for TentacleChild {
+    fn deref_mut(&mut self) -> &mut std::process::Child {
+        &mut self.child
+    }
+}
+
+impl Drop for TentacleChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Spawn the real tentacle binary as a gRPC server over the fixtures dir.
 /// Override the binary path with TENTACLE_BIN if the default relative path
 /// (`../helix-tentacle/target/debug/tentacle`) is not correct.
-pub fn spawn_real_tentacle(port: u16) -> std::process::Child {
+pub fn spawn_real_tentacle(port: u16) -> TentacleChild {
     let bin = std::env::var("TENTACLE_BIN").unwrap_or_else(|_| {
         concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -363,7 +414,7 @@ pub fn spawn_real_tentacle(port: u16) -> std::process::Child {
     });
     let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../helix-tentacle/fixtures");
     let key_path = write_test_caller_keys_file();
-    std::process::Command::new(&bin)
+    let child = std::process::Command::new(&bin)
         .args([
             "--transport",
             "grpc",
@@ -382,7 +433,11 @@ pub fn spawn_real_tentacle(port: u16) -> std::process::Child {
                 "spawn real tentacle failed ({e}) — build it first with \
                  `cargo build -p tentacle` in ../helix-tentacle, or set TENTACLE_BIN"
             )
-        })
+        });
+    TentacleChild {
+        child,
+        _keys: key_path,
+    }
 }
 
 /// Poll until the gRPC endpoint accepts a client, then return the adapter.

@@ -1,0 +1,52 @@
+# ============================================================
+# Tuck production deployment TEMPLATE (R4-A, 2027-01-02)
+# ============================================================
+# This file contains only structural placeholders. Every REPLACE_WITH_*
+# value, upstream credential, gate key hash and access rule MUST be supplied
+# by the operator or Helix out of band. up/Anaphase never generates keys,
+# hashes or access policy and only validates non-secret fields at preflight.
+# Do not copy this file unedited into a live deployment; do not commit real
+# keys or hashes. See docs/deploy/FOUNDATION-deployment.md.
+
+[server]
+host = "127.0.0.1"
+port = 60052
+
+[log]
+level = "info"
+format = "json"
+
+[audit]
+enabled = true
+log_path = "/var/lib/tuck/tuck-core-audit.log"
+max_entries = 10000
+
+[gateway]
+enabled = true
+# Strict mode does not use the default upstream; it may be empty because
+# [[gateway.upstreams]] below is non-empty (Tuck:ADR-0010).
+upstream = ""
+route_tier_strict = true
+audit_path = "/var/lib/tuck/audit.chain"
+# Operator-provided JSON array of AccessRule objects; see
+# tuck-access-rules.example.json for the structural shape.
+access_rules_path = "/etc/tuck/access-rules.json"
+# Must be explicit false in production (default true = observe only).
+access_observe_only = false
+
+# One entry per FlowModus supplier. tier MUST equal FlowModus supplier_id.
+[[gateway.upstreams]]
+tier = "REPLACE_WITH_FLOWMODUS_SUPPLIER_ID"
+base_url = "https://REPLACE_WITH_SUPPLIER_BASE_URL/v1"
+upstream_key = "REPLACE_WITH_OPERATOR_PROVIDED_UPSTREAM_KEY"
+
+# Required when gateway.enabled = true. Store only SHA-256(secret) as 64
+# lowercase hex; the plaintext credential stays with the caller (e.g.
+# Anaphase's ANAPHASE_SECURITY_GATE_TOKEN=<key_id>.<secret>).
+[[gateway.gate_auth_keys]]
+key_id = "anaphase-prod"
+principal = "anaphase"
+key_sha256 = "REPLACE_WITH_64_LOWERCASE_HEX_SHA256"
+allowed_scopes = ["anaphase"]
+not_after = "2030-01-01T00:00:00Z"
+revoked = false

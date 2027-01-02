@@ -43,7 +43,7 @@ fn write_config(dir: &Path, port: u16, extra: &str) -> PathBuf {
     std::fs::create_dir_all(&events).unwrap();
     let bind_path = dir.join("bind-state.json");
     let cfg = format!(
-        "[anaphase]\ncap_http_enabled = true\ncap_http_port = {port}\nsession_events_path = \"{}\"\nbind_state_path = \"{}\"\n{extra}\n",
+        "[anaphase]\ncap_http_enabled = true\ncap_http_port = {port}\nreasoning_route_binding = \"direct\"\nsession_events_path = \"{}\"\nbind_state_path = \"{}\"\n{extra}\n",
         events.display(),
         bind_path.display(),
     );

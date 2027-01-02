@@ -36,7 +36,28 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::{Request, Response, Status};
 
-fn temp_dir(name: &str) -> PathBuf {
+struct TempDir(PathBuf);
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TempDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(name: &str) -> TempDir {
     // macOS Unix domain socket paths must stay under SUN_LEN (104 bytes);
     // Tentacle's operator socket lives under the up state dir.
     let tag: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
@@ -45,7 +66,7 @@ fn temp_dir(name: &str) -> PathBuf {
     let base = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
     let dir = base.join(format!("au-{tag}-{}", &id[..10]));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TempDir(dir)
 }
 
 fn free_port() -> u16 {
@@ -561,10 +582,108 @@ reasoning_endpoint = "{llm_url}"
 reasoning_model = "mock-model"
 reasoning_supplier_id = "local"
 reasoning_api_key = "synthetic-test-key"
+reasoning_route_binding = "direct"
 flowmodus_contract_endpoint = "{flowmodus_url}"
 session_events_path = "{}"
 bind_state_path = "{}"
 "#,
+        events_dir.display(),
+        dir.join("bind-state.json").display(),
+    );
+    let path = dir.join("config.toml");
+    std::fs::write(&path, cfg).unwrap();
+    path
+}
+
+fn write_tuck_strict_config(
+    dir: &Path,
+    port: u16,
+    gate_secret: &str,
+    caller_key: &str,
+    llm_url: &str,
+) -> PathBuf {
+    let rules = dir.join("tuck-access-rules.json");
+    std::fs::write(
+        &rules,
+        r#"[{"id":"allow-numbers-anaphase","scope":"anaphase","capability":"numbers","effect":"allow"}]"#,
+    )
+    .unwrap();
+    let config = format!(
+        r#"[server]
+host = "127.0.0.1"
+port = {port}
+
+[log]
+level = "info"
+format = "text"
+
+[audit]
+enabled = false
+log_path = "{}"
+
+[gateway]
+enabled = true
+upstream = ""
+route_tier_strict = true
+api_key = "{caller_key}"
+audit_path = "{}"
+access_rules_path = "{}"
+access_observe_only = false
+
+[[gateway.upstreams]]
+tier = "local"
+base_url = "{llm_url}"
+upstream_key = "synthetic-up-e2e-upstream-key"
+
+[[gateway.gate_auth_keys]]
+key_id = "anaphase-e2e"
+principal = "anaphase"
+key_sha256 = "{}"
+allowed_scopes = ["anaphase"]
+not_after = "2035-01-01T00:00:00Z"
+revoked = false
+"#,
+        dir.join("tuck-core-audit.log").display(),
+        dir.join("tuck-gateway-audit.chain").display(),
+        rules.display(),
+        sha256_hex(gate_secret.as_bytes()),
+    );
+    let path = dir.join("tuck-strict.toml");
+    std::fs::write(&path, config).unwrap();
+    path
+}
+
+fn write_tuck_binding_config(
+    dir: &Path,
+    port: u16,
+    events_dir: &Path,
+    mind_url: &str,
+    tentacle_url: &str,
+    tuck_url: &str,
+    flowmodus_url: &str,
+    caller_key: &str,
+    tuck_config: &Path,
+) -> PathBuf {
+    let cfg = format!(
+        r#"[anaphase]
+cap_http_enabled = true
+cap_http_port = {port}
+mind_endpoint = "{mind_url}"
+tentacle_endpoint = "{tentacle_url}"
+tuck_endpoint = "{tuck_url}"
+reasoning_endpoint = "{tuck_url}/v1"
+reasoning_model = "mock-model"
+reasoning_supplier_id = "local"
+reasoning_api_key = "{caller_key}"
+reasoning_route_binding = "tuck"
+reasoning_route_tier = "local"
+reasoning_allowed_supplier_ids = ["local"]
+flowmodus_contract_endpoint = "{flowmodus_url}"
+tuck_config_path = "{}"
+session_events_path = "{}"
+bind_state_path = "{}"
+"#,
+        tuck_config.display(),
         events_dir.display(),
         dir.join("bind-state.json").display(),
     );
@@ -965,8 +1084,9 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
     assert!(logs.contains("numbers"), "real tool catalog must name numbers; logs:\n{logs}");
     assert!(logs.contains("Tuck gate 就绪且认证通过"), "logs:\n{logs}");
     assert!(logs.contains("启动前检查通过"), "logs:\n{logs}");
-    assert!(logs.contains("WebUI 传输: legacy 默认"), "default up must stay legacy WebUI; logs:\n{logs}");
-    assert!(!logs.contains("opt-in ANAPHASE_RUNTIME=foundation"), "default up must not enable Foundation WebUI; logs:\n{logs}");
+    assert!(logs.contains("WebUI 传输（默认 Foundation）: live-agent "), "default up must use Foundation WebUI; logs:\n{logs}");
+    assert!(logs.contains("development/compatibility only"), "explicit direct binding must warn; logs:\n{logs}");
+    assert!(!logs.contains("WebUI 传输: 显式 legacy"), "default up must not select deprecated legacy; logs:\n{logs}");
 
     // Protected state dir + server-side hash table only.
     #[cfg(unix)]
@@ -1047,7 +1167,8 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let base = format!("http://127.0.0.1:{anaphase_port}");
     let info: Value = client.get(format!("{base}/v1/runtime/info")).send().await.unwrap().json().await.unwrap();
-    assert_eq!(info["runtime"], "legacy", "default up must run legacy runtime: {info}");
+    assert_eq!(info["runtime"], "foundation", "default up must run Foundation runtime: {info}");
+    assert_eq!(info["default"], "foundation", "runtime info must declare Foundation default: {info}");
     let resp = client.post(format!("{base}/v1/chat")).json(&json!({"message": "What is 7 + 7?"})).send().await.unwrap();
     let status = resp.status().as_u16();
     let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -1059,27 +1180,17 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
         !degraded.iter().any(|v| v.as_str().unwrap_or("").contains("tentacle_tools_unavailable")),
         "real tool catalog must not degrade: {degraded:?}"
     );
-    // Default up is legacy: its HTTP report has no Foundation journal_path.
-    // Prove the real governed tool round via session events + Tuck audit (below).
-    // A Foundation response (journal_path present) must also carry the gate row.
-    if let Some(journal_path) = body["journal_path"].as_str() {
-        let journal = read_json_lines(Path::new(journal_path));
-        let gate_row = journal
-            .iter()
-            .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("security_gate_checked")))
-            .expect("security_gate_checked journal row");
-        assert_eq!(gate_row["data"]["kernel"]["event"]["verdict"], "pass", "gate row={gate_row}");
-        assert_eq!(gate_row["data"]["kernel"]["event"]["permits"], true);
-    } else {
-        let events = read_session_events(&events_dir);
-        let tool_result = events
-            .iter()
-            .find(|r| r["type"] == "tool/result" && r.pointer("/data/tool") == Some(&json!("numbers")))
-            .unwrap_or_else(|| panic!("legacy session events missing numbers tool/result: {events:?}"));
-        assert_eq!(tool_result["data"]["ok"], true, "tool_result={tool_result}");
-        let verdict = events.iter().find(|r| r["type"] == "verdict/status").expect("legacy verdict/status event");
-        assert_eq!(verdict["data"]["status"], "Met", "verdict={verdict}");
-    }
+    // Default up is Foundation: every response must carry the journal path,
+    // and the governed numbers tool round must appear as a passing gate row.
+    assert_eq!(body["runtime"], "foundation", "body={body}");
+    let journal_path = body["journal_path"].as_str().expect("Foundation response must carry journal_path");
+    let journal = read_json_lines(Path::new(journal_path));
+    let gate_row = journal
+        .iter()
+        .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("security_gate_checked")))
+        .expect("security_gate_checked journal row");
+    assert_eq!(gate_row["data"]["kernel"]["event"]["verdict"], "pass", "gate row={gate_row}");
+    assert_eq!(gate_row["data"]["kernel"]["event"]["permits"], true);
 
     // Real ListManifests catalog reached the model identity prompt.
     let llm_seen = llm_requests.lock().unwrap().clone();
@@ -1091,13 +1202,14 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
     );
 
     // Real Tuck audit includes an authenticated gate pass for the executed tool.
-    // Foundation additionally posts the safety audit; legacy's audited path is
-    // the Tuck gateway chain asserted here.
+    // ADR-0060: Foundation uses Tuck as the single policy+audit gate and no
+    // longer calls the legacy local HttpSafetyAudit endpoint.
     let audit_text = std::fs::read_to_string(dir.join("tuck-gateway-audit.chain")).unwrap_or_default();
     assert!(audit_text.contains(r#""decision":"pass""#), "Tuck audit missing pass: {audit_text}");
-    if body["journal_path"].is_string() {
-        assert!(!audit_requests.lock().unwrap().is_empty(), "safety audit should be called on success");
-    }
+    assert!(
+        audit_requests.lock().unwrap().is_empty(),
+        "Foundation must not call the removed legacy local safety audit endpoint (ADR-0060)"
+    );
 
     // No secret in logs/events/state/config/table/launcher; the only plaintext
     // copy is the designated 0600 protected credential file (asserted above).
@@ -1117,6 +1229,164 @@ async fn run_up_success_scenario(name: &str, operator_key: Option<String>) {
 
     up.kill();
     wait_port_closed(anaphase_port, "anaphase snapshot").await;
+    wait_port_closed(tentacle_port, "tentacle grpc").await;
+    wait_port_closed(tuck_port, "tuck gate").await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real network E2E: default up + explicit tuck strict binding with real Tuck/Tentacle + live-agent WebUI"]
+async fn up_default_tuck_strict_production_real_stack_e2e() {
+    let dir = temp_dir("up-default-tuck-strict");
+    let state_dir = dir.join("state");
+    let events_dir = dir.join("events");
+    std::fs::create_dir_all(&events_dir).unwrap();
+
+    let tentacle_bin = real_binary("TENTACLE_BIN", "helix-tentacle/target/debug/tentacle");
+    let tuck_bin = real_binary("TUCK_BIN", "Tuck/target/debug/tuck");
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("helix-tentacle/fixtures");
+    let operator_bin = tentacle_bin.parent().unwrap().join("tentacle-operator");
+    assert!(tentacle_bin.exists(), "missing real tentacle binary: {}", tentacle_bin.display());
+    assert!(operator_bin.exists(), "missing real tentacle-operator binary: {}", operator_bin.display());
+    assert!(tuck_bin.exists(), "missing real tuck binary: {}", tuck_bin.display());
+
+    let gate_secret = format!("synthetic-{}", uuid::Uuid::new_v4());
+    let gate_token = format!("anaphase-e2e.{gate_secret}");
+    let caller_key = "synthetic-up-e2e-tuck-caller";
+    let tentacle_port = free_port();
+    let tuck_port = free_port();
+    let anaphase_port = free_port();
+    let (mind_url, _queries) = spawn_mock_mind().await;
+    let (llm_url, llm_requests) = spawn_http(llm_handler()).await;
+    let routes = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let (flowmodus_url, _fm_requests) =
+        spawn_http(routing_flowmodus_handler(llm_url.clone(), routes.clone())).await;
+    let (audit_url, audit_requests) = spawn_http(audit_handler()).await;
+
+    let tuck_url = format!("http://127.0.0.1:{tuck_port}");
+    let tuck_config =
+        write_tuck_strict_config(&dir, tuck_port, &gate_secret, caller_key, &llm_url);
+    let config = write_tuck_binding_config(
+        &dir,
+        anaphase_port,
+        &events_dir,
+        &mind_url,
+        &format!("http://127.0.0.1:{tentacle_port}"),
+        &tuck_url,
+        &flowmodus_url,
+        caller_key,
+        &tuck_config,
+    );
+
+    // No ANAPHASE_RUNTIME in extra envs: default up must run Foundation WebUI.
+    let mut up = spawn_up(
+        &dir,
+        &state_dir,
+        &config,
+        &tentacle_bin,
+        &fixtures_dir,
+        &tuck_bin,
+        &tuck_config,
+        &audit_url,
+        &gate_token,
+        None,
+        &[],
+    );
+    let logs = up.wait_ready(Duration::from_secs(120));
+    assert!(
+        logs.contains("Foundation 部署 preflight 通过（tuck 绑定）"),
+        "up default tuck preflight must pass:\n{logs}"
+    );
+    assert!(!logs.contains("reasoning_route_binding=direct"), "tuck binding must not emit direct warning:\n{logs}");
+    assert!(logs.contains("WebUI 传输（默认 Foundation）: live-agent "), "default up must use live-agent WebUI:\n{logs}");
+    assert!(logs.contains("WebUI 就绪"), "WebUI not ready:\n{logs}");
+    assert!(logs.contains("Tuck gate 就绪且认证通过"), "real Tuck gate must be ready:\n{logs}");
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://127.0.0.1:{anaphase_port}");
+    let info: Value = client
+        .get(format!("{base}/v1/runtime/info"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(info["runtime"], "foundation", "info={info}");
+    assert_eq!(info["default"], "foundation", "info={info}");
+
+    // Real per-turn routing: auto preference must call FlowModus /api/route and
+    // bind the selected supplier to Tuck X-Route-Tier=local on the strict path.
+    let pref = client
+        .post(format!("{base}/v1/model-preference"))
+        .json(&json!({"mode": "auto"}))
+        .send()
+        .await
+        .unwrap();
+    let pref_status = pref.status().as_u16();
+    let pref_body: Value = pref.json().await.unwrap_or(Value::Null);
+    assert_eq!(pref_status, 200, "set auto preference: {pref_body}\nlogs:\n{logs}");
+
+    let resp = client
+        .post(format!("{base}/v1/chat"))
+        .json(&json!({"message": "What is 7 + 7?"}))
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.unwrap_or(Value::Null);
+    assert_eq!(status, 200, "body={body}\nlogs:\n{}", up.logs());
+    assert_eq!(body["success"], true, "body={body}");
+    assert_eq!(body["reply"], "The answer is 14.", "body={body}");
+    assert_eq!(body["runtime"], "foundation", "body={body}");
+
+    let route_calls = routes.lock().unwrap().clone();
+    assert!(!route_calls.is_empty(), "per-turn auto routing must call FlowModus /api/route");
+    assert!(
+        route_calls.iter().any(|b| b.get("mode").and_then(Value::as_str) == Some("auto")),
+        "auto route call missing: {route_calls:?}"
+    );
+    let llm_seen = llm_requests.lock().unwrap().clone();
+    assert!(llm_seen.len() >= 2, "expected model call + tool-evidence follow-up, got {}", llm_seen.len());
+    assert!(
+        audit_requests.lock().unwrap().is_empty(),
+        "Foundation must use Tuck as the single gate, not legacy local safety audit"
+    );
+    drop(llm_seen);
+
+    // Anaphase journal: model_routed observation must record real tuck binding.
+    let journal_path = body["journal_path"].as_str().expect("Foundation response must carry journal_path");
+    let journal = read_json_lines(Path::new(journal_path));
+    let routed = journal
+        .iter()
+        .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("model_routed")))
+        .unwrap_or_else(|| panic!("model_routed journal row missing: {journal:?}"));
+    assert_eq!(routed["data"]["kernel"]["event"]["observation"]["route_binding"], "tuck", "routed={routed}");
+    assert_eq!(routed["data"]["kernel"]["event"]["observation"]["route_call"], true, "routed={routed}");
+    assert_eq!(routed["data"]["kernel"]["event"]["observation"]["supplier_id"], "local", "routed={routed}");
+    let gate_row = journal
+        .iter()
+        .find(|r| r.pointer("/data/kernel/event/kind") == Some(&json!("security_gate_checked")))
+        .unwrap_or_else(|| panic!("security_gate_checked journal row missing: {journal:?}"));
+    assert_eq!(gate_row["data"]["kernel"]["event"]["verdict"], "pass", "gate={gate_row}");
+
+    // Real Tuck audit chain must show the strict route_tier used and verify.
+    let audit_path = dir.join("tuck-gateway-audit.chain");
+    let audit_text = std::fs::read_to_string(&audit_path).expect("tuck audit chain");
+    assert!(audit_text.contains(r#""route_tier":"local""#), "tuck audit missing route_tier local: {audit_text}");
+    let verify = std::process::Command::new(&tuck_bin)
+        .args(["--verify-chain", audit_path.to_str().unwrap()])
+        .output()
+        .expect("run tuck --verify-chain");
+    assert!(
+        verify.status.success(),
+        "tuck --verify-chain failed: {}\n{}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    up.kill();
+    wait_port_closed(anaphase_port, "anaphase tuck production").await;
     wait_port_closed(tentacle_port, "tentacle grpc").await;
     wait_port_closed(tuck_port, "tuck gate").await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -1719,6 +1989,7 @@ async fn run_real_mind_env_and_memory_scenario(key_via_file: bool) {
     let cellrix_wrapper_str = cellrix_wrapper.display().to_string();
     let web_port_str = web_port.to_string();
     let mut extra_envs = vec![
+        ("ANAPHASE_RUNTIME", "legacy"),
         ("HELIX_MIND_BIN", mind_wrapper_str.as_str()),
         ("HELIX_MIND_CONFIG", mind_cfg_str.as_str()),
         ("FLOWMODUS_BIN", fm_wrapper_str.as_str()),
@@ -1745,6 +2016,8 @@ async fn run_real_mind_env_and_memory_scenario(key_via_file: bool) {
         &extra_envs,
     );
     let logs = up.wait_ready(Duration::from_secs(60));
+    assert!(logs.contains("[deprecated] ANAPHASE_RUNTIME=legacy"), "explicit legacy must print deprecation warning:\n{logs}");
+    assert!(logs.contains("WebUI 传输: 显式 legacy"), "explicit legacy must keep legacy stdio WebUI transport:\n{logs}");
     assert!(logs.contains("Mind 就绪"), "real Mind not ready:\n{logs}");
     assert!(logs.contains("FlowModus 读面就绪"), "real FlowModus not ready:\n{logs}");
 
@@ -1793,8 +2066,9 @@ async fn run_real_mind_env_and_memory_scenario(key_via_file: bool) {
     assert_eq!(status, 200, "body={body}\nlogs:\n{}", up.logs());
     assert_eq!(body["success"], true, "body={body}");
     assert_eq!(body["reply"], "The answer is 14.", "body={body}");
-    // Default up is legacy: memory injection is recorded in the session event
-    // stream (context/inject), not the Foundation response/journal.
+    // Explicit `ANAPHASE_RUNTIME=legacy` keeps legacy semantics: memory
+    // injection is recorded in the session event stream (context/inject),
+    // not the Foundation response/journal.
     let events = read_session_events(&events_dir);
     let inject = events.iter().find(|r| r["type"] == "context/inject").expect("context/inject session event");
     let injected_nodes = inject
@@ -1876,7 +2150,7 @@ async fn run_real_mind_env_and_memory_scenario(key_via_file: bool) {
 // ===========================================================================
 
 struct RealUpFixture {
-    dir: PathBuf,
+    dir: TempDir,
     state_dir: PathBuf,
     anaphase_port: u16,
     tentacle_port: u16,
@@ -2460,7 +2734,7 @@ async fn anaphase_3c_standalone_sigterm_and_sigint_log_drained_and_release_port(
         std::fs::create_dir_all(&events_dir).unwrap();
         let port = free_port();
         let cfg = format!(
-            "[anaphase]\ncap_http_enabled = true\ncap_http_port = {port}\nsession_events_path = \"{}\"\nbind_state_path = \"{}\"\n",
+            "[anaphase]\ncap_http_enabled = true\ncap_http_port = {port}\nreasoning_route_binding = \"direct\"\nsession_events_path = \"{}\"\nbind_state_path = \"{}\"\n",
             events_dir.display(),
             dir.join("bind-state.json").display(),
         );
@@ -2521,7 +2795,7 @@ async fn anaphase_3c_sigterm_during_active_explicit_cycle_drains_and_exits_zero(
     std::fs::create_dir_all(&events_dir).unwrap();
     let port = free_port();
     let cfg = format!(
-        "[anaphase]\ncap_http_enabled = true\ncap_http_port = {port}\nreasoning_endpoint = \"{llm_url}\"\nreasoning_model = \"mock-model\"\nreasoning_supplier_id = \"local\"\nreasoning_api_key = \"synthetic-test-key\"\nsession_events_path = \"{}\"\nbind_state_path = \"{}\"\n",
+        "[anaphase]\ncap_http_enabled = true\ncap_http_port = {port}\nreasoning_endpoint = \"{llm_url}\"\nreasoning_model = \"mock-model\"\nreasoning_supplier_id = \"local\"\nreasoning_api_key = \"synthetic-test-key\"\nreasoning_route_binding = \"direct\"\nsession_events_path = \"{}\"\nbind_state_path = \"{}\"\n",
         events_dir.display(),
         dir.join("bind-state.json").display(),
     );
@@ -3242,7 +3516,7 @@ async fn critical_approval_client_real_pty_end_to_end() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "real network E2E: real up + Tuck + Tentacle + Anaphase Foundation + live-agent + cellrix serve + Chrome + PTY operator"]
-async fn up_foundation_opt_in_webui_real_stack_and_chrome_approval_e2e() {
+async fn up_default_webui_real_stack_and_chrome_approval_e2e() {
     let dir = temp_dir("up-foundation-webui-e2e");
     let state_dir = dir.join("state");
     let events_dir = dir.join("events");
@@ -3300,15 +3574,16 @@ async fn up_foundation_opt_in_webui_real_stack_and_chrome_approval_e2e() {
         &audit_url,
         &gate_token,
         None,
-        &[("ANAPHASE_RUNTIME", "foundation"), ("WEB_PORT", web_port_s.as_str())],
+        &[("WEB_PORT", web_port_s.as_str())],
     );
     let logs = up.wait_ready(Duration::from_secs(120));
-    assert!(logs.contains("WebUI 传输（opt-in ANAPHASE_RUNTIME=foundation）: live-agent "), "opt-in transport line missing:\n{logs}");
-    assert!(logs.contains(&format!("opt-in: live-agent → http://127.0.0.1:{anaphase_port}")), "WebUI ready line missing live-agent transport:\n{logs}");
+    assert!(logs.contains("WebUI 传输（默认 Foundation）: live-agent "), "default Foundation transport line missing:\n{logs}");
+    assert!(logs.contains(&format!("默认 Foundation: live-agent → http://127.0.0.1:{anaphase_port}")), "WebUI ready line missing live-agent transport:\n{logs}");
     assert!(logs.contains("WebUI 就绪"), "WebUI not ready:\n{logs}");
     assert!(logs.contains("真实工具目录") && logs.contains("approval_probe"), "real approval tool catalog missing:\n{logs}");
     assert!(logs.contains("Critical 审批终端（本机 TTY）"), "operator hint line missing:\n{logs}");
-    assert!(!logs.contains("WebUI 传输: legacy 默认"), "opt-in must not report legacy WebUI:\n{logs}");
+    assert!(!logs.contains("opt-in"), "default up must not report opt-in transport:\n{logs}");
+    assert!(!logs.contains("WebUI 传输: 显式 legacy"), "default up must not report legacy WebUI:\n{logs}");
 
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let info: Value = client
@@ -3319,7 +3594,8 @@ async fn up_foundation_opt_in_webui_real_stack_and_chrome_approval_e2e() {
         .json()
         .await
         .expect("runtime info json");
-    assert_eq!(info["runtime"], "foundation", "opt-in main Anaphase must run foundation: {info}");
+    assert_eq!(info["runtime"], "foundation", "default up main Anaphase must run foundation: {info}");
+    assert_eq!(info["default"], "foundation", "runtime info must declare foundation default: {info}");
 
     let web_url = format!("http://127.0.0.1:{web_port}");
     // First /api/state triggers cellrix-cli's lazy stdio connection to live-agent.
@@ -3354,7 +3630,7 @@ async fn up_foundation_opt_in_webui_real_stack_and_chrome_approval_e2e() {
     );
     assert!(
         !cmds.iter().any(|c| c.contains("target/debug/anaphase") && c.contains("--mode stdio")),
-        "Foundation opt-in WebUI must not spawn legacy Anaphase stdio; descendants={cmds:?}"
+        "default Foundation WebUI must not spawn legacy Anaphase stdio; descendants={cmds:?}"
     );
 
     let out = Command::new("node")
@@ -3430,7 +3706,7 @@ async fn up_foundation_opt_in_webui_real_stack_and_chrome_approval_e2e() {
     assert_eq!(code, Some(0), "up SIGTERM graceful exit must be 0\nlogs:\n{logs_after}");
     assert!(!logs_after.contains(&gate_secret), "gate secret leaked in final up output");
     for port in [anaphase_port, tentacle_port, tuck_port, web_port] {
-        wait_port_closed(port, "up opt-in stack port").await;
+        wait_port_closed(port, "up default stack port").await;
     }
 
     println!(
