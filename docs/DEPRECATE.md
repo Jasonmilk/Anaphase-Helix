@@ -24,3 +24,12 @@
 - **替代**：gRPC（tonic）`HelixQuery` / `HelixConsolidate` 等
 - **截止**：2026-09-30
 - **状态**：⏳ 迁移中
+
+## DEP-004: legacy runtime（`run_cycle` / `pipeline` / legacy HTTP/stdio 入口）
+
+- **对象**：旧内核 `src/run_cycle`、`src/pipeline`、legacy HTTP/stdio 入口及对应旧测试，保留在原位。
+- **原因**：R4-A 已将默认 runtime 与 `up` 默认路径切换到 Foundation；legacy 仅是显式弃用的 opt-in 回退路径。按 phyt-DNA 方法暂留、不维护、不删除，待稳定试跑后再评估。
+- **替代**：Foundation Kernel/Runtime 与 R3 逐 Turn FlowModus/Tuck 路由绑定（`docs/decisions/ADR-0062-default-runtime-and-deployment-binding.md`、`docs/decisions/ADR-0061-foundation-per-turn-flowmodus-tuck-binding.md`）。
+- **状态**：⏳ **deprecated / temporarily retained**（暂留；未删除、未移动、未归档正文；R4-B 2027-01-02 登记）。
+- **复核/可清理日期**：约 **2027-03-02**（两月后；以 Accountable 稳定试跑确认为准，可顺延）。这是复核提醒，不是自动死期；实际删除/清理需 Accountable 另行明确批准，并按 phyt-DNA 流程补 DEATH-CERT/归档指针。
+- **指针**：生态 handoff 见 `helix-mind/docs/helixECO/handoff/HANDOFF.md`；本条目只登记摘要与指针，不复制旧内核正文。
